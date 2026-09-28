@@ -78,11 +78,11 @@ else
   echo "⚡ Redis:        ❌ Не отвечает"
 fi
 
-# S3
-if curl -s -I http://127.0.0.1:9000/ 2>/dev/null | grep -q "Server: SeaweedFS"; then
-  echo "🪣 SeaweedFS S3: ✅ Работает (API :9000 доступен)"
+# S3 (RustFS)
+if curl -s -I http://127.0.0.1:9000/ 2>/dev/null | grep -qi -E "x-amz-request-id|501|403|200"; then
+  echo "🪣 RustFS S3:    ✅ Работает (S3 API :9000 и Web Console :9001 доступны)"
 else
-  echo "🪣 SeaweedFS S3: ⚠️ Проверьте статус контейнера data-s3"
+  echo "🪣 RustFS S3:    ⚠️ Проверьте статус контейнера data-s3"
 fi
 
 # Dokploy

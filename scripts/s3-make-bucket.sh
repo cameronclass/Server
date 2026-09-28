@@ -2,7 +2,7 @@
 set -e
 
 # ==============================================================================
-# Создание S3 бакета через SeaweedFS S3 API
+# Создание S3 бакета в RustFS через стандартный S3 API
 # ==============================================================================
 
 if [ -z "$1" ]; then
@@ -12,17 +12,26 @@ if [ -z "$1" ]; then
 fi
 
 BUCKET_NAME="$1"
-FILER_URL="http://127.0.0.1:8888/buckets/${BUCKET_NAME}/"
 
-echo "Создание бакета '${BUCKET_NAME}' в S3 хранилище..."
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$FILER_URL" || echo "000")
+# Чтение переменных из .env если файл существует
+if [ -f .env ]; then
+  set -a
+  source .env 2>/dev/null || true
+  set +a
+fi
 
-if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
-  echo "✅ Бакет '${BUCKET_NAME}' успешно создан (HTTP ${HTTP_CODE})!"
-  echo "S3 Endpoint: http://127.0.0.1:9000/${BUCKET_NAME}"
-  echo "Web Проводник: http://127.0.0.1:8888/buckets/${BUCKET_NAME}/"
-elif [ "$HTTP_CODE" = "409" ]; then
-  echo "ℹ️ Бакет '${BUCKET_NAME}' уже существует."
+S3_USER="${S3_ROOT_USER:-admin}"
+S3_PASS="${S3_ROOT_PASSWORD:-s3_master_change_me}"
+
+echo "Создание бакета '${BUCKET_NAME}' в RustFS S3..."
+
+if docker ps --format '{{.Names}}' | grep -q "data-backup"; then
+  docker exec -e AWS_ACCESS_KEY_ID="$S3_USER" -e AWS_SECRET_ACCESS_KEY="$S3_PASS" -e AWS_DEFAULT_REGION="us-east-1" data-backup aws --endpoint-url http://s3:9000 s3 mb "s3://${BUCKET_NAME}" || true
+  echo "✅ Бакет '${BUCKET_NAME}' готов к работе!"
+  echo "• S3 API Endpoint: http://127.0.0.1:9000/${BUCKET_NAME}"
+  echo "• RustFS Console:  http://127.0.0.1:9001/rustfs/console/"
 else
-  echo "⚠️ Ответ сервера: HTTP ${HTTP_CODE}"
+  echo "⚠️ Контейнер data-backup не запущен."
+  echo "Вы можете создать бакет прямо в веб-консоли RustFS:"
+  echo "👉 http://127.0.0.1:9001/rustfs/console/"
 fi

@@ -10,7 +10,7 @@ set -e
 # 3. Установка утилит, Fail2Ban, автообновлений и защита файрволом UFW
 # 4. Настройка Docker Daemon с ротацией логов (max-size 10m)
 # 5. Установка Dokploy PaaS и Traefik (Auto-SSL)
-# 6. Развёртывание стека баз данных (Postgres 16, Redis, S3, WhoDB, Filestash, Backup)
+# 6. Развёртывание стека данных (Postgres 16, Redis, RustFS S3, WhoDB, Backup)
 # 7. Генерация надёжных мастер-паролей и вывод панели управления
 # ==============================================================================
 
@@ -126,6 +126,7 @@ ufw allow 22/tcp comment 'SSH'
 ufw allow 80/tcp comment 'HTTP (Traefik)'
 ufw allow 443/tcp comment 'HTTPS (Traefik)'
 ufw allow 3000/tcp comment 'Dokploy Initial UI'
+ufw allow 9001/tcp comment 'RustFS Console'
 echo "y" | ufw enable
 echo "✅ Файрвол активирован (порты БД 5432 и 6379 надёжно закрыты снаружи)."
 
@@ -213,8 +214,8 @@ echo "🖥️ ВЕБ-ПАНЕЛИ УПРАВЛЕНИЯ:"
 echo "--------------------------------------------------------------------------------"
 echo "🚀 Dokploy (Деплой проектов):     http://${SERVER_IP}:3000"
 echo "🔍 WhoDB (Админка PostgreSQL):   http://${SERVER_IP}:8080"
-echo "📁 Filestash (Веб-диск для S3):   http://${SERVER_IP}:8334"
-echo "🪣 SeaweedFS S3 API Endpoint:     http://${SERVER_IP}:9000"
+echo "🪣 RustFS Web Console (S3 UI):   http://${SERVER_IP}:9001"
+echo "🪣 RustFS S3 API Endpoint:       http://${SERVER_IP}:9000"
 echo ""
 echo "🔐 СГЕНЕРИРОВАННЫЕ ДОСТУПЫ (сохранены в ${SCRIPT_DIR}/.env):"
 echo "--------------------------------------------------------------------------------"

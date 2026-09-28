@@ -84,66 +84,39 @@ services:
       - dokploy-network
 
   # ==============================================================================
-  # 3. SeaweedFS S3 (Легковесное объектное хранилище S3)
+  # 3. RustFS S3 (Высокопроизводительное хранилище S3 + встроенная Web Console на Rust)
+  # Repository: https://github.com/rustfs/rustfs
   # ==============================================================================
   s3:
-    image: chrislusf/seaweedfs:latest
+    image: rustfs/rustfs:latest
     container_name: data-s3
     restart: unless-stopped
-    command:
-      - "server"
-      - "-s3"
-      - "-s3.port=9000"
-      - "-dir=/data"
+    command: rustfs server --console-enable /data
     ports:
       - "${S3_PORT:-9000}:9000"
-      - "${FILER_BIND_IP:-127.0.0.1}:${FILER_PORT:-8888}:8888"
+      - "${S3_CONSOLE_PORT:-9001}:9001"
     environment:
-      AWS_ACCESS_KEY_ID: ${S3_ROOT_USER:-admin}
-      AWS_SECRET_ACCESS_KEY: ${S3_ROOT_PASSWORD:-s3_master_change_me}
+      - RUSTFS_ACCESS_KEY=${S3_ROOT_USER:-admin}
+      - RUSTFS_SECRET_KEY=${S3_ROOT_PASSWORD:-s3_master_change_me}
+      - RUSTFS_ADDRESS=:9000
+      - RUSTFS_CONSOLE_ADDRESS=:9001
+      - RUSTFS_CONSOLE_ENABLE=true
+      - RUSTFS_OBS_LOGGER_LEVEL=error
     volumes:
       - s3_data:/data
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=dokploy-network"
+      # S3 API
       - "traefik.http.routers.s3.rule=Host(`s3.${SERVER_DOMAIN:-localhost}`)"
       - "traefik.http.routers.s3.entrypoints=websecure"
       - "traefik.http.routers.s3.tls.certresolver=letsencrypt"
       - "traefik.http.services.s3.loadbalancer.server.port=9000"
-    deploy:
-      resources:
-        limits:
-          memory: 256M
-        reservations:
-          memory: 64M
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-    networks:
-      - dokploy-network
-
-  # ==============================================================================
-  # 4. Filestash (Веб-проводник для просмотра файлов и изображений в S3)
-  # ==============================================================================
-  files-ui:
-    image: machines/filestash:latest
-    container_name: data-files-ui
-    restart: unless-stopped
-    ports:
-      - "${FILESTASH_PORT:-8334}:8334"
-    environment:
-      - APPLICATION_URL=${FILESTASH_APP_URL:-http://localhost:8334}
-    volumes:
-      - filestash_data:/app/data/state/
-    labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=dokploy-network"
-      - "traefik.http.routers.filestash.rule=Host(`files.${SERVER_DOMAIN:-localhost}`)"
-      - "traefik.http.routers.filestash.entrypoints=websecure"
-      - "traefik.http.routers.filestash.tls.certresolver=letsencrypt"
-      - "traefik.http.services.filestash.loadbalancer.server.port=8334"
+      # RustFS Web Console
+      - "traefik.http.routers.s3-console.rule=Host(`files.${SERVER_DOMAIN:-localhost}`)"
+      - "traefik.http.routers.s3-console.entrypoints=websecure"
+      - "traefik.http.routers.s3-console.tls.certresolver=letsencrypt"
+      - "traefik.http.services.s3-console.loadbalancer.server.port=9001"
     deploy:
       resources:
         limits:
@@ -247,5 +220,4 @@ volumes:
   postgres_data:
   redis_data:
   s3_data:
-  filestash_data:
   whodb_data:

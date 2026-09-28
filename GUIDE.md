@@ -327,6 +327,7 @@ sudo ufw allow 22/tcp comment 'SSH'
 sudo ufw allow 80/tcp comment 'HTTP Traefik'
 sudo ufw allow 443/tcp comment 'HTTPS Traefik'
 sudo ufw allow 3000/tcp comment 'Dokploy UI'
+sudo ufw allow 9001/tcp comment 'RustFS Console'
 sudo ufw enable
 ```
 *Порты баз данных `5432` и `6379` наружу не открываются!*
@@ -394,8 +395,8 @@ docker compose up -d --build
 | :--- | :--- | :--- |
 | **Dokploy** | `http://IP_СЕРВЕРА:3000` | Персональный PaaS: сборка сайтов из GitHub, авто-SSL Traefik |
 | **WhoDB** | `http://IP_СЕРВЕРА:8080` | Визуальная админка PostgreSQL и Redis |
-| **Filestash** | `http://IP_СЕРВЕРА:8334` | Файловый веб-диск для S3 (картинки, документы) |
-| **SeaweedFS S3** | `http://IP_СЕРВЕРА:9000` | Эндпоинт S3 API для приложений |
+| **RustFS Web Console** | `http://IP_СЕРВЕРА:9001` | Встроенная веб-консоль управления S3 бакетами и файлами |
+| **RustFS S3 API** | `http://IP_СЕРВЕРА:9000` | Эндпоинт S3 API для приложений (совместим с MinIO / AWS SDK) |
 
 > 🔑 Пароли суперпользователя базы данных и S3 хранятся в файле `/opt/server/.env` (`cat /opt/server/.env`).
 
@@ -418,9 +419,9 @@ docker compose up -d --build
    docker compose up -d
    ```
 4. Traefik автоматически выпустит сертификаты Let's Encrypt:
-   - `https://db.yourdomain.com` ➔ **WhoDB**
-   - `https://files.yourdomain.com` ➔ **Filestash**
-   - `https://s3.yourdomain.com` ➔ **S3 API**
+   - `https://db.yourdomain.com` ➔ **WhoDB** (админка баз)
+   - `https://files.yourdomain.com` ➔ **RustFS Web Console** (панель управления S3)
+   - `https://s3.yourdomain.com` ➔ **RustFS S3 API**
 
 А в настройках Dokploy (`http://IP_СЕРВЕРА:3000`) укажите `deploy.yourdomain.com` для защиты самой панели.
 

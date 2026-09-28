@@ -2,7 +2,7 @@
 
 Ультимативное руководство и готовый шаблон для настройки чистого арендованного VPS-сервера (Ubuntu 22.04 / 24.04 LTS, Debian 12) с нуля до боевого production.
 
-Объединяет в себе полную безопасность хоста (хард-настройка SSH, Fail2Ban, Sysctl, UFW, лимиты), персональный PaaS **Dokploy** с Traefik (Auto-SSL, деплой из GitHub по пушу), изолированный **стек баз данных и S3** (PostgreSQL 16, Redis, SeaweedFS S3, WhoDB, Filestash) и **автобэкапы в S3 и Telegram**.
+Объединяет в себе полную безопасность хоста (хард-настройка SSH, Fail2Ban, Sysctl, UFW, лимиты), персональный PaaS **Dokploy** с Traefik (Auto-SSL, деплой из GitHub по пушу), изолированный **стек баз данных и S3** (PostgreSQL 16, Redis, [RustFS S3](https://github.com/rustfs/rustfs) со встроенной Web Console, WhoDB) и **автобэкапы в S3 и Telegram**.
 
 > 📖 **Подробнейший пошаговый мануал со всеми деталями**: читайте в [GUIDE.md](file:///Users/cameronclass/Documents/GitHub/Server/GUIDE.md).
 
@@ -189,7 +189,7 @@ sudo ./setup.sh
 6. **UFW Файрвол:** закроет все входящие порты, оставив только `22` (SSH), `80` (HTTP), `443` (HTTPS) и `3000` (Dokploy). Порты БД `5432` и `6379` останутся закрытыми снаружи.
 7. **Docker Daemon:** настроит ротацию логов контейнеров (`max-size: 10m`, `max-file: 3`) в `/etc/docker/daemon.json`.
 8. **Dokploy PaaS + Traefik:** запустит платформу деплоя с авто-выпуском SSL-сертификатов Let's Encrypt.
-9. **Стек баз данных и S3:** сгенерирует надежные пароли в `.env` и запустит PostgreSQL 16, Redis, SeaweedFS S3, WhoDB, Filestash и автобэкапы.
+9. **Стек баз данных и S3:** сгенерирует надежные пароли в `.env` и запустит PostgreSQL 16, Redis, RustFS S3 со встроенной веб-консолью, WhoDB и автобэкапы.
 10. **Финальный отчёт:** выведет в консоль готовые ссылки на панели и мастер-пароли.
 
 ---
@@ -200,8 +200,8 @@ sudo ./setup.sh
 | :--- | :--- | :--- |
 | **Dokploy** | `http://<IP>:3000` | Деплой сайтов и API из GitHub, авто-SSL Traefik |
 | **WhoDB** | `http://<IP>:8080` | Визуальная админка PostgreSQL и Redis |
-| **Filestash** | `http://<IP>:8334` | Файловый веб-диск для S3 (просмотр и загрузка картинок) |
-| **SeaweedFS S3** | `http://<IP>:9000` | S3 API эндпоинт для приложений |
+| **RustFS Web Console** | `http://<IP>:9001` | Встроенная веб-консоль управления S3 бакетами и файлами |
+| **RustFS S3 API** | `http://<IP>:9000` | Эндпоинт S3 API для приложений (MinIO / AWS SDK) |
 | **PostgreSQL** | `127.0.0.1:5432` | Доступен локально и внутри `dokploy-network` |
 | **Redis** | `127.0.0.1:6379` | Доступен локально и внутри `dokploy-network` |
 
@@ -221,8 +221,8 @@ LETSENCRYPT_EMAIL=admin@yourdomain.com
 
 После перезапуска `docker compose up -d` Traefik автоматически выпустит SSL-сертификаты и откроет сервисы:
 - `https://db.yourdomain.com` ➔ панель **WhoDB**
-- `https://files.yourdomain.com` ➔ веб-диск **Filestash**
-- `https://s3.yourdomain.com` ➔ **S3 API**
+- `https://files.yourdomain.com` ➔ **RustFS Web Console** (управление бакетами и файлами)
+- `https://s3.yourdomain.com` ➔ **RustFS S3 API**
 
 ---
 

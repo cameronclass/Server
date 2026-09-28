@@ -40,10 +40,17 @@ FILE_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
 FILE_SIZE_BYTES=$(wc -c < "$BACKUP_FILE" | tr -d ' ')
 echo "[$(date)] Полный дамп создан: ${BACKUP_FILE} (Размер: ${FILE_SIZE}, Байт: ${FILE_SIZE_BYTES})"
 
-# 3. Создаем отдельные дампы для каждой пользовательской базы данных
-DBS=$(psql -h "$POSTGRES_HOST" -U "$POSTGRES_USER" -At -c "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname NOT IN ('postgres');" 2>/dev/null || true)
+# 3. Настройка окружения для RustFS S3 API
+export AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY:-${S3_ROOT_USER:-admin}}"
+export AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY:-${S3_ROOT_PASSWORD:-s3_master_change_me}}"
+export AWS_DEFAULT_REGION="us-east-1"
+S3_URL="${S3_ENDPOINT:-http://s3:9000}"
 
-FILER_ENDPOINT="http://s3:8888/buckets"
+# Проверяем или создаем бакет backups в RustFS S3
+aws --endpoint-url "$S3_URL" s3 mb s3://backups 2>/dev/null || true
+
+# 4. Создаем отдельные дампы для каждой пользовательской базы данных
+DBS=$(psql -h "$POSTGRES_HOST" -U "$POSTGRES_USER" -At -c "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname NOT IN ('postgres');" 2>/dev/null || true)
 
 DB_LIST_STR=""
 for DB in $DBS; do
@@ -53,18 +60,20 @@ for DB in $DBS; do
   if pg_dump -h "$POSTGRES_HOST" -U "$POSTGRES_USER" -d "$DB" | gzip > "$DB_FILEPATH"; then
     echo "[$(date)] Дамп базы '${DB}' создан: ${DB_FILENAME}"
     DB_LIST_STR="${DB_LIST_STR}• ${DB}%0A"
-    # Загружаем отдельный дамп в S3 бакет backups
-    curl -s -X PUT --data-binary @"$DB_FILEPATH" "${FILER_ENDPOINT}/backups/${DB_FILENAME}" >/dev/null || true
+    # Загружаем отдельный дамп в RustFS S3 бакет backups
+    aws --endpoint-url "$S3_URL" s3 cp "$DB_FILEPATH" "s3://backups/${DB_FILENAME}" >/dev/null || true
   fi
 done
 
-# 4. Загрузка полного дампа в S3 (SeaweedFS) в бакет backups
-echo "[$(date)] Загрузка полного архива в S3 (бакет backups)..."
-curl -s -X POST "${FILER_ENDPOINT}/backups/" >/dev/null || true
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT --data-binary @"$BACKUP_FILE" "${FILER_ENDPOINT}/backups/${FILENAME}" || echo "000")
-echo "[$(date)] S3 upload response code: ${HTTP_CODE}"
+# 5. Загрузка полного дампа в S3 (RustFS) в бакет backups
+echo "[$(date)] Загрузка полного архива в RustFS S3 (бакет backups)..."
+if aws --endpoint-url "$S3_URL" s3 cp "$BACKUP_FILE" "s3://backups/${FILENAME}"; then
+  echo "[$(date)] Дамп успешно выгружен в RustFS S3: s3://backups/${FILENAME}"
+else
+  echo "[$(date)] Предупреждение: Не удалось выгрузить дамп в RustFS S3"
+fi
 
-# 5. Отправка отчета и архива в Telegram (с защитой от лимита 50 МБ)
+# 6. Отправка отчета и архива в Telegram (с защитой от лимита 50 МБ)
 if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
   MAX_TG_BYTES=48000000 # Лимит безопасности 48 МБ (ограничение Telegram Bot API 50 МБ)
   
@@ -82,7 +91,7 @@ if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
     echo "[$(date)] Telegram документ отправлен."
   else
     echo "[$(date)] ВНИМАНИЕ: Размер дампа ${FILE_SIZE} превышает лимит Telegram (48 МБ). Отправка текстового алерта..."
-    TG_MSG="⚠️ <b>Внимание: Размер бэкапа превышает 50 МБ!</b>%0A%0A📦 Файл: <code>${FILENAME}</code>%0A⚖️ Размер: <b>${FILE_SIZE}</b>%0A🕒 Время: $(date +"%Y-%m-%d %H:%M:%S")%0A%0A✅ <b>Бэкап в безопасности!</b> Он успешно сохранён локально на сервере и загружен в S3 хранилище (бакет <code>backups</code>).%0A%0A<i>Файл не может быть прикреплен напрямую в чат из-за системного лимита Telegram Bot API (50 МБ). Скачайте его через Filestash или напрямую из S3.</i>"
+    TG_MSG="⚠️ <b>Внимание: Размер бэкапа превышает 50 МБ!</b>%0A%0A📦 Файл: <code>${FILENAME}</code>%0A⚖️ Размер: <b>${FILE_SIZE}</b>%0A🕒 Время: $(date +"%Y-%m-%d %H:%M:%S")%0A%0A✅ <b>Бэкап в безопасности!</b> Он успешно сохранён локально на сервере и загружен в RustFS S3 (бакет <code>backups</code>).%0A%0A<i>Файл не может быть прикреплен напрямую в чат из-за системного лимита Telegram Bot API (50 МБ). Скачайте его через консоль RustFS или напрямую из S3.</i>"
     
     curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
       -d chat_id="$TELEGRAM_CHAT_ID" \
