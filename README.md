@@ -4,37 +4,46 @@
 
 Объединяет в себе полную безопасность хоста (хард-настройка SSH, Fail2Ban, Sysctl, UFW, лимиты), персональный PaaS **Dokploy** с Traefik (Auto-SSL, деплой из GitHub по пушу), изолированный **стек баз данных и S3** (PostgreSQL 16, Redis, SeaweedFS S3, WhoDB, Filestash) и **автобэкапы в S3 и Telegram**.
 
+> 📖 **Подробнейший пошаговый мануал со всеми деталями**: читайте в [GUIDE.md](file:///Users/cameronclass/Documents/GitHub/Server/GUIDE.md).
+
 ---
 
-## 🧭 Что делать вручную, а что делает скрипт?
+## 🧭 Почему важен именно такой порядок действий?
 
-Когда вы только арендовали чистый сервер, на нём есть только базовый Linux и временный пароль `root`. Чтобы не запутаться, процесс чётко разделён на 4 логических этапа:
+Поскольку этот репозиторий **приватный**, чистый сервер не может просто так скачать его без авторизации. Поэтому процесс разбит на логические шаги:
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ ЭТАП 1: ВРУЧНУЮ НА ЛОКАЛЬНОМ ПК (2 минуты)                                   │
-│ • Генерация SSH-ключа ed25519                                              │
-│ • Настройка удобного алиаса в ~/.ssh/config                                 │
+│ ШАГ 0: НА ЛОКАЛЬНОМ ПК (2 минуты)                                           │
+│ • Генерация SSH-ключа ed25519 для входа на сервер                           │
+│ • Настройка удобного алиаса my_vps в ~/.ssh/config                          │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ ЭТАП 2: ПЕРВЫЙ ВХОД И СОЗДАНИЕ АДМИНИСТРАТОРА (1 минута)                     │
-│ • Вход по временному паролю root                                            │
-│ • Клонирование репозитория Server                                           │
-│ • Запуск ./scripts/init-user.sh (создаёт юзера, ставит ключ, отключает root) │
+│ ШАГ 1: ПЕРВЫЙ ВХОД ПОД ROOT И ЗАЩИТА SSH (1 минута)                         │
+│ • Вход по паролю хостинга: ssh root@IP                                       │
+│ • Создание пользователя deploy и добавление локального ключа                │
+│ • Полное отключение входа по паролям и отключение root                      │
+│ • Проверка входа в новой вкладке: ssh my_vps                                 │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ ЭТАП 3: АВТОМАТИЧЕСКАЯ НАСТРОЙКА СЕРВЕРА ЗА 1 КЛИК (3 минуты)                │
-│ • Запуск sudo ./setup.sh:                                                   │
+│ ШАГ 2: АВТОРИЗАЦИЯ СЕРВЕРА В GITHUB (1 минута)                              │
+│ • На сервере под deploy: ssh-keygen -t ed25519                              │
+│ • Добавление публичного ключа сервера в GitHub (Deploy Keys / SSH Keys)     │
+│ • Проверка связи: ssh -T git@github.com                                     │
+└──────────────────────────────────────┬──────────────────────────────────────┘
+                                       ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ШАГ 3: КЛОНИРОВАНИЕ ПРИВАТНОГО РЕПОЗИТОРИЯ (30 секунд)                      │
+│ • git clone git@github.com:cameronclass/Server.git /opt/server              │
+│ • cd /opt/server                                                            │
+└──────────────────────────────────────┬──────────────────────────────────────┘
+                                       ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ ШАГ 4: ЗАПУСК ПОЛНОЙ АВТОМАТИЗАЦИИ ЗА 1 КЛИК (3 минуты)                     │
+│ • sudo ./setup.sh:                                                          │
 │   Swap 4GB + Limits + Sysctl + Fail2Ban + UFW + Docker + Dokploy + Базы БД  │
-│   (или пошагово вручную по инструкции ниже)                                 │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ ЭТАП 4: ПОДКЛЮЧЕНИЕ К GIT ПО SSH (1 минута)                                 │
-│ • Запуск ./scripts/setup-git-ssh.sh (Deploy Key для GitHub / GitLab)        │
-│ • Добавление ключа в профиль и клонирование приватных проектов              │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -42,201 +51,130 @@
 
 ## 📋 Пошаговый сценарий от аренды до первого деплоя
 
-### Этап 1. Подготовка ключей (Выполняется на вашем компьютере)
+### Шаг 0. На вашем компьютере (2 минуты)
 
-Никаких паролей для SSH. Используем современные надёжные ключи `ed25519`.
+Выполняется в терминале вашего локального компьютера (Mac / Linux / WSL):
 
-**1. Генерация ключа на вашем компьютере:**
 ```bash
+# 1. Генерация ключа для входа
 ssh-keygen -t ed25519 -f ~/.ssh/server_key -C "admin@vps"
-```
 
-**2. Настройка быстрого доступа (`~/.ssh/config`):**
-Чтобы не вводить длинные IP-адреса, откройте файл:
-```bash
+# 2. Добавляем алиас в ~/.ssh/config
 nano ~/.ssh/config
 ```
-Добавьте блок:
+
+Вставьте блок (замените `IP_СЕРВЕРА` на реальный IP из письма):
 ```text
 Host my_vps
-    HostName IP_ВАШЕГО_СЕРВЕРА
+    HostName IP_СЕРВЕРА
     User deploy
     IdentityFile ~/.ssh/server_key
 ```
 
-**3. Скопируйте публичный ключ в буфер обмена:**
+Выведите и скопируйте публичный ключ:
 ```bash
 cat ~/.ssh/server_key.pub
 ```
-*(Скопируйте строку, начинающуюся на `ssh-ed25519 AAAA...`)*
+*(Скопируйте строку вида: `ssh-ed25519 AAAA...`)*
 
 ---
 
-### Этап 2. Первый вход и защита SSH
+### Шаг 1. Первый вход под root и защита SSH (1 минута)
 
-Подключитесь к серверу по временному паролю `root`, выданному хостингом:
+Подключитесь к серверу по временному паролю `root`:
 ```bash
-ssh root@IP_ВАШЕГО_СЕРВЕРА
+ssh root@IP_СЕРВЕРА
 ```
 
-Установите `git` и склонируйте шаблон в системную папку `/opt/server`:
+Вставьте в консоль сервера следующий блок команд (заменив `ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ` на скопированный ключ):
+
 ```bash
-apt update && apt install -y git
-git clone https://github.com/cameronclass/Server.git /opt/server
-cd /opt/server
+# 1. Создаем пользователя deploy с правами sudo без пароля
+useradd -m -s /bin/bash -G sudo deploy
+echo "deploy ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-deploy
+
+# 2. Добавляем ваш SSH-ключ
+mkdir -p /home/deploy/.ssh
+echo "ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ" > /home/deploy/.ssh/authorized_keys
+chmod 700 /home/deploy/.ssh && chmod 600 /home/deploy/.ssh/authorized_keys
+chown -R deploy:deploy /home/deploy/.ssh
+
+# 3. Отключаем вход по паролям и вход root
+sed -i 's/PasswordAuthentication yes/PasswordAuthentication no/g' /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true
+sed -i -E 's/^[#]*\s*PermitRootLogin\s+.*/PermitRootLogin no/' /etc/ssh/sshd_config
+sed -i -E 's/^[#]*\s*PasswordAuthentication\s+.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+sed -i -E 's/^[#]*\s*KbdInteractiveAuthentication\s+.*/KbdInteractiveAuthentication no/' /etc/ssh/sshd_config
+
+# 4. Перезапускаем SSH
+systemctl restart ssh || systemctl restart sshd
 ```
 
-Запустите скрипт создания администратора:
-```bash
-chmod +x setup.sh scripts/*.sh backup/*.sh
-./scripts/init-user.sh deploy "ВАШ_СКОПИРОВАННЫЙ_ПУБЛИЧНЫЙ_КЛЮЧ"
-```
-
-**Что сделает скрипт:**
-1. Создаст пользователя `deploy` с полными правами `sudo`.
-2. Установит ваш SSH-ключ в `~/.ssh/authorized_keys` со строгими правами (700/600).
-3. Отключит вход по паролям (`PasswordAuthentication no`) и вход под root (`PermitRootLogin no`).
-4. Перезапустит службу SSH.
-
-> ⚠️ **Критическая проверка:** НЕ ЗАКРЫВАЯ текущее окно консоли, откройте **новую вкладку терминала** на своём компьютере и проверьте вход:
+> ⚠️ **Критическая проверка:** НЕ ЗАКРЫВАЯ текущее окно консоли, откройте **новую вкладку терминала на вашем компьютере** и проверьте:
 > ```bash
 > ssh my_vps
 > ```
-> Если вход по ключу произошел без запроса пароля — старое окно `root` можно закрыть. Все дальнейшие действия выполняются под новым пользователем `deploy`.
+> Если вход по ключу произошел без пароля — сервер защищен, старое окно `root` закрываем. Все дальнейшие действия выполняются под `deploy`.
 
 ---
 
-### Этап 3. Полная настройка сервера (Выбирайте вариант А или Б)
+### Шаг 2. Авторизация сервера в GitHub (Deploy Key) (1 минута)
 
-#### Вариант А: Запуск в 1 клик через `setup.sh` (Рекомендуется)
-Под вашим пользователем выполните:
+В терминале сервера под пользователем `deploy`:
+
 ```bash
+# 1. Генерируем ключ самого сервера
+ssh-keygen -t ed25519 -C "vps-deploy-key" -f ~/.ssh/id_ed25519 -N ""
+
+# 2. Выводим публичный ключ
+cat ~/.ssh/id_ed25519.pub
+```
+
+Скопируйте выведенную строчку и добавьте её на GitHub:
+- **Для всех репозиториев (Рекомендуется)**: [github.com/settings/keys](https://github.com/settings/keys) ➔ **New SSH key**.
+- **Либо только для репозитория Server**: Репозиторий ➔ **Settings** ➔ **Deploy Keys** ➔ **Add deploy key**.
+
+Проверьте соединение с GitHub:
+```bash
+ssh -T -o StrictHostKeyChecking=accept-new git@github.com
+```
+Ответ должен быть: `Hi cameronclass! You've successfully authenticated...`
+
+---
+
+### Шаг 3. Клонирование репозитория (30 секунд)
+
+Теперь сервер авторизован в GitHub и может спокойно клонировать приватный репозиторий по SSH:
+
+```bash
+sudo apt update && sudo apt install -y git
+
+sudo mkdir -p /opt/server
+sudo chown -R deploy:deploy /opt/server
+
+git clone git@github.com:cameronclass/Server.git /opt/server
 cd /opt/server
+```
+
+---
+
+### Шаг 4. Полная автоматическая настройка сервера (3 минуты)
+
+```bash
+chmod +x setup.sh scripts/*.sh backup/*.sh
 sudo ./setup.sh
 ```
 
-Скрипт автоматически выполнит всю рутину за 3–4 минуты:
-- Установит часовой пояс `Europe/Moscow`.
-- Создаст **Swap 4GB** и оптимизирует `vm.swappiness=10`.
-- Увеличит системные лимиты файлов (`limits.conf: nofile 65536`).
-- Настроит защиту ядра (`sysctl`: syncookies, rp_filter).
-- Установит утилиты, настроит **Fail2Ban** (бан за брутфорс SSH).
-- Настроит файрвол **UFW** (открыты только порты 22, 80, 443, 3000; порты БД надёжно закрыты).
-- Настроит Docker с ротацией логов (`daemon.json: max-size 10m`).
-- Установит **Dokploy PaaS** и **Traefik**.
-- Сгенерирует стойкие мастер-пароли в `.env` и поднимет весь стек данных (Postgres 16, Redis, SeaweedFS S3, WhoDB, Filestash, Backup).
-- При наличии токенов в `.env` настроит Telegram-оповещения при входе по SSH.
-
----
-
-#### Вариант Б: Ручная пошаговая установка (Для полного контроля)
-
-Если вы хотите выполнить каждый шаг вручную:
-
-**1. Часовой пояс и лимиты файлов:**
-```bash
-sudo timedatectl set-timezone Europe/Moscow
-
-sudo bash -c 'cat >> /etc/security/limits.conf << EOF
-* soft nofile 65536
-* hard nofile 65536
-root soft nofile 65536
-root hard nofile 65536
-EOF'
-```
-
-**2. Защита ядра (Sysctl) и Swap 4GB:**
-```bash
-sudo bash -c 'cat > /etc/sysctl.d/99-hardening.conf << EOF
-net.ipv4.tcp_syncookies = 1
-net.ipv4.tcp_max_syn_backlog = 2048
-net.ipv4.conf.all.rp_filter = 1
-net.ipv4.conf.default.rp_filter = 1
-vm.swappiness = 10
-vm.vfs_cache_pressure = 50
-EOF'
-sudo sysctl --system
-
-# Swap 4GB
-sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
-sudo chmod 600 /swapfile
-sudo mkswap /swapfile
-sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-```
-
-**3. Пакеты, Fail2Ban и UFW:**
-```bash
-sudo apt update && sudo apt install -y ufw fail2ban unattended-upgrades htop jq net-tools
-
-# Конфигурация Fail2Ban
-sudo bash -c 'cat > /etc/fail2ban/jail.local << EOF
-[DEFAULT]
-bantime = 3600
-findtime = 600
-maxretry = 5
-
-[sshd]
-enabled = true
-port = ssh
-logpath = /var/log/auth.log
-EOF'
-sudo systemctl enable --now fail2ban
-
-# Настройка UFW
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow 22/tcp
-sudo ufw allow 80/tcp
-sudo ufw allow 443/tcp
-sudo ufw allow 3000/tcp
-sudo ufw enable
-```
-
-**4. Настройка ротации логов Docker и установка Dokploy:**
-```bash
-sudo mkdir -p /etc/docker
-sudo bash -c 'cat > /etc/docker/daemon.json << EOF
-{
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "10m",
-    "max-file": "3"
-  }
-}
-EOF'
-
-# Установка Dokploy
-curl -sSL https://dokploy.com/install.sh | sh
-sudo usermod -aG docker $USER
-```
-
-**5. Запуск стека баз данных и S3:**
-```bash
-cd /opt/server
-cp .env.example .env
-nano .env  # задайте свои пароли
-
-docker compose up -d --build
-```
-
----
-
-### Этап 4. Настройка Git по SSH (Deploy Keys)
-
-Чтобы сервер мог клонировать закрытые репозитории без ввода паролей:
-
-```bash
-./scripts/setup-git-ssh.sh
-```
-
-**Что делает скрипт:**
-1. Генерирует ключ `~/.ssh/id_ed25519` для сервера (если ещё нет).
-2. Выводит публичный ключ зелёным цветом в консоль.
-3. Вы добавляете его на GitHub:
-   - Для всех репозиториев: [github.com/settings/keys](https://github.com/settings/keys)
-   - Или в настройках конкретного репозитория: **Settings ➔ Deploy Keys ➔ Add deploy key** (поставьте галочку `Allow write access`, если нужен push).
-4. Скрипт проверяет подключение командой `ssh -T git@github.com` и рапортует об успехе.
+**Что скрипт сделает автоматически:**
+1. **Часовой пояс:** выставит `Europe/Moscow`.
+2. **Лимиты дескрипторов:** пропишет `nofile 65536` в `/etc/security/limits.conf`.
+3. **Защита ядра (Sysctl):** включит `tcp_syncookies = 1`, `rp_filter = 1`, `vm.swappiness = 10`.
+4. **Swap 4GB:** создаст `/swapfile` на 4 ГБ (защита от падений памяти при сборках `npm run build`).
+5. **Fail2Ban:** установит и запустит `jail.local` с баном брутфорсеров на 1 час при 5 ошибках.
+6. **UFW Файрвол:** закроет все входящие порты, оставив только `22` (SSH), `80` (HTTP), `443` (HTTPS) и `3000` (Dokploy). Порты БД `5432` и `6379` останутся закрытыми снаружи.
+7. **Docker Daemon:** настроит ротацию логов контейнеров (`max-size: 10m`, `max-file: 3`) в `/etc/docker/daemon.json`.
+8. **Dokploy PaaS + Traefik:** запустит платформу деплоя с авто-выпуском SSL-сертификатов Let's Encrypt.
+9. **Стек баз данных и S3:** сгенерирует надежные пароли в `.env` и запустит PostgreSQL 16, Redis, SeaweedFS S3, WhoDB, Filestash и автобэкапы.
+10. **Финальный отчёт:** выведет в консоль готовые ссылки на панели и мастер-пароли.
 
 ---
 
@@ -246,10 +184,12 @@ docker compose up -d --build
 | :--- | :--- | :--- |
 | **Dokploy** | `http://<IP>:3000` | Деплой сайтов и API из GitHub, авто-SSL Traefik |
 | **WhoDB** | `http://<IP>:8080` | Визуальная админка PostgreSQL и Redis |
-| **Filestash** | `http://<IP>:8334` | Файловый веб-диск для S3 (картинки, файлы) |
+| **Filestash** | `http://<IP>:8334` | Файловый веб-диск для S3 (просмотр и загрузка картинок) |
 | **SeaweedFS S3** | `http://<IP>:9000` | S3 API эндпоинт для приложений |
 | **PostgreSQL** | `127.0.0.1:5432` | Доступен локально и внутри `dokploy-network` |
 | **Redis** | `127.0.0.1:6379` | Доступен локально и внутри `dokploy-network` |
+
+> 🔑 **Где хранятся пароли**: Все сгенерированные пароли сохранены в файле `/opt/server/.env`. Вы всегда можете посмотреть их командой `cat /opt/server/.env`.
 
 ---
 
@@ -291,6 +231,7 @@ LETSENCRYPT_EMAIL=admin@yourdomain.com
 
 Для каждого сайта создавайте отдельную изолированную базу в 1 клик:
 ```bash
+cd /opt/server
 ./scripts/create-project-db.sh my_shop
 ```
 Скрипт автоматически создаст базу `my_shop`, пользователя `my_shop_user` со стойким паролем и распечатает готовые строчки для вставки в `.env`.
@@ -305,9 +246,9 @@ LETSENCRYPT_EMAIL=admin@yourdomain.com
 
 **Восстановление из бэкапа в 1 клик:**
 ```bash
+cd /opt/server
 ./scripts/restore.sh
 ```
-Скрипт покажет список всех дампов, размеры и восстановит базу после подтверждения `yes`.
 
 ---
 
@@ -315,22 +256,20 @@ LETSENCRYPT_EMAIL=admin@yourdomain.com
 
 В любой момент вы можете проверить состояние сервера:
 ```bash
+cd /opt/server
 ./scripts/doctor.sh
 ```
-Скрипт проверит память, Swap, UFW, статус Fail2Ban, статус каждого Docker-контейнера и пинг к базам данных.
 
 ---
 
-## ❓ FAQ и решение частых проблем
+## ❓ FAQ и решение проблем
 
-- **Ошибка:** `Permission denied (publickey)` при входе по SSH.  
-  **Решение:** Проверьте права доступа на сервере (`chmod 700 ~/.ssh` и `chmod 600 ~/.ssh/authorized_keys`). Убедитесь, что в локальном `~/.ssh/config` указан верный путь к приватному ключу.
-
-- **Ошибка:** Случайно заблокировали себя в UFW.  
-  **Решение:** Зайдите в веб-консоль хостинга (VNC/KVM в панели Timeweb/Hetzner), залогиньтесь и выполните `sudo ufw allow 22/tcp`.
-
-- **Ошибка:** `permission denied while trying to connect to the Docker daemon socket`.  
-  **Решение:** Пользователь не успел обновить группы сессии. Выполните `newgrp docker` или переподключитесь по SSH.
+- **Ошибка при клонировании: `Permission denied (publickey)`**  
+  *Причина*: Ключ сервера `~/.ssh/id_ed25519.pub` не добавлен в GitHub Deploy Keys или не проверена связь через `ssh -T git@github.com`.
+- **Ошибка при первом входе по SSH: `Permission denied (publickey)`**  
+  *Причина*: Ошибка в правах доступа (`chmod 700 /home/deploy/.ssh` и `chmod 600 /home/deploy/.ssh/authorized_keys`).
+- **Случайно заблокировали себя в UFW**  
+  *Решение*: Зайдите в веб-консоль хостинга (VNC/KVM в личном кабинете провайдера) и выполните `sudo ufw allow 22/tcp`.
 
 ---
 
