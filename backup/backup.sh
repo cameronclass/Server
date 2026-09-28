@@ -1,374 +1,205 @@
 #!/bin/sh
-set -e
+set -eu
+# Alpine's ash supports pipefail.
+# shellcheck disable=SC3040
+set -o pipefail
+umask 077
 
-# ==============================================================================
-# Ультимативный скрипт резервного копирования (backup.sh)
-# 1. PostgreSQL dump (кластер + базы) + gzip test + проверка завершенности дампа
-# 2. RustFS S3 user data backup (архивация пользовательских бакетов S3)
-# 3. RustFS S3 upload & верификация размера загруженного объекта
-# 4. Remote Offsite sync (SSH/SCP) & верификация sha256 на удаленной стороне
-# 5. Telegram уведомление (статус каждого этапа + отправка файла при размере <= 48МБ)
-# 6. Ротация локальных и удаленных копий (KEEP_DAYS)
-# ==============================================================================
+exec 9>/tmp/backup.lock
+flock -n 9 || { echo 'Backup already running' >&2; exit 1; }
 
-# Защита от параллельного запуска нескольких копий бэкапа
-exec 200>/tmp/backup.lock
-if ! flock -n 200; then
-  echo "[$(date)] ⚠️ Резервное копирование уже выполняется другим процессом. Выход."
-  exit 0
-fi
+DATE=$(date +%Y-%m-%d_%H-%M-%S)
+BACKUP_DIR=/backups
+STEP=preflight
+STAGING="${BACKUP_DIR}/.staging-${DATE}"
+local_complete=0
+mkdir -p "$BACKUP_DIR" "$STAGING"
 
-DATE=$(date +"%Y-%m-%d_%H-%M-%S")
-BACKUP_DIR="/backups"
-FILENAME="pg_all_databases_${DATE}.sql.gz"
-BACKUP_FILE="${BACKUP_DIR}/${FILENAME}"
-FILE_SIZE_BYTES=0
-
-mkdir -p "$BACKUP_DIR"
-
-STATUS_PG="PENDING"
-STATUS_S3="PENDING"
-STATUS_RUSTFS_DATA="SKIPPED"
-STATUS_MAIL="SKIPPED"
-STATUS_REMOTE="SKIPPED"
-ERROR_DETAILS=""
-
-send_telegram_notification() {
-  STATUS_TYPE="$1"
-  if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
-    echo "[$(date)] Telegram не настроен (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID пусты), уведомление не отправлено."
-    return 0
+notify() {
+  [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] || return 0
+  printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" | \
+    curl -fsS --max-time 15 -K - -X POST \
+    --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=$1" >/dev/null 2>&1 || true
+}
+finish() {
+  status=$?
+  rm -rf "$STAGING"
+  rm -f "$BACKUP_DIR"/*_"$DATE".sql.gz "$BACKUP_DIR"/*_"$DATE".tar.gz "$BACKUP_DIR"/*_"$DATE".rdb
+  if [ "$local_complete" -eq 0 ]; then
+    rm -f "$BACKUP_DIR"/*_"$DATE".*.age "$BACKUP_DIR"/*_"$DATE".*.age.sha256
   fi
-
-  SERVER_NAME=$(hostname)
-
-  if [ "$STATUS_TYPE" = "ERROR" ]; then
-    ERR_TEXT="🚨 <b>СБОЙ РЕЗЕРВНОГО КОПИРОВАНИЯ!</b>%0A%0A"
-    ERR_TEXT="${ERR_TEXT}🖥️ Сервер: <code>${SERVER_NAME}</code>%0A"
-    ERR_TEXT="${ERR_TEXT}🕒 Время: <code>$(date +"%Y-%m-%d %H:%M:%S")</code>%0A%0A"
-    ERR_TEXT="${ERR_TEXT}🐘 PostgreSQL: <b>${STATUS_PG}</b>%0A"
-    ERR_TEXT="${ERR_TEXT}🪣 RustFS S3: <b>${STATUS_S3}</b>%0A"
-    ERR_TEXT="${ERR_TEXT}📦 Файлы S3: <b>${STATUS_RUSTFS_DATA}</b>%0A"
-    ERR_TEXT="${ERR_TEXT}✉️ Почта (Stalwart): <b>${STATUS_MAIL}</b>%0A"
-    ERR_TEXT="${ERR_TEXT}🌐 Remote Server: <b>${STATUS_REMOTE}</b>%0A%0A"
-    ERR_TEXT="${ERR_TEXT}⚠️ Детали ошибки: <code>${ERROR_DETAILS}</code>"
-
-    curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-      -d chat_id="$TELEGRAM_CHAT_ID" \
-      -d parse_mode="HTML" \
-      -d text="$ERR_TEXT" >/dev/null 2>&1 || true
-
-  elif [ "$STATUS_TYPE" = "SUCCESS" ]; then
-    FILE_SIZE=$(du -h "$BACKUP_FILE" 2>/dev/null | cut -f1 || echo "0")
-    SHA_SHORT=$(cut -c1-16 "${BACKUP_FILE}.sha256" 2>/dev/null || echo "N/A")
-    MAX_TG_BYTES=48000000
-
-    MSG_TEXT="✅ <b>БЭКАП УСПЕШНО ЗАВЕРШЁН</b>%0A%0A"
-    MSG_TEXT="${MSG_TEXT}📦 Файл: <code>${FILENAME}</code>%0A"
-    MSG_TEXT="${MSG_TEXT}⚖️ Размер: <b>${FILE_SIZE}</b>%0A"
-    MSG_TEXT="${MSG_TEXT}🔑 SHA256: <code>${SHA_SHORT}...</code>%0A"
-    MSG_TEXT="${MSG_TEXT}🕒 Время: <code>$(date +"%Y-%m-%d %H:%M:%S")</code>%0A%0A"
-    MSG_TEXT="${MSG_TEXT}🐘 PostgreSQL: <b>${STATUS_PG}</b>%0A"
-    MSG_TEXT="${MSG_TEXT}🪣 RustFS S3: <b>${STATUS_S3}</b>%0A"
-    MSG_TEXT="${MSG_TEXT}📦 Файлы S3: <b>${STATUS_RUSTFS_DATA}</b>%0A"
-    MSG_TEXT="${MSG_TEXT}✉️ Почта (Stalwart): <b>${STATUS_MAIL}</b>%0A"
-    MSG_TEXT="${MSG_TEXT}🌐 Remote Server: <b>${STATUS_REMOTE}</b>"
-
-    if [ -n "$FILE_SIZE_BYTES" ] && [ "$FILE_SIZE_BYTES" -gt 0 ] && [ "$FILE_SIZE_BYTES" -le "$MAX_TG_BYTES" ]; then
-      TG_CAPTION="✅ Автобэкап PostgreSQL успешно создан:
-📦 Файл: ${FILENAME}
-⚖️ Размер: ${FILE_SIZE}
-🕒 Время: $(date +"%Y-%m-%d %H:%M:%S")"
-
-      curl -s -F chat_id="$TELEGRAM_CHAT_ID" \
-        -F document=@"$BACKUP_FILE" \
-        -F caption="$TG_CAPTION" \
-        "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" >/dev/null 2>&1 || true
-    else
-      MSG_TEXT="${MSG_TEXT}%0A%0A<i>Файл (>48 МБ) сохранён локально, в RustFS и на удалённом сервере.</i>"
-      curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-        -d chat_id="$TELEGRAM_CHAT_ID" \
-        -d parse_mode="HTML" \
-        -d text="$MSG_TEXT" >/dev/null 2>&1 || true
-    fi
+  if [ "$status" -ne 0 ]; then
+    echo "Backup failed at ${STEP} (exit ${status})" >&2
+    notify "Backup FAILED on $(hostname): ${STEP} (exit ${status})"
   fi
 }
+trap finish EXIT
 
-echo "[$(date)] =================================================================="
-echo "[$(date)] 🚀 ЗАПУСК КОМПЛЕКСНОГО РЕЗЕРВНОГО КОПИРОВАНИЯ"
-echo "[$(date)] =================================================================="
+[ -n "${BACKUP_AGE_RECIPIENT:-}" ] || { echo 'BACKUP_AGE_RECIPIENT is required' >&2; exit 1; }
+[ "${STALWART_OFFLINE:-}" = 1 ] || { echo 'Stop Stalwart before backup and set STALWART_OFFLINE=1' >&2; exit 1; }
+remote_path=${BACKUP_REMOTE_PATH:-/srv/backups/data-server}
+case "$remote_path" in /*) ;; *) echo 'BACKUP_REMOTE_PATH must be absolute' >&2; exit 1 ;; esac
+case "$remote_path" in *[!a-zA-Z0-9_./-]*|*..*) echo 'Unsafe BACKUP_REMOTE_PATH' >&2; exit 1 ;; esac
 
-# ==============================================================================
-# ШАГ 1: PostgreSQL Backup & Верификация целостности
-# ==============================================================================
-export PGPASSWORD="$POSTGRES_PASSWORD"
-PG_PORT="${POSTGRES_PORT:-5432}"
+# Reserve twice the space used by the last run, with a 2 GiB floor.
+# ponytail: sudden data growth can exceed this estimate; use source-size quotas if needed.
+previous=0
+last_size=$(ls -t "$BACKUP_DIR"/backup_*.bytes 2>/dev/null | head -n 1 || true)
+[ -z "$last_size" ] || previous=$(cat "$last_size")
+case "$previous" in *[!0-9]*|'') previous=0 ;; esac
+minimum=$((2 * 1024 * 1024 * 1024))
+needed=$((previous * 2))
+[ "$needed" -ge "$minimum" ] || needed=$minimum
+free=$(( $(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}') * 1024 ))
+[ "$free" -ge "$needed" ] || { echo "Insufficient backup disk space: ${free} free, ${needed} required" >&2; exit 1; }
 
-echo "[$(date)] 1. Проверка доступности PostgreSQL (${POSTGRES_HOST}:${PG_PORT})..."
-if ! pg_isready -h "$POSTGRES_HOST" -p "$PG_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; then
-  STATUS_PG="FAILED"
-  ERROR_DETAILS="PostgreSQL недоступен (${POSTGRES_HOST}:${PG_PORT})"
-  echo "[$(date)] ❌ ${ERROR_DETAILS}"
-  send_telegram_notification "ERROR"
-  exit 1
-fi
+artifact() {
+  source=$1
+  name=$(basename "$source")
+  STEP="encrypt ${name}"
+  age -r "$BACKUP_AGE_RECIPIENT" -o "${BACKUP_DIR}/${name}.age" "$source"
+  rm -f "$source"
+  (cd "$BACKUP_DIR" && sha256sum "${name}.age" > "${name}.age.sha256")
+  (cd "$BACKUP_DIR" && sha256sum -c "${name}.age.sha256" >/dev/null)
+}
 
-echo "[$(date)] 2. Создание полного дампа кластера (pg_dumpall)..."
-if ! pg_dumpall -h "$POSTGRES_HOST" -p "$PG_PORT" -U "$POSTGRES_USER" | gzip -9 > "$BACKUP_FILE"; then
-  STATUS_PG="FAILED"
-  ERROR_DETAILS="Сбой pg_dumpall при создании дампа"
-  echo "[$(date)] ❌ ${ERROR_DETAILS}"
-  send_telegram_notification "ERROR"
-  exit 1
-fi
+STEP=postgres
+export PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+pg_port=${POSTGRES_PORT:-5432}
+pg_isready -h "$POSTGRES_HOST" -p "$pg_port" -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null
+pg_file="${BACKUP_DIR}/pg_all_databases_${DATE}.sql.gz"
+pg_dumpall -h "$POSTGRES_HOST" -p "$pg_port" -U "$POSTGRES_USER" | gzip -6 > "$pg_file"
+gzip -t "$pg_file"
+gzip -dc "$pg_file" | tail -n 20 | grep -qi 'PostgreSQL database cluster dump complete'
+artifact "$pg_file"
 
-# 1. Проверка gzip-целостности
-if ! gzip -t "$BACKUP_FILE" >/dev/null 2>&1; then
-  STATUS_PG="FAILED"
-  ERROR_DETAILS="Архив дампа поврежден (gzip test failed)"
-  echo "[$(date)] ❌ ${ERROR_DETAILS}"
-  send_telegram_notification "ERROR"
-  exit 1
-fi
-
-# 2. Проверка окончания дампа (гарантия, что pg_dumpall не оборвался на середине)
-if ! gzip -dc "$BACKUP_FILE" 2>/dev/null | tail -n 20 | grep -qi "PostgreSQL database cluster dump complete"; then
-  STATUS_PG="FAILED"
-  ERROR_DETAILS="Дамп кластера не завершен корректно (отсутствует итоговый маркер pg_dumpall)"
-  echo "[$(date)] ❌ ${ERROR_DETAILS}"
-  send_telegram_notification "ERROR"
-  exit 1
-fi
-
-sha256sum "$BACKUP_FILE" > "${BACKUP_FILE}.sha256"
-
-FILE_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
-FILE_SIZE_BYTES=$(wc -c < "$BACKUP_FILE" | tr -d ' ')
-echo "[$(date)] ✅ Полный дамп создан и верифицирован: ${FILENAME} (${FILE_SIZE})"
-
-# Создание раздельных дампов по каждой пользовательской базе
-DBS=$(psql -h "$POSTGRES_HOST" -p "$PG_PORT" -U "$POSTGRES_USER" -At -c "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname NOT IN ('postgres');" 2>/dev/null || true)
-for DB in $DBS; do
-  DB_FILENAME="db_${DB}_${DATE}.sql.gz"
-  DB_FILEPATH="${BACKUP_DIR}/${DB_FILENAME}"
-  echo "[$(date)]    • Дамп базы '${DB}'..."
-  if pg_dump -h "$POSTGRES_HOST" -p "$PG_PORT" -U "$POSTGRES_USER" -d "$DB" | gzip -9 > "$DB_FILEPATH"; then
-    if gzip -t "$DB_FILEPATH" >/dev/null 2>&1 && gzip -dc "$DB_FILEPATH" 2>/dev/null | tail -n 20 | grep -qi "PostgreSQL database dump complete"; then
-      sha256sum "$DB_FILEPATH" > "${DB_FILEPATH}.sha256"
-      echo "[$(date)]      ✅ База '${DB}' успешно заархивирована и верифицирована."
-    else
-      echo "[$(date)]      ⚠️ Ошибка верификации дампа базы '${DB}'."
-    fi
+STEP=redis
+export REDISCLI_AUTH="${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+redis_host=${REDIS_HOST:-redis}
+started=$(date +%s)
+sleep 1
+response=$(redis-cli --raw -h "$redis_host" BGSAVE)
+case "$response" in 'Background saving started'|'Background saving scheduled') ;; *) echo "Redis BGSAVE failed: $response" >&2; exit 1 ;; esac
+attempt=0
+while [ "$attempt" -lt 120 ]; do
+  info=$(redis-cli -h "$redis_host" INFO persistence)
+  if printf '%s\n' "$info" | grep -q '^rdb_bgsave_in_progress:0' &&
+     printf '%s\n' "$info" | grep -q '^rdb_last_bgsave_status:ok' &&
+     [ "$(printf '%s\n' "$info" | awk -F: '/^rdb_last_save_time:/ {gsub(/\r/, "", $2); print $2}')" -ge "$started" ]; then
+    break
   fi
+  sleep 1
+  attempt=$((attempt + 1))
+done
+[ "$attempt" -lt 120 ] && [ -s /backup-sources/redis_data/dump.rdb ] || { echo 'Redis RDB snapshot failed' >&2; exit 1; }
+redis_file="${BACKUP_DIR}/redis_${DATE}.rdb"
+cp /backup-sources/redis_data/dump.rdb "$redis_file"
+artifact "$redis_file"
+
+STEP=s3-list
+export AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}"
+export AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY:?S3_SECRET_KEY is required}"
+export AWS_DEFAULT_REGION=us-east-1
+s3_url=${S3_ENDPOINT:-http://rustfs:9000}
+aws --endpoint-url "$s3_url" s3 ls > "$STAGING/buckets"
+awk '$3 != "backups" {print $3}' "$STAGING/buckets" | while IFS= read -r bucket; do
+  [ -n "$bucket" ] || continue
+  echo "Backing up S3 bucket ${bucket}"
+  mkdir -p "$STAGING/s3-${bucket}"
+  aws --endpoint-url "$s3_url" s3 sync "s3://${bucket}" "$STAGING/s3-${bucket}" >/dev/null
+  tar -czf "${BACKUP_DIR}/s3_bucket_${bucket}_${DATE}.tar.gz" -C "$STAGING/s3-${bucket}" .
+  artifact "${BACKUP_DIR}/s3_bucket_${bucket}_${DATE}.tar.gz"
+  rm -rf "$STAGING/s3-${bucket}"
 done
 
-STATUS_PG="OK (${FILE_SIZE})"
+STEP=mail
+for volume in stalwart_etc stalwart_data bulwark_settings bulwark_admin bulwark_admin_state; do
+  source="/backup-sources/${volume}"
+  [ -d "$source" ] || { echo "Missing ${source}" >&2; exit 1; }
+  mail_file="${BACKUP_DIR}/mail_${volume}_${DATE}.tar.gz"
+  tar -czf "$mail_file" -C "$source" .
+  tar -tzf "$mail_file" >/dev/null
+  artifact "$mail_file"
+done
 
-# ==============================================================================
-# ШАГ 2: RustFS User Data Backup (Архивация файлов S3 бакетов)
-# ==============================================================================
-echo "[$(date)] 3. Проверка пользовательских файлов в RustFS S3..."
-export AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY:-${RUSTFS_ACCESS_KEY}}"
-export AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY:-${RUSTFS_SECRET_KEY}}"
-export AWS_DEFAULT_REGION="us-east-1"
-S3_URL="${S3_ENDPOINT:-http://rustfs:9000}"
+STEP=retention
+keep_count=${KEEP_COUNT:-7}
+case "$keep_count" in *[!0-9]*|'') echo 'Invalid KEEP_COUNT' >&2; exit 1 ;; esac
+[ "$keep_count" -ge 1 ] || { echo 'KEEP_COUNT must be at least 1' >&2; exit 1; }
+run_bytes=0
+for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
+  [ -f "$file" ] || { echo 'No encrypted backup artifacts' >&2; exit 1; }
+  size=$(wc -c < "$file" | tr -d ' ')
+  run_bytes=$((run_bytes + size))
+done
+printf '%s\n' "$run_bytes" > "${BACKUP_DIR}/backup_${DATE}.bytes"
+local_complete=1
+ls -1t "$BACKUP_DIR"/backup_*.bytes | tail -n +$((keep_count + 1)) | while IFS= read -r old_size; do
+  old_date=$(basename "$old_size" .bytes)
+  old_date=${old_date#backup_}
+  rm -f "$BACKUP_DIR"/*_"$old_date".*.age "$BACKUP_DIR"/*_"$old_date".*.age.sha256 "$old_size"
+done
 
-USER_BUCKETS=$(aws --endpoint-url "$S3_URL" s3 ls 2>/dev/null | awk '{print $3}' | grep -v '^backups$' || true)
-BACKED_UP_BUCKETS=0
-
-if [ -n "$USER_BUCKETS" ]; then
-  for BUCKET in $USER_BUCKETS; do
-    echo "[$(date)]    • Архивация S3 бакета '${BUCKET}'..."
-    STAGING_DIR="/tmp/s3_staging_${BUCKET}"
-    mkdir -p "$STAGING_DIR"
-    
-    if aws --endpoint-url "$S3_URL" s3 sync "s3://${BUCKET}" "$STAGING_DIR" >/dev/null 2>&1; then
-      TAR_NAME="s3_bucket_${BUCKET}_${DATE}.tar.gz"
-      TAR_PATH="${BACKUP_DIR}/${TAR_NAME}"
-      
-      if tar -czf "$TAR_PATH" -C "$STAGING_DIR" . 2>/dev/null; then
-        if tar -tzf "$TAR_PATH" >/dev/null 2>&1; then
-          sha256sum "$TAR_PATH" > "${TAR_PATH}.sha256"
-          TAR_SIZE=$(du -h "$TAR_PATH" | cut -f1)
-          echo "[$(date)]      ✅ Бакет '${BUCKET}' упакован: ${TAR_NAME} (${TAR_SIZE})"
-          BACKED_UP_BUCKETS=$((BACKED_UP_BUCKETS + 1))
-        fi
-      fi
-    fi
-    rm -rf "$STAGING_DIR"
+STEP=offsite
+offsite_ok=0
+if [ -n "${BACKUP_EXTERNAL_S3_BUCKET:-}" ]; then
+  external_endpoint=${BACKUP_EXTERNAL_S3_ENDPOINT:?BACKUP_EXTERNAL_S3_ENDPOINT is required}
+  external_key=${BACKUP_EXTERNAL_S3_ACCESS_KEY:?BACKUP_EXTERNAL_S3_ACCESS_KEY is required}
+  external_secret=${BACKUP_EXTERNAL_S3_SECRET_KEY:?BACKUP_EXTERNAL_S3_SECRET_KEY is required}
+  case "$external_endpoint" in https://*) ;; *) echo 'External S3 endpoint must use HTTPS' >&2; exit 1 ;; esac
+  case "$external_endpoint" in "$s3_url"|http://rustfs:*|http://localhost:*|http://127.0.0.1:*)
+    echo 'External S3 endpoint points to this host' >&2; exit 1 ;;
+  esac
+  case "$BACKUP_EXTERNAL_S3_BUCKET" in *[!a-zA-Z0-9.-]*|'') echo 'Invalid external S3 bucket' >&2; exit 1 ;; esac
+  for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
+    name=$(basename "$file")
+    AWS_ACCESS_KEY_ID="$external_key" AWS_SECRET_ACCESS_KEY="$external_secret" \
+      AWS_DEFAULT_REGION="${BACKUP_EXTERNAL_S3_REGION:-us-east-1}" \
+      aws --endpoint-url "$external_endpoint" s3 cp "$file" "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}" >/dev/null
+    AWS_ACCESS_KEY_ID="$external_key" AWS_SECRET_ACCESS_KEY="$external_secret" \
+      AWS_DEFAULT_REGION="${BACKUP_EXTERNAL_S3_REGION:-us-east-1}" \
+      aws --endpoint-url "$external_endpoint" s3 cp "${file}.sha256" "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}.sha256" >/dev/null
+    remote_size=$(AWS_ACCESS_KEY_ID="$external_key" AWS_SECRET_ACCESS_KEY="$external_secret" \
+      AWS_DEFAULT_REGION="${BACKUP_EXTERNAL_S3_REGION:-us-east-1}" \
+      aws --endpoint-url "$external_endpoint" s3 ls "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}" | awk '{print $3}')
+    local_size=$(wc -c < "$file" | tr -d ' ')
+    [ "$remote_size" = "$local_size" ] || { echo "External S3 size mismatch: $name" >&2; exit 1; }
+    local_hash=$(sha256sum "$file" | awk '{print $1}')
+    remote_hash=$(AWS_ACCESS_KEY_ID="$external_key" AWS_SECRET_ACCESS_KEY="$external_secret" \
+      AWS_DEFAULT_REGION="${BACKUP_EXTERNAL_S3_REGION:-us-east-1}" \
+      aws --endpoint-url "$external_endpoint" s3 cp "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}" - | sha256sum | awk '{print $1}')
+    [ "$remote_hash" = "$local_hash" ] || { echo "External S3 SHA256 mismatch: $name" >&2; exit 1; }
   done
-  STATUS_RUSTFS_DATA="OK (${BACKED_UP_BUCKETS} бакетов)"
+  offsite_ok=1
+fi
+if [ -n "${BACKUP_REMOTE_HOST:-}" ]; then
+  remote_port=${BACKUP_REMOTE_PORT:-22}
+  remote_user=${BACKUP_REMOTE_USER:-backup}
+  case "$remote_port" in *[!0-9]*|'') echo 'Invalid remote port' >&2; exit 1 ;; esac
+  case "$remote_user" in *[!a-zA-Z0-9_-]*|'') echo 'Invalid remote user' >&2; exit 1 ;; esac
+  case "$BACKUP_REMOTE_HOST" in *[!a-zA-Z0-9.:-]*|'') echo 'Invalid remote host' >&2; exit 1 ;; esac
+  key=/root/.ssh/id_ed25519
+  [ -f "$key" ] || key=/root/.ssh/id_rsa
+  [ -f "$key" ] || { echo 'No offsite SSH key' >&2; exit 1; }
+  remote="${remote_user}@${BACKUP_REMOTE_HOST}"
+  ssh -i "$key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes "$remote" "mkdir -p '${remote_path}'"
+  for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
+    scp -i "$key" -P "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+      "$file" "${file}.sha256" "${remote}:${remote_path}/"
+    name=$(basename "$file")
+    ssh -i "$key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+      "$remote" "cd '${remote_path}' && sha256sum -c '${name}.sha256'" >/dev/null
+  done
+  offsite_ok=1
+fi
+
+trap - EXIT
+rm -rf "$STAGING"
+if [ "$offsite_ok" -eq 1 ]; then
+  notify "Backup OK on $(hostname): ${DATE}, ${run_bytes} encrypted bytes, local + offsite verified"
+  echo "Backup OK: ${DATE}"
 else
-  STATUS_RUSTFS_DATA="N/A (нет пользовательских файлов)"
-  echo "[$(date)] ℹ️ Пользовательские бакеты в RustFS пока не созданы."
+  notify "Backup DEGRADED on $(hostname): ${DATE}, local copy only; offsite not configured"
+  echo "Backup DEGRADED: offsite not configured" >&2
+  exit 2
 fi
-
-# ==============================================================================
-# ШАГ 2.5: Stalwart Mail & Bulwark Webmail Backup (Почтовые тома и RocksDB)
-# ==============================================================================
-echo "[$(date)] 3.5. Проверка данных почтового стека (Stalwart + Bulwark)..."
-MAIL_BACKUPS_COUNT=0
-
-# Stalwart конфигурация (/etc/stalwart)
-if [ -d "/backup-sources/stalwart_etc" ] && [ -n "$(ls -A /backup-sources/stalwart_etc 2>/dev/null)" ]; then
-  echo "[$(date)]    • Архивация конфигурации Stalwart (/etc/stalwart)..."
-  TAR_NAME="mail_stalwart_etc_${DATE}.tar.gz"
-  TAR_PATH="${BACKUP_DIR}/${TAR_NAME}"
-  if tar -czf "$TAR_PATH" -C "/backup-sources/stalwart_etc" . 2>/dev/null; then
-    if tar -tzf "$TAR_PATH" >/dev/null 2>&1; then
-      sha256sum "$TAR_PATH" > "${TAR_PATH}.sha256"
-      TAR_SIZE=$(du -h "$TAR_PATH" | cut -f1)
-      echo "[$(date)]      ✅ Конфиг Stalwart упакован: ${TAR_NAME} (${TAR_SIZE})"
-      MAIL_BACKUPS_COUNT=$((MAIL_BACKUPS_COUNT + 1))
-    fi
-  fi
-fi
-
-# Stalwart база RocksDB и почта (/var/lib/stalwart)
-if [ -d "/backup-sources/stalwart_data" ] && [ -n "$(ls -A /backup-sources/stalwart_data 2>/dev/null)" ]; then
-  echo "[$(date)]    • Архивация базы RocksDB и почты Stalwart (/var/lib/stalwart)..."
-  TAR_NAME="mail_stalwart_data_${DATE}.tar.gz"
-  TAR_PATH="${BACKUP_DIR}/${TAR_NAME}"
-  if tar -czf "$TAR_PATH" -C "/backup-sources/stalwart_data" . 2>/dev/null; then
-    if tar -tzf "$TAR_PATH" >/dev/null 2>&1; then
-      sha256sum "$TAR_PATH" > "${TAR_PATH}.sha256"
-      TAR_SIZE=$(du -h "$TAR_PATH" | cut -f1)
-      echo "[$(date)]      ✅ База Stalwart упакована: ${TAR_NAME} (${TAR_SIZE})"
-      MAIL_BACKUPS_COUNT=$((MAIL_BACKUPS_COUNT + 1))
-    fi
-  fi
-fi
-
-# Bulwark настройки пользователей (/app/data/settings)
-if [ -d "/backup-sources/bulwark_settings" ] && [ -n "$(ls -A /backup-sources/bulwark_settings 2>/dev/null)" ]; then
-  echo "[$(date)]    • Архивация настроек Bulwark Webmail (/app/data/settings)..."
-  TAR_NAME="mail_bulwark_settings_${DATE}.tar.gz"
-  TAR_PATH="${BACKUP_DIR}/${TAR_NAME}"
-  if tar -czf "$TAR_PATH" -C "/backup-sources/bulwark_settings" . 2>/dev/null; then
-    if tar -tzf "$TAR_PATH" >/dev/null 2>&1; then
-      sha256sum "$TAR_PATH" > "${TAR_PATH}.sha256"
-      TAR_SIZE=$(du -h "$TAR_PATH" | cut -f1)
-      echo "[$(date)]      ✅ Настройки Bulwark упакованы: ${TAR_NAME} (${TAR_SIZE})"
-      MAIL_BACKUPS_COUNT=$((MAIL_BACKUPS_COUNT + 1))
-    fi
-  fi
-fi
-
-if [ "$MAIL_BACKUPS_COUNT" -gt 0 ]; then
-  STATUS_MAIL="OK (${MAIL_BACKUPS_COUNT} архивов)"
-else
-  STATUS_MAIL="N/A (тома не инициализированы)"
-  echo "[$(date)] ℹ️ Почтовые тома пока не инициализированы или пусты."
-fi
-
-# ==============================================================================
-# ШАГ 3: RustFS S3 Upload & Верификация загрузки
-# ==============================================================================
-echo "[$(date)] 4. Выгрузка дампов БД в RustFS S3 (s3://backups)..."
-if aws --endpoint-url "$S3_URL" s3 mb s3://backups 2>/dev/null || true; then
-  if aws --endpoint-url "$S3_URL" s3 cp "$BACKUP_FILE" "s3://backups/${FILENAME}" >/dev/null 2>&1 && \
-     aws --endpoint-url "$S3_URL" s3 cp "${BACKUP_FILE}.sha256" "s3://backups/${FILENAME}.sha256" >/dev/null 2>&1; then
-    
-    # Верификация: сверяем размер объекта в S3 с локальным размером
-    S3_REMOTE_SIZE=$(aws --endpoint-url "$S3_URL" s3 ls "s3://backups/${FILENAME}" 2>/dev/null | awk '{print $3}')
-    if [ "$S3_REMOTE_SIZE" = "$FILE_SIZE_BYTES" ]; then
-      
-      # Также выгружаем отдельные дампы баз, S3 архивы и архивы почты
-      for EXTRA_FILE in ${BACKUP_DIR}/*_${DATE}.tar.gz ${BACKUP_DIR}/db_*_${DATE}.sql.gz; do
-        if [ -f "$EXTRA_FILE" ]; then
-          EXTRA_NAME=$(basename "$EXTRA_FILE")
-          aws --endpoint-url "$S3_URL" s3 cp "$EXTRA_FILE" "s3://backups/${EXTRA_NAME}" >/dev/null 2>&1 || true
-          if [ -f "${EXTRA_FILE}.sha256" ]; then
-            aws --endpoint-url "$S3_URL" s3 cp "${EXTRA_FILE}.sha256" "s3://backups/${EXTRA_NAME}.sha256" >/dev/null 2>&1 || true
-          fi
-        fi
-      done
-
-      STATUS_S3="OK (s3://backups, верифицирован)"
-      echo "[$(date)] ✅ Дамп успешно сохранён и верифицирован в RustFS S3 (размер совпадает)."
-    else
-      STATUS_S3="FAILED (Размер в S3 [${S3_REMOTE_SIZE}] != локальному [${FILE_SIZE_BYTES}])"
-      echo "[$(date)] ⚠️ Ошибка верификации S3: размер объекта не совпадает."
-    fi
-  else
-    STATUS_S3="FAILED (Ошибка передачи в S3)"
-    echo "[$(date)] ⚠️ Ошибка при копировании в RustFS S3."
-  fi
-else
-  STATUS_S3="FAILED (Бакет backups недоступен)"
-  echo "[$(date)] ⚠️ Не удалось подключиться к S3 бакету backups."
-fi
-
-# ==============================================================================
-# ШАГ 4: Remote Backup Server (Offsite Replication via SSH/SCP) & Верификация sha256
-# ==============================================================================
-if [ -n "$BACKUP_REMOTE_HOST" ]; then
-  echo "[$(date)] 5. Отправка на удалённый сервер бэкапов (${BACKUP_REMOTE_HOST})..."
-  REMOTE_PORT="${BACKUP_REMOTE_PORT:-22}"
-  REMOTE_USER="${BACKUP_REMOTE_USER:-backup}"
-  REMOTE_PATH="${BACKUP_REMOTE_PATH:-/srv/backups/data-server}"
-
-  # Поиск приватного SSH ключа
-  SSH_KEY_ARG=""
-  if [ -f "/root/.ssh/id_ed25519" ]; then
-    SSH_KEY_ARG="-i /root/.ssh/id_ed25519"
-  elif [ -f "/root/.ssh/id_rsa" ]; then
-    SSH_KEY_ARG="-i /root/.ssh/id_rsa"
-  fi
-
-  SSH_OPTS="-p ${REMOTE_PORT} ${SSH_KEY_ARG} -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
-
-  if ssh ${SSH_OPTS} "${REMOTE_USER}@${BACKUP_REMOTE_HOST}" "mkdir -p ${REMOTE_PATH}" >/dev/null 2>&1; then
-    # Передаем ВСЕ архивы текущего прогона (кластер, отдельные базы и tar-архивы S3)
-    if scp -P "${REMOTE_PORT}" ${SSH_KEY_ARG} -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 \
-       ${BACKUP_DIR}/*_${DATE}.* "${REMOTE_USER}@${BACKUP_REMOTE_HOST}:${REMOTE_PATH}/" >/dev/null 2>&1; then
-      
-      # Верификация: запускаем проверку sha256sum прямо на удаленном сервере
-      if ssh ${SSH_OPTS} "${REMOTE_USER}@${BACKUP_REMOTE_HOST}" \
-         "cd ${REMOTE_PATH} && (sha256sum -c ${FILENAME}.sha256 2>/dev/null || shasum -a 256 -c ${FILENAME}.sha256 2>/dev/null)" >/dev/null 2>&1; then
-        STATUS_REMOTE="OK (Проверен sha256 на ${BACKUP_REMOTE_HOST})"
-        echo "[$(date)] ✅ Копия успешно отправлена и верифицирована по sha256 на удалённом сервере."
-      else
-        STATUS_REMOTE="FAILED (Ошибка верификации sha256 на сервере)"
-        echo "[$(date)] ⚠️ Файлы переданы, но проверка контрольной суммы sha256 на удаленном сервере не прошла."
-      fi
-
-      # Удаленная ротация (если KEEP_DAYS задан)
-      KEEP_DAYS_VAL="${KEEP_DAYS:-7}"
-      ssh ${SSH_OPTS} "${REMOTE_USER}@${BACKUP_REMOTE_HOST}" \
-        "find ${REMOTE_PATH} -type f \( -name '*.sql.gz*' -o -name '*.tar.gz*' \) -mtime +${KEEP_DAYS_VAL} -delete 2>/dev/null || true" >/dev/null 2>&1 || true
-
-    else
-      STATUS_REMOTE="FAILED (Ошибка передачи scp)"
-      echo "[$(date)] ⚠️ Ошибка при копировании scp на удалённый сервер."
-    fi
-  else
-    STATUS_REMOTE="FAILED (SSH подключение отклонено)"
-    echo "[$(date)] ⚠️ Не удалось подключиться по SSH к ${REMOTE_USER}@${BACKUP_REMOTE_HOST}:${REMOTE_PORT}."
-  fi
-else
-  STATUS_REMOTE="SKIPPED (Не настроен)"
-  echo "[$(date)] 5. Удалённый сервер не настроен (BACKUP_REMOTE_HOST пуст), пропуск."
-fi
-
-# ==============================================================================
-# ШАГ 5: Отправка отчёта в Telegram
-# ==============================================================================
-echo "[$(date)] 6. Отправка отчёта в Telegram..."
-if [ "$STATUS_PG" = "FAILED" ] || [ "$STATUS_S3" = "FAILED" ] || echo "$STATUS_REMOTE" | grep -q "FAILED"; then
-  ERROR_DETAILS="Postgres: ${STATUS_PG}, S3: ${STATUS_S3}, Remote: ${STATUS_REMOTE}"
-  send_telegram_notification "ERROR"
-else
-  send_telegram_notification "SUCCESS"
-fi
-
-# ==============================================================================
-# ШАГ 6: Локальная ротация бэкапов
-# ==============================================================================
-KEEP_DAYS_VAL="${KEEP_DAYS:-7}"
-echo "[$(date)] 7. Очистка локальных архивов старше ${KEEP_DAYS_VAL} дней..."
-find "$BACKUP_DIR" -type f \( -name "*.sql.gz*" -o -name "*.tar.gz*" \) -mtime +"$KEEP_DAYS_VAL" -delete 2>/dev/null || true
-
-echo "[$(date)] =================================================================="
-echo "[$(date)] 🎉 РЕЗЕРВНОЕ КОПИРОВАНИЕ ЗАВЕРШЕНО УСПЕШНО"
-echo "[$(date)] =================================================================="

@@ -107,12 +107,15 @@ chmod 700 /home/admin/.ssh && chmod 600 /home/admin/.ssh/authorized_keys
 chown -R admin:admin /home/admin/.ssh
 
 # 3. Отключение входа по паролям и отключение прямого входа root
-sed -i 's/PasswordAuthentication yes/PasswordAuthentication no/g' /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true
+# Убедитесь, что настройки в sshd_config.d не переопределяют эти значения
 sed -i -E 's/^[#]*\s*PermitRootLogin\s+.*/PermitRootLogin no/' /etc/ssh/sshd_config
 sed -i -E 's/^[#]*\s*PasswordAuthentication\s+.*/PasswordAuthentication no/' /etc/ssh/sshd_config
 sed -i -E 's/^[#]*\s*KbdInteractiveAuthentication\s+.*/KbdInteractiveAuthentication no/' /etc/ssh/sshd_config
 
 # 4. Перезапуск службы SSH
+sshd -t
+test "$(sshd -T | awk '$1 == "passwordauthentication" {print $2; exit}')" = no
+test "$(sshd -T | awk '$1 == "permitrootlogin" {print $2; exit}')" = no
 systemctl restart ssh || systemctl restart sshd
 ```
 
@@ -153,7 +156,7 @@ chmod 700 /home/ubuntu/.ssh && chmod 600 /home/ubuntu/.ssh/authorized_keys
    - *Причина 2*: Публичный ключ вставился с разрывом строки. Проверьте: `cat /home/admin/.ssh/authorized_keys`. Там должна быть ровно одна непрерывная строка.
 2. **SSH продолжает запрашивать пароль:**
    - *Причина*: Провайдерский `cloud-init` переопределил конфиг в `/etc/ssh/sshd_config.d/50-cloud-init.conf`.
-   - *Исправление*: Выполните `rm -f /etc/ssh/sshd_config.d/*.conf && systemctl restart ssh`.
+   - *Исправление*: Проверьте `sshd -T | grep '^passwordauthentication '`, найдите переопределяющий параметр через `grep -R 'PasswordAuthentication' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/`, измените нужный файл и выполните `sshd -t` перед `systemctl reload ssh`. Не закрывайте текущую сессию, пока вход в новой вкладке не заработает.
 
 После успешного входа без пароля старую вкладку можно закрыть. Все дальнейшие шаги выполняются под пользователем `admin`.
 
@@ -192,10 +195,8 @@ cat ~/.ssh/server.pub
 
 ### 4. Добавление ключа на GitHub
 Откройте браузер на вашем компьютере:
-- **Вариант А (Доступ ко всем вашим репозиториям — Рекомендуется):**  
-  [github.com/settings/keys](https://github.com/settings/keys) ➔ **New SSH key** ➔ Title: `My VPS Server` ➔ вставьте ключ ➔ **Add SSH key**.
-- **Вариант Б (Только для репозитория Server):**  
-  Перейдите в репозиторий `cameronclass/Server` ➔ **Settings** ➔ **Deploy Keys** ➔ **Add deploy key** ➔ вставьте ключ ➔ отметьте галочку `Allow write access` ➔ **Add key**.
+- **Рекомендуется:** откройте репозиторий `cameronclass/Server` ➔ **Settings** ➔ **Deploy Keys** ➔ **Add deploy key**. Оставьте `Allow write access` выключенным: серверу нужен доступ на чтение.
+- Для других приватных репозиториев создавайте отдельные ключи с минимальными правами.
 
 ### 5. Проверка связи с GitHub
 На сервере выполните:
@@ -238,13 +239,13 @@ cd /opt/server
 
 ---
 
-## ШАГ 4. Настройка сервера: Автоматическая или Ручная
+## ШАГ 4. Настройка сервера
 
-Вы можете выбрать: запустить всё за 1 клик скриптом `setup.sh` или выполнить каждый шаг вручную.
+Для полной настройки используйте `setup.sh`. Ручные команды ниже описывают отдельные шаги, но не создают age-ключ и таймер резервного копирования.
 
 ---
 
-### Вариант 1: Запуск автоматизации в 1 клик (`setup.sh`)
+### Запуск `setup.sh`
 
 ```bash
 cd /opt/server
@@ -252,13 +253,13 @@ chmod +x setup.sh scripts/*.sh backup/*.sh
 sudo ./setup.sh
 ```
 
-Скрипт выполнит все 8 этапов настройки системы за 3–4 минуты и выведет финальную таблицу доступов.
+Время установки зависит от загрузки пакетов и образов. Скрипт выведет адреса сервисов без секретов.
 
 ---
 
-### Вариант 2: Полная ручная пошаговая настройка
+### Справочные команды для ручной настройки
 
-Если вы хотите выполнить всё своими руками:
+После этих команд всё равно запустите `setup.sh` для ключа шифрования, таймера и проверок.
 
 #### 1. Часовой пояс и лимиты открытых файлов
 ```bash
@@ -301,7 +302,7 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 # Ждем освобождения apt lock, если cloud-init обновляет систему
 while sudo fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do sleep 2; done
 
-sudo apt update && sudo apt install -y ufw fail2ban unattended-upgrades htop jq net-tools
+sudo apt update && sudo apt install -y ufw fail2ban python3-systemd unattended-upgrades htop jq net-tools
 
 # Настройка Fail2Ban (бан на 1 час при 5 неверных попытках входа)
 sudo bash -c 'cat > /etc/fail2ban/jail.local << EOF
@@ -313,7 +314,7 @@ maxretry = 5
 [sshd]
 enabled = true
 port = ssh
-logpath = /var/log/auth.log
+backend = systemd
 EOF'
 sudo systemctl enable --now fail2ban
 ```
@@ -326,17 +327,14 @@ sudo ufw default allow outgoing
 sudo ufw allow 22/tcp comment 'SSH'
 sudo ufw allow 80/tcp comment 'HTTP Traefik'
 sudo ufw allow 443/tcp comment 'HTTPS Traefik'
-sudo ufw allow 3000/tcp comment 'Dokploy UI'
 sudo ufw allow 25/tcp comment 'SMTP'
 sudo ufw allow 465/tcp comment 'SMTPS'
 sudo ufw allow 587/tcp comment 'Submission'
 sudo ufw allow 993/tcp comment 'IMAPS'
 sudo ufw allow 4190/tcp comment 'ManageSieve'
-sudo ufw allow 1080/tcp comment 'GOST Proxy (Auto SOCKS5/HTTP)'
-sudo ufw allow 1081/tcp comment 'GOST HTTP Proxy'
 sudo ufw enable
 ```
-*Порты баз данных `5432`, `6379`, `8080`, `9000` и `9001` наружу не открываются: доступ к ним идет только через защищенную сеть Docker, Traefik или SSH-туннель!*
+*PostgreSQL, Redis и административные панели привязаны к `127.0.0.1`. UFW не фильтрует опубликованные Docker-порты. Проверяйте каждую новую публикацию извне.*
 
 #### 6. Ротация логов Docker и установка Dokploy PaaS
 ```bash
@@ -364,32 +362,8 @@ sudo usermod -aG docker $USER
 ```
 
 #### 7. Запуск стека данных, почты и прокси
-```bash
-cd /opt/server
-cp .env.example .env
 
-# Генерация надежных случайных паролей
-PG_PASS=$(openssl rand -hex 16)
-REDIS_PASS=$(openssl rand -hex 16)
-S3_SECRET=$(openssl rand -hex 16)
-WHODB_KEY=$(openssl rand -hex 32)
-BULWARK_SECRET=$(openssl rand -hex 32)
-PROXY_PASS=$(openssl rand -hex 16)
-
-sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=${PG_PASS}/" .env
-sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=${REDIS_PASS}/" .env
-sed -i "s/^RUSTFS_SECRET_KEY=.*/RUSTFS_SECRET_KEY=${S3_SECRET}/" .env
-sed -i "s/^WHODB_ENCRYPTION_KEY=.*/WHODB_ENCRYPTION_KEY=${WHODB_KEY}/" .env
-sed -i "s/^BULWARK_SESSION_SECRET=.*/BULWARK_SESSION_SECRET=${BULWARK_SECRET}/" .env
-sed -i "s/^PROXY_PASSWORD=.*/PROXY_PASSWORD=${PROXY_PASS}/" .env
-
-# Подготовка папки для SSH-ключей удаленного бэкапа
-mkdir -p backup/ssh
-chmod 700 backup/ssh
-
-# Запуск контейнеров
-docker compose up -d --build
-```
+На этом шаге выполните `sudo ./setup.sh`. Он создаст `.env`, age-ключ и таймер бэкапа. Не копируйте `.env.example` вручную перед запуском: существующий `.env` скрипт сохраняет и не заменяет в нём шаблонные пароли.
 
 ---
 
@@ -408,48 +382,15 @@ docker compose up -d --build
 
 ## ШАГ 5. Доступ к веб-панелям управления
 
-После запуска сервисов вам доступны:
+WhoDB (`127.0.0.1:8080`) и RustFS Console (`127.0.0.1:9001`) не имеют публичных роутеров. Откройте SSH-туннель на своём компьютере:
 
-| Сервис | URL | Назначение |
-| :--- | :--- | :--- |
-| **Dokploy** | `http://IP_СЕРВЕРА:3000` | Персональный PaaS: сборка сайтов из GitHub, авто-SSL Traefik |
-| **WhoDB** | `http://IP_СЕРВЕРА:8080` *(SSH туннель)* или `https://whodb.DOMAIN` | Визуальная админка PostgreSQL и Redis (пароли не требует, преднастроена) |
-| **RustFS Web Console** | `http://IP_СЕРВЕРА:9001/rustfs/console/` или `https://storage.DOMAIN` | Встроенная веб-консоль управления S3 бакетами и файлами |
-| **RustFS S3 API** | `http://IP_СЕРВЕРА:9000` или `https://s3.DOMAIN` | Эндпоинт S3 API для приложений (совместим с MinIO / AWS SDK) |
-| **Stalwart Web & Admin** | `https://mail.DOMAIN` | Веб-админка Stalwart, JMAP, автоконфигурация почты |
-| **Bulwark Webmail** | `https://webmail.DOMAIN` | Пользовательский веб-интерфейс почты (Next.js JMAP клиент) |
-| **GOST Proxy (Auto)** | `IP_СЕРВЕРА:1080` | SOCKS5 / HTTP прокси с паролем (выход в сеть от IP сервера) |
-| **GOST Proxy (HTTP)** | `IP_СЕРВЕРА:1081` | Выделенный HTTP CONNECT прокси с авторизацией |
-| **GOST Proxy (Internal)** | `data-proxy:1082` | Внутренний прокси без пароля для контейнеров в сети `dokploy-network` |
+```bash
+ssh -L 8080:127.0.0.1:8080 -L 9001:127.0.0.1:9001 user@SERVER_IP
+```
 
-> 🔑 Пароли суперпользователя базы данных, Redis, S3 и Прокси хранятся в файле `/opt/server/.env` (`cat /opt/server/.env`).
+После этого откройте `http://127.0.0.1:8080` и `http://127.0.0.1:9001/rustfs/console/`. Публичные адреса `s3.DOMAIN`, `mail.DOMAIN` и `webmail.DOMAIN` обслуживает Traefik. В `.env` укажите `SERVER_DOMAIN`; ACME-контакт задаётся в Dokploy, не через `LETSENCRYPT_EMAIL` этого репозитория.
 
----
-
-## ШАГ 6. Настройка доменов и Auto-HTTPS через Traefik
-
-Чтобы веб-панели и сайты открывались по доменам с безопасным HTTPS:
-
-1. В панели регистратора вашего домена направьте A-записи на IP сервера:
-   - `yourdomain.com` ➔ `IP_СЕРВЕРА`
-   - `*.yourdomain.com` ➔ `IP_СЕРВЕРА`
-2. В файле `/opt/server/.env` пропишите домен:
-   ```env
-   SERVER_DOMAIN=yourdomain.com
-   LETSENCRYPT_EMAIL=admin@yourdomain.com
-   ```
-3. Перезапустите контейнеры:
-   ```bash
-   docker compose up -d
-   ```
-4. Traefik автоматически выпустит сертификаты Let's Encrypt:
-   - `https://whodb.yourdomain.com` ➔ **WhoDB** (админка баз данных)
-   - `https://storage.yourdomain.com` ➔ **RustFS Web Console** (панель управления S3)
-   - `https://s3.yourdomain.com` ➔ **RustFS S3 API** (эндпоинт для загрузок)
-   - `https://mail.yourdomain.com` ➔ **Stalwart Web / Admin / JMAP**
-   - `https://webmail.yourdomain.com` ➔ **Bulwark Webmail**
-
-А в настройках Dokploy (`http://IP_СЕРВЕРА:3000`) укажите `deploy.yourdomain.com` для защиты самой панели.
+Dokploy может сам опубликовать `3000`. Проверьте `docker service inspect dokploy --format '{{json .Endpoint.Ports}}'` и доступ к `SERVER_IP:3000` с другого хоста. После настройки домена панели ограничьте этот порт средствами Dokploy, провайдера или VPN. Обычное правило UFW не закрывает Docker-публикацию.
 
 ---
 
@@ -481,93 +422,39 @@ docker compose up -d --build
 
 ---
 
-## ШАГ 6.2. Настройка и использование форвард-прокси (GOST v3)
+## ШАГ 6.2. Форвард-прокси GOST
 
-В стек включен легковесный прокси-сервер [GOST v3](https://github.com/go-gost/gost) (`gogost/gost:3.3.0`, потребление памяти ~10–12 МБ). Он позволяет вашим приложениям, ботам, парсерам или личным устройствам делать запросы в интернет от имени чистого статического IP-адреса сервера.
+Порты `1080` и `1081` привязаны к `127.0.0.1`; порт `1082` без пароля удалён. Для удалённого клиента используйте SSH-туннель или VPN. Прямое соединение передавало бы пароль прокси без TLS.
 
-### Порты и схема работы
-
-| Порт / Адрес | Протокол | Авторизация | Сфера применения |
-| :--- | :--- | :--- | :--- |
-| **`1080`** (внешний) | `auto` (SOCKS5 + HTTP) | `PROXY_USER` / `PROXY_PASSWORD` | Telegram, мобильные клиенты, браузеры |
-| **`1081`** (внешний) | `http` (HTTP CONNECT) | `PROXY_USER` / `PROXY_PASSWORD` | Утилита curl, внешние интеграции, библиотеки с поддержкой HTTP-прокси |
-| **`1082`** (внутренний) | `auto` (SOCKS5 + HTTP) | Без пароля | Контейнеры внутри сети `dokploy-network` (`http://data-proxy:1082`) |
-
-> 🔒 **Безопасность**: Порты `1080` и `1081` защищены файрволом UFW и требуют ввода логина/пароля. Внутренний порт `1082` не доступен из интернета, к нему могут подключаться только контейнеры из внутренней Docker-сети `dokploy-network`.
-
-### Примеры подключения
-
-#### 1. Проверка через curl с вашего компьютера:
 ```bash
-# Через SOCKS5 (порт 1080)
-curl -s --socks5-hostname "user:password@IP_СЕРВЕРА:1080" https://api.ipify.org
-
-# Через HTTP CONNECT (порт 1081)
-curl -s -x "http://user:password@IP_СЕРВЕРА:1081" https://api.ipify.org
-```
-*(В ответе должен вернуться внешний IP-адрес вашего VPS)*
-
-#### 2. Внутри проектов и ботов в Dokploy:
-Контейнеры внутри сети `dokploy-network` обращаются к `data-proxy:1082` напрямую без логина и пароля:
-```env
-HTTP_PROXY="http://data-proxy:1082"
-HTTPS_PROXY="http://data-proxy:1082"
-ALL_PROXY="socks5://data-proxy:1082"
+ssh -L 1080:127.0.0.1:1080 user@SERVER_IP
 ```
 
-#### 3. В клиенте Telegram (Desktop / Mobile):
-- Откройте: **Настройки ➔ Продвинутые настройки ➔ Тип соединения (Прокси)**.
-- Выберите **SOCKS5**.
-- Сервер: `IP_СЕРВЕРА`, Порт: `1080`.
-- Имя пользователя: `PROXY_USER` из `.env`.
-- Пароль: `PROXY_PASSWORD` из `.env`.
+## ШАГ 7. Подключение проекта
 
-#### 4. В браузере (через ZeroOmega / FoxyProxy):
-- Настройте прокси-профиль **SOCKS5** или **HTTP** с адресом `IP_СЕРВЕРА:1080` и авторизацией.
-
----
-
-## ШАГ 7. Деплой проектов и изоляция баз данных
-
-### 1. Создание отдельной базы под проект в 1 клик
 ```bash
 cd /opt/server
 ./scripts/create-project-db.sh my_shop
 ```
-Скрипт создаст базу `my_shop`, отдельного пользователя `my_shop_user` со случайным надежным паролем и распечатает строку `DATABASE_URL`.
 
-### 2. Деплой приложения в Dokploy
-1. В Dokploy нажмите **Create Application** ➔ выберите GitHub-репозиторий и ветку `main`.
-2. В разделе **Environment** укажите переменные:
-   ```env
-   DATABASE_URL="postgresql://my_shop_user:ПАРОЛЬ@data-postgres:5432/my_shop?schema=public"
-   REDIS_HOST="data-redis"
-   REDIS_PORT=6379
-   REDIS_PASSWORD="ВАШ_REDIS_PASSWORD"
-   S3_ENDPOINT="http://s3:9000"
-   ```
-3. В разделе **Domains** введите домен сайта (например, `shop.yourdomain.com`).
-4. Нажмите **Deploy**. Приложение развернется в закрытой сети `dokploy-network` с автоматическим HTTPS.
+Строка PostgreSQL находится в `credentials/my_shop.env` с правами `600`. Подключите контейнер приложения к внешней Docker-сети `data-app`; одного `dokploy-network` для БД недостаточно. Проверьте соединение из контейнера. Пароль `postgres` проекту не выдавайте.
 
----
+Для Compose-приложения добавьте `data-app` как `external: true` в `networks` и подключите к ней нужный сервис. Если ему нужен RustFS, добавьте также `dokploy-network` как внешнюю сеть. Проверьте Dokploy Preview Compose; ручной `docker network connect` не переживёт новый деплой.
 
-## ШАГ 8. Автоматические бэкапы и восстановление
+S3 endpoint для приложения в `dokploy-network`: `http://rustfs:9000`. Создайте бакет через `./scripts/s3-make-bucket.sh my-shop` и отдельного IAM-пользователя RustFS с правами только на него. Общий `data-redis` оставьте доверенным приложениям; для недоверенного проекта создайте отдельный Redis в Dokploy.
 
-Сервис `data-backup` изолирован в сетях `data-internal` (доступ к Postgres/S3) и `backup-egress` (выход в интернет без доступа к сайтам Dokploy) и реализует 5-фазный надежный конвейер:
-1. **Дамп и двойная верификация PostgreSQL**: `pg_dumpall` для кластера + раздельные дампы баз. Проверка gzip-целостности (`gzip -t`) и проверка обязательного итогового маркера окончания дампа (защита от неполных/оборванных дампов) с вычислением чексумм `.sha256`.
-2. **Архивация файлов RustFS S3**: Автоматическое обнаружение пользовательских бакетов S3 (загруженные пользователями файлы, аватары, документы) и упаковка их в `s3_bucket_<name>_*.tar.gz` с верификацией целостности tar.
-3. **Почтовый стек (Stalwart + Bulwark)**: Архивация конфигурации `/etc/stalwart`, базы RocksDB с письмами `/var/lib/stalwart` и пользовательских настроек Bulwark в tar.gz с расчетом `.sha256`.
-4. **Локальный S3 (RustFS) + проверка размера**: Выгрузка дампов и архивов в бакет `s3://backups/` с обязательной верификацией соответствия байтового размера в S3 локальному файлу.
-5. **Удаленный Offsite-бэкап (SSH/SCP) + проверка sha256**: Передача всех дампов и S3/почтовых архивов на внешний сервер (если задан `BACKUP_REMOTE_HOST`) с удаленным запуском `sha256sum -c` прямо на целевом сервере.
-6. **Оповещения в Telegram**: При сбое бот сообщает точную стадию ошибки (PostgreSQL, S3, S3 Files, Mail или Remote). При успехе — отчет со списком баз и архивов (дамп прикрепляется файлом, если размер <= 48 МБ).
-7. **Ротация**: Автоматическая чистка локальных и удаленных файлов старше `KEEP_DAYS` (7 дней).
+## ШАГ 8. Бэкап и восстановление
 
-### Быстрое восстановление базы, S3 файлов или почты в случае сбоя:
+`data-backup.timer` запускает `scripts/run-backup.sh` ежедневно в 03:00. `KEEP_COUNT=7` ограничивает локальные наборы. Архивы шифруются age. При первом запуске `setup.sh` создаёт `backups/.age-identity` и записывает публичный `BACKUP_AGE_RECIPIENT` в `.env`. Сохраните приватный ключ вне VPS: без него копии нельзя расшифровать.
+
+Для внешней копии задайте `BACKUP_REMOTE_HOST` или параметры S3-совместимого хранилища `BACKUP_EXTERNAL_S3_ENDPOINT`, `BACKUP_EXTERNAL_S3_BUCKET`, `BACKUP_EXTERNAL_S3_ACCESS_KEY`, `BACKUP_EXTERNAL_S3_SECRET_KEY`. Для R2/B2 используйте HTTPS endpoint и отдельный ключ только для бэкапов. Вводите секреты в `.env`, не в Git. Затем выполните `docker compose up -d --no-deps --force-recreate backup`. Пока оба назначения пусты, остаётся только локальная копия, а задача сообщает о неполной защите. Telegram получает статус, не архив. Проверьте журнал и испытайте восстановление в отдельном окружении:
+
 ```bash
-cd /opt/server
+sudo systemctl status data-backup.timer
+sudo journalctl -u data-backup.service -n 100 --no-pager
+sudo ./scripts/run-backup.sh
 ./scripts/restore.sh
 ```
-Скрипт выведет список доступных точек восстановления (дампы PostgreSQL, архивы S3 бакетов и почтовые базы) и безопасно восстановит данные после ввода `yes`.
 
 ---
 

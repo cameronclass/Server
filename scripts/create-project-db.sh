@@ -1,92 +1,48 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-# ==============================================================================
-# Создание новой изолированной базы данных и пользователя в PostgreSQL
-# ==============================================================================
-
-if [ -z "$1" ]; then
-  echo "Использование: ./scripts/create-project-db.sh <имя_базы> [имя_пользователя] [пароль]"
-  echo "Пример:        ./scripts/create-project-db.sh shop_db"
-  echo "Пример с кастомными данными: ./scripts/create-project-db.sh shop_db shop_user my_secret_pass"
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  echo "Usage: $0 <database_name> [username]" >&2
   exit 1
 fi
 
 PROJECT_DB="$1"
 PROJECT_USER="${2:-${PROJECT_DB}_user}"
-PROJECT_PASS="${3:-$(openssl rand -hex 12)}"
+for NAME in "$PROJECT_DB" "$PROJECT_USER"; do
+  if [ "${#NAME}" -gt 63 ] || ! [[ "$NAME" =~ ^[a-z_][a-z0-9_]*$ ]]; then
+    echo "Names must match ^[a-z_][a-z0-9_]*$" >&2
+    exit 1
+  fi
+done
 
-CONTAINER_NAME="data-postgres"
-
-# Проверяем, запущен ли контейнер PostgreSQL
-if ! docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
-  echo "❌ Ошибка: Контейнер ${CONTAINER_NAME} не запущен!"
-  echo "Сначала запустите стек: docker compose up -d"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SECRETS_DIR="${SCRIPT_DIR}/credentials"
+SECRETS_FILE="${SECRETS_DIR}/${PROJECT_DB}.env"
+if [ -e "$SECRETS_FILE" ]; then
+  echo "Credentials file already exists: $SECRETS_FILE" >&2
+  exit 1
+fi
+if ! docker ps --format '{{.Names}}' | grep -qx 'data-postgres'; then
+  echo "PostgreSQL container data-postgres is not running" >&2
+  exit 1
+fi
+if [ "$(docker exec data-postgres psql -X -v ON_ERROR_STOP=1 -At -U postgres -d postgres -c "SELECT (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${PROJECT_USER}') OR EXISTS (SELECT 1 FROM pg_database WHERE datname = '${PROJECT_DB}'))::int")" != 0 ]; then
+  echo "Database or role already exists; no changes made" >&2
   exit 1
 fi
 
-echo "🚀 Создание базы данных '${PROJECT_DB}' и пользователя '${PROJECT_USER}'..."
+PROJECT_PASS="$(openssl rand -hex 24)"
+docker exec -i data-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres >/dev/null <<SQL
+CREATE ROLE "${PROJECT_USER}" LOGIN PASSWORD '${PROJECT_PASS}';
+CREATE DATABASE "${PROJECT_DB}" OWNER "${PROJECT_USER}";
+REVOKE CONNECT ON DATABASE "${PROJECT_DB}" FROM PUBLIC;
+SQL
 
-docker exec -i "$CONTAINER_NAME" psql -U postgres <<EOF >/dev/null
-DO \$\$
-BEGIN
-  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '${PROJECT_USER}') THEN
-    CREATE ROLE "${PROJECT_USER}" WITH LOGIN PASSWORD '${PROJECT_PASS}';
-  ELSE
-    ALTER ROLE "${PROJECT_USER}" WITH PASSWORD '${PROJECT_PASS}';
-  END IF;
-END
-\$\$;
-
-SELECT 'CREATE DATABASE "${PROJECT_DB}" OWNER "${PROJECT_USER}"'
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '${PROJECT_DB}')\gexec
-
-GRANT ALL PRIVILEGES ON DATABASE "${PROJECT_DB}" TO "${PROJECT_USER}";
-\c "${PROJECT_DB}"
-GRANT ALL ON SCHEMA public TO "${PROJECT_USER}";
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO "${PROJECT_USER}";
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO "${PROJECT_USER}";
-EOF
-
-echo ""
-echo "================================================================================"
-echo "🎉 База данных и пользователь успешно созданы и изолированы!"
-echo "================================================================================"
-echo "База данных:    ${PROJECT_DB}"
-echo "Пользователь:   ${PROJECT_USER}"
-echo "Пароль:         ${PROJECT_PASS}"
-echo ""
-echo "📋 Строки подключения для ваших приложений:"
-echo ""
-echo "1. Для приложений внутри Dokploy (в общей сети dokploy-network):"
-echo "DATABASE_URL=\"postgresql://${PROJECT_USER}:${PROJECT_PASS}@data-postgres:5432/${PROJECT_DB}?schema=public\""
-echo ""
-echo "2. Для приложений прямо на хосте VPS (через 127.0.0.1):"
-echo "DATABASE_URL=\"postgresql://${PROJECT_USER}:${PROJECT_PASS}@127.0.0.1:5432/${PROJECT_DB}?schema=public\""
-echo ""
-echo "3. Для Laravel (.env в Dokploy):"
-echo "DB_CONNECTION=pgsql"
-echo "DB_HOST=data-postgres"
-echo "DB_PORT=5432"
-echo "DB_DATABASE=${PROJECT_DB}"
-echo "DB_USERNAME=${PROJECT_USER}"
-echo "DB_PASSWORD=${PROJECT_PASS}"
-echo ""
-echo "4. Для Python / Django / SQLAlchemy:"
-echo "DATABASE_URL=\"postgresql://${PROJECT_USER}:${PROJECT_PASS}@data-postgres:5432/${PROJECT_DB}\""
-echo ""
-echo "⚡ Redis (кэш и очереди в Dokploy):"
-ENV_FILE=""
-if [ -f .env ]; then ENV_FILE=".env"; elif [ -f "$(dirname "$0")/../.env" ]; then ENV_FILE="$(dirname "$0")/../.env"; fi
-REDIS_PASS=""
-if [ -n "$ENV_FILE" ]; then REDIS_PASS=$(grep '^REDIS_PASSWORD=' "$ENV_FILE" 2>/dev/null | cut -d'=' -f2- || true); fi
-if [ -n "$REDIS_PASS" ]; then
-  echo "REDIS_HOST=data-redis"
-  echo "REDIS_PORT=6379"
-  echo "REDIS_PASSWORD=${REDIS_PASS}"
-  echo "REDIS_URL=\"redis://:${REDIS_PASS}@data-redis:6379\""
-else
-  echo "REDIS_HOST=data-redis"
-  echo "REDIS_PORT=6379"
-fi
-echo "================================================================================"
+umask 077
+mkdir -p "$SECRETS_DIR"
+chmod 700 "$SECRETS_DIR"
+printf 'DATABASE_URL=postgresql://%s:%s@data-postgres:5432/%s?schema=public\n' \
+  "$PROJECT_USER" "$PROJECT_PASS" "$PROJECT_DB" > "$SECRETS_FILE"
+chmod 600 "$SECRETS_FILE"
+echo "Created ${PROJECT_DB} and ${PROJECT_USER}. Credentials: ${SECRETS_FILE}"
+echo "Attach the Dokploy application to data-app before using the connection."

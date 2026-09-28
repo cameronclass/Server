@@ -10,8 +10,8 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
-USERNAME="$1"
-SSH_PUB_KEY="$2"
+USERNAME="${1:-}"
+SSH_PUB_KEY="${2:-}"
 
 if [ -z "$USERNAME" ]; then
   read -r -p "Введите имя нового администратора [по умолчанию: admin]: " USERNAME
@@ -23,9 +23,8 @@ if [ -z "$SSH_PUB_KEY" ]; then
   echo "Вставьте ваш публичный ключ SSH (начинается с ssh-ed25519 или ssh-rsa):"
   read -r SSH_PUB_KEY
 fi
-
-if [ -z "$SSH_PUB_KEY" ]; then
-  echo "❌ SSH-ключ обязателен для настройки безопасного входа!"
+if [ "$USERNAME" = root ] || ! [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]*$ ]] || ! [[ "$SSH_PUB_KEY" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256)[[:space:]]+[A-Za-z0-9+/=]+([[:space:]].*)?$ ]]; then
+  echo "❌ Неверное имя пользователя или формат публичного SSH-ключа."
   exit 1
 fi
 
@@ -48,9 +47,11 @@ echo "$USERNAME ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-${USERNAME}"
 chmod 440 "/etc/sudoers.d/90-${USERNAME}"
 
 # 3. Установка SSH ключа
-USER_SSH_DIR="/home/${USERNAME}/.ssh"
+USER_HOME=$(getent passwd "$USERNAME" | cut -d: -f6)
+USER_SSH_DIR="${USER_HOME}/.ssh"
 mkdir -p "$USER_SSH_DIR"
-echo "$SSH_PUB_KEY" > "${USER_SSH_DIR}/authorized_keys"
+touch "${USER_SSH_DIR}/authorized_keys"
+grep -Fqx -- "$SSH_PUB_KEY" "${USER_SSH_DIR}/authorized_keys" || printf '%s\n' "$SSH_PUB_KEY" >> "${USER_SSH_DIR}/authorized_keys"
 chmod 700 "$USER_SSH_DIR"
 chmod 600 "${USER_SSH_DIR}/authorized_keys"
 chown -R "${USERNAME}:${USERNAME}" "$USER_SSH_DIR"
@@ -60,11 +61,6 @@ echo "✅ SSH-ключ успешно установлен для '${USERNAME}'.
 # 4. Харденинг SSH конфигурации
 echo ""
 echo "🔒 Защита SSH-сервера (отключение входа по паролям и root)..."
-
-# Устранение ловушки cloud-init у облачных провайдеров
-if [ -d /etc/ssh/sshd_config.d ]; then
-  sed -i 's/PasswordAuthentication yes/PasswordAuthentication no/g' /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true
-fi
 
 SSHD_CONFIG="/etc/ssh/sshd_config"
 # Бэкап конфига
@@ -87,6 +83,12 @@ ensure_sshd_param "KbdInteractiveAuthentication" "no"
 ensure_sshd_param "PubkeyAuthentication" "yes"
 ensure_sshd_param "X11Forwarding" "no"
 ensure_sshd_param "MaxAuthTries" "4"
+
+# sshd_config.d загружается до основных правил на Ubuntu. Проверяем итоговую конфигурацию.
+if ! sshd -t || [ "$(sshd -T | awk '$1 == "passwordauthentication" {print $2; exit}')" != "no" ] || [ "$(sshd -T | awk '$1 == "permitrootlogin" {print $2; exit}')" != "no" ]; then
+  echo "❌ SSH-конфигурация не прошла проверку; служба не перезапущена."
+  exit 1
+fi
 
 # 5. Перезапуск SSH
 if systemctl is-active --quiet ssh; then
