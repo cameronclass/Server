@@ -2,12 +2,13 @@
 set -e
 
 # ==============================================================================
-# Ультимативный скрипт резервного копирования
-# 1. PostgreSQL dump (полный + раздельные) + sha256 + gzip check
-# 2. RustFS S3 upload
-# 3. Remote Server offsite sync (SSH/SCP)
-# 4. Telegram alert / document delivery
-# 5. Local & Remote retention rotation
+# Ультимативный скрипт резервного копирования (backup.sh)
+# 1. PostgreSQL dump (кластер + базы) + gzip test + проверка завершенности дампа
+# 2. RustFS S3 user data backup (архивация пользовательских бакетов S3)
+# 3. RustFS S3 upload & верификация размера загруженного объекта
+# 4. Remote Offsite sync (SSH/SCP) & верификация sha256 на удаленной стороне
+# 5. Telegram уведомление (статус каждого этапа + отправка файла при размере <= 48МБ)
+# 6. Ротация локальных и удаленных копий (KEEP_DAYS)
 # ==============================================================================
 
 # Защита от параллельного запуска нескольких копий бэкапа
@@ -21,11 +22,13 @@ DATE=$(date +"%Y-%m-%d_%H-%M-%S")
 BACKUP_DIR="/backups"
 FILENAME="pg_all_databases_${DATE}.sql.gz"
 BACKUP_FILE="${BACKUP_DIR}/${FILENAME}"
+FILE_SIZE_BYTES=0
 
 mkdir -p "$BACKUP_DIR"
 
 STATUS_PG="PENDING"
 STATUS_S3="PENDING"
+STATUS_RUSTFS_DATA="SKIPPED"
 STATUS_REMOTE="SKIPPED"
 ERROR_DETAILS=""
 
@@ -44,6 +47,7 @@ send_telegram_notification() {
     ERR_TEXT="${ERR_TEXT}🕒 Время: <code>$(date +"%Y-%m-%d %H:%M:%S")</code>%0A%0A"
     ERR_TEXT="${ERR_TEXT}🐘 PostgreSQL: <b>${STATUS_PG}</b>%0A"
     ERR_TEXT="${ERR_TEXT}🪣 RustFS S3: <b>${STATUS_S3}</b>%0A"
+    ERR_TEXT="${ERR_TEXT}📦 Файлы S3: <b>${STATUS_RUSTFS_DATA}</b>%0A"
     ERR_TEXT="${ERR_TEXT}🌐 Remote Server: <b>${STATUS_REMOTE}</b>%0A%0A"
     ERR_TEXT="${ERR_TEXT}⚠️ Детали ошибки: <code>${ERROR_DETAILS}</code>"
 
@@ -64,9 +68,10 @@ send_telegram_notification() {
     MSG_TEXT="${MSG_TEXT}🕒 Время: <code>$(date +"%Y-%m-%d %H:%M:%S")</code>%0A%0A"
     MSG_TEXT="${MSG_TEXT}🐘 PostgreSQL: <b>${STATUS_PG}</b>%0A"
     MSG_TEXT="${MSG_TEXT}🪣 RustFS S3: <b>${STATUS_S3}</b>%0A"
+    MSG_TEXT="${MSG_TEXT}📦 Файлы S3: <b>${STATUS_RUSTFS_DATA}</b>%0A"
     MSG_TEXT="${MSG_TEXT}🌐 Remote Server: <b>${STATUS_REMOTE}</b>"
 
-    if [ "$FILE_SIZE_BYTES" -le "$MAX_TG_BYTES" ]; then
+    if [ -n "$FILE_SIZE_BYTES" ] && [ "$FILE_SIZE_BYTES" -gt 0 ] && [ "$FILE_SIZE_BYTES" -le "$MAX_TG_BYTES" ]; then
       TG_CAPTION="✅ Автобэкап PostgreSQL успешно создан:
 📦 Файл: ${FILENAME}
 ⚖️ Размер: ${FILE_SIZE}
@@ -87,16 +92,16 @@ send_telegram_notification() {
 }
 
 echo "[$(date)] =================================================================="
-echo "[$(date)] 🚀 ЗАПУСК РЕЗЕРВНОГО КОПИРОВАНИЯ"
+echo "[$(date)] 🚀 ЗАПУСК КОМПЛЕКСНОГО РЕЗЕРВНОГО КОПИРОВАНИЯ"
 echo "[$(date)] =================================================================="
 
 # ==============================================================================
-# ШАГ 1: PostgreSQL Backup
+# ШАГ 1: PostgreSQL Backup & Верификация целостности
 # ==============================================================================
 export PGPASSWORD="$POSTGRES_PASSWORD"
 PG_PORT="${POSTGRES_PORT:-5432}"
 
-echo "[$(date)] 1. Проверка доступности PostgreSQL..."
+echo "[$(date)] 1. Проверка доступности PostgreSQL (${POSTGRES_HOST}:${PG_PORT})..."
 if ! pg_isready -h "$POSTGRES_HOST" -p "$PG_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; then
   STATUS_PG="FAILED"
   ERROR_DETAILS="PostgreSQL недоступен (${POSTGRES_HOST}:${PG_PORT})"
@@ -114,10 +119,19 @@ if ! pg_dumpall -h "$POSTGRES_HOST" -p "$PG_PORT" -U "$POSTGRES_USER" | gzip -9 
   exit 1
 fi
 
-# Проверка целостности архива
+# 1. Проверка gzip-целостности
 if ! gzip -t "$BACKUP_FILE" >/dev/null 2>&1; then
   STATUS_PG="FAILED"
   ERROR_DETAILS="Архив дампа поврежден (gzip test failed)"
+  echo "[$(date)] ❌ ${ERROR_DETAILS}"
+  send_telegram_notification "ERROR"
+  exit 1
+fi
+
+# 2. Проверка окончания дампа (гарантия, что pg_dumpall не оборвался на середине)
+if ! gzip -dc "$BACKUP_FILE" 2>/dev/null | tail -n 20 | grep -qi "PostgreSQL database cluster dump complete"; then
+  STATUS_PG="FAILED"
+  ERROR_DETAILS="Дамп кластера не завершен корректно (отсутствует итоговый маркер pg_dumpall)"
   echo "[$(date)] ❌ ${ERROR_DETAILS}"
   send_telegram_notification "ERROR"
   exit 1
@@ -127,7 +141,7 @@ sha256sum "$BACKUP_FILE" > "${BACKUP_FILE}.sha256"
 
 FILE_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
 FILE_SIZE_BYTES=$(wc -c < "$BACKUP_FILE" | tr -d ' ')
-echo "[$(date)] ✅ Полный дамп создан и проверен: ${FILENAME} (${FILE_SIZE})"
+echo "[$(date)] ✅ Полный дамп создан и верифицирован: ${FILENAME} (${FILE_SIZE})"
 
 # Создание раздельных дампов по каждой пользовательской базе
 DBS=$(psql -h "$POSTGRES_HOST" -p "$PG_PORT" -U "$POSTGRES_USER" -At -c "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname NOT IN ('postgres');" 2>/dev/null || true)
@@ -136,52 +150,98 @@ for DB in $DBS; do
   DB_FILEPATH="${BACKUP_DIR}/${DB_FILENAME}"
   echo "[$(date)]    • Дамп базы '${DB}'..."
   if pg_dump -h "$POSTGRES_HOST" -p "$PG_PORT" -U "$POSTGRES_USER" -d "$DB" | gzip -9 > "$DB_FILEPATH"; then
-    gzip -t "$DB_FILEPATH" >/dev/null 2>&1 || true
-    sha256sum "$DB_FILEPATH" > "${DB_FILEPATH}.sha256"
+    if gzip -t "$DB_FILEPATH" >/dev/null 2>&1 && gzip -dc "$DB_FILEPATH" 2>/dev/null | tail -n 20 | grep -qi "PostgreSQL database dump complete"; then
+      sha256sum "$DB_FILEPATH" > "${DB_FILEPATH}.sha256"
+      echo "[$(date)]      ✅ База '${DB}' успешно заархивирована и верифицирована."
+    else
+      echo "[$(date)]      ⚠️ Ошибка верификации дампа базы '${DB}'."
+    fi
   fi
 done
 
 STATUS_PG="OK (${FILE_SIZE})"
 
 # ==============================================================================
-# ШАГ 2: RustFS S3 Upload
+# ШАГ 2: RustFS User Data Backup (Архивация файлов S3 бакетов)
 # ==============================================================================
-echo "[$(date)] 3. Выгрузка в RustFS S3..."
+echo "[$(date)] 3. Проверка пользовательских файлов в RustFS S3..."
 export AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY:-${RUSTFS_ACCESS_KEY}}"
 export AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY:-${RUSTFS_SECRET_KEY}}"
 export AWS_DEFAULT_REGION="us-east-1"
 S3_URL="${S3_ENDPOINT:-http://rustfs:9000}"
 
+USER_BUCKETS=$(aws --endpoint-url "$S3_URL" s3 ls 2>/dev/null | awk '{print $3}' | grep -v '^backups$' || true)
+BACKED_UP_BUCKETS=0
+
+if [ -n "$USER_BUCKETS" ]; then
+  for BUCKET in $USER_BUCKETS; do
+    echo "[$(date)]    • Архивация S3 бакета '${BUCKET}'..."
+    STAGING_DIR="/tmp/s3_staging_${BUCKET}"
+    mkdir -p "$STAGING_DIR"
+    
+    if aws --endpoint-url "$S3_URL" s3 sync "s3://${BUCKET}" "$STAGING_DIR" >/dev/null 2>&1; then
+      TAR_NAME="s3_bucket_${BUCKET}_${DATE}.tar.gz"
+      TAR_PATH="${BACKUP_DIR}/${TAR_NAME}"
+      
+      if tar -czf "$TAR_PATH" -C "$STAGING_DIR" . 2>/dev/null; then
+        if tar -tzf "$TAR_PATH" >/dev/null 2>&1; then
+          sha256sum "$TAR_PATH" > "${TAR_PATH}.sha256"
+          TAR_SIZE=$(du -h "$TAR_PATH" | cut -f1)
+          echo "[$(date)]      ✅ Бакет '${BUCKET}' упакован: ${TAR_NAME} (${TAR_SIZE})"
+          BACKED_UP_BUCKETS=$((BACKED_UP_BUCKETS + 1))
+        fi
+      fi
+    fi
+    rm -rf "$STAGING_DIR"
+  done
+  STATUS_RUSTFS_DATA="OK (${BACKED_UP_BUCKETS} бакетов)"
+else
+  STATUS_RUSTFS_DATA="N/A (нет пользовательских файлов)"
+  echo "[$(date)] ℹ️ Пользовательские бакеты в RustFS пока не созданы."
+fi
+
+# ==============================================================================
+# ШАГ 3: RustFS S3 Upload & Верификация загрузки
+# ==============================================================================
+echo "[$(date)] 4. Выгрузка дампов БД в RustFS S3 (s3://backups)..."
 if aws --endpoint-url "$S3_URL" s3 mb s3://backups 2>/dev/null || true; then
   if aws --endpoint-url "$S3_URL" s3 cp "$BACKUP_FILE" "s3://backups/${FILENAME}" >/dev/null 2>&1 && \
      aws --endpoint-url "$S3_URL" s3 cp "${BACKUP_FILE}.sha256" "s3://backups/${FILENAME}.sha256" >/dev/null 2>&1; then
     
-    # Также выгружаем отдельные дампы баз
-    for DB in $DBS; do
-      DB_FILENAME="db_${DB}_${DATE}.sql.gz"
-      DB_FILEPATH="${BACKUP_DIR}/${DB_FILENAME}"
-      if [ -f "$DB_FILEPATH" ]; then
-        aws --endpoint-url "$S3_URL" s3 cp "$DB_FILEPATH" "s3://backups/${DB_FILENAME}" >/dev/null 2>&1 || true
-        aws --endpoint-url "$S3_URL" s3 cp "${DB_FILEPATH}.sha256" "s3://backups/${DB_FILENAME}.sha256" >/dev/null 2>&1 || true
-      fi
-    done
+    # Верификация: сверяем размер объекта в S3 с локальным размером
+    S3_REMOTE_SIZE=$(aws --endpoint-url "$S3_URL" s3 ls "s3://backups/${FILENAME}" 2>/dev/null | awk '{print $3}')
+    if [ "$S3_REMOTE_SIZE" = "$FILE_SIZE_BYTES" ]; then
+      
+      # Также выгружаем отдельные дампы баз
+      for DB in $DBS; do
+        DB_FILENAME="db_${DB}_${DATE}.sql.gz"
+        DB_FILEPATH="${BACKUP_DIR}/${DB_FILENAME}"
+        if [ -f "$DB_FILEPATH" ]; then
+          aws --endpoint-url "$S3_URL" s3 cp "$DB_FILEPATH" "s3://backups/${DB_FILENAME}" >/dev/null 2>&1 || true
+          aws --endpoint-url "$S3_URL" s3 cp "${DB_FILEPATH}.sha256" "s3://backups/${DB_FILENAME}.sha256" >/dev/null 2>&1 || true
+        fi
+      done
 
-    STATUS_S3="OK (s3://backups)"
-    echo "[$(date)] ✅ Дамп успешно сохранён в RustFS S3."
+      STATUS_S3="OK (s3://backups, верифицирован)"
+      echo "[$(date)] ✅ Дамп успешно сохранён и верифицирован в RustFS S3 (размер совпадает)."
+    else
+      STATUS_S3="FAILED (Размер в S3 [${S3_REMOTE_SIZE}] != локальному [${FILE_SIZE_BYTES}])"
+      echo "[$(date)] ⚠️ Ошибка верификации S3: размер объекта не совпадает."
+    fi
   else
-    STATUS_S3="FAILED"
+    STATUS_S3="FAILED (Ошибка передачи в S3)"
     echo "[$(date)] ⚠️ Ошибка при копировании в RustFS S3."
   fi
 else
-  STATUS_S3="FAILED"
+  STATUS_S3="FAILED (Бакет backups недоступен)"
   echo "[$(date)] ⚠️ Не удалось подключиться к S3 бакету backups."
 fi
 
 # ==============================================================================
-# ШАГ 3: Remote Backup Server (Offsite Replication via SSH/SCP)
+# ШАГ 4: Remote Backup Server (Offsite Replication via SSH/SCP) & Верификация sha256
 # ==============================================================================
 if [ -n "$BACKUP_REMOTE_HOST" ]; then
-  echo "[$(date)] 4. Отправка на удалённый сервер бэкапов (${BACKUP_REMOTE_HOST})..."
+  echo "[$(date)] 5. Отправка на удалённый сервер бэкапов (${BACKUP_REMOTE_HOST})..."
   REMOTE_PORT="${BACKUP_REMOTE_PORT:-22}"
   REMOTE_USER="${BACKUP_REMOTE_USER:-backup}"
   REMOTE_PATH="${BACKUP_REMOTE_PATH:-/srv/backups/data-server}"
@@ -197,16 +257,24 @@ if [ -n "$BACKUP_REMOTE_HOST" ]; then
   SSH_OPTS="-p ${REMOTE_PORT} ${SSH_KEY_ARG} -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
 
   if ssh ${SSH_OPTS} "${REMOTE_USER}@${BACKUP_REMOTE_HOST}" "mkdir -p ${REMOTE_PATH}" >/dev/null 2>&1; then
-    if scp -P "${REMOTE_PORT}" ${SSH_KEY_ARG} -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 \
-       "$BACKUP_FILE" "${BACKUP_FILE}.sha256" "${REMOTE_USER}@${BACKUP_REMOTE_HOST}:${REMOTE_PATH}/" >/dev/null 2>&1; then
+    # Передаем ВСЕ архивы текущего прогона (кластер, отдельные базы и tar-архивы S3)
+    if scp -P "${REMOTE_PORT}" ${SSH_KEY_ARG} -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 \
+       ${BACKUP_DIR}/*_${DATE}.* "${REMOTE_USER}@${BACKUP_REMOTE_HOST}:${REMOTE_PATH}/" >/dev/null 2>&1; then
       
-      STATUS_REMOTE="OK (${BACKUP_REMOTE_HOST})"
-      echo "[$(date)] ✅ Копия успешно отправлена на удалённый сервер: ${REMOTE_PATH}/"
+      # Верификация: запускаем проверку sha256sum прямо на удаленном сервере
+      if ssh ${SSH_OPTS} "${REMOTE_USER}@${BACKUP_REMOTE_HOST}" \
+         "cd ${REMOTE_PATH} && (sha256sum -c ${FILENAME}.sha256 2>/dev/null || shasum -a 256 -c ${FILENAME}.sha256 2>/dev/null)" >/dev/null 2>&1; then
+        STATUS_REMOTE="OK (Проверен sha256 на ${BACKUP_REMOTE_HOST})"
+        echo "[$(date)] ✅ Копия успешно отправлена и верифицирована по sha256 на удалённом сервере."
+      else
+        STATUS_REMOTE="FAILED (Ошибка верификации sha256 на сервере)"
+        echo "[$(date)] ⚠️ Файлы переданы, но проверка контрольной суммы sha256 на удаленном сервере не прошла."
+      fi
 
       # Удаленная ротация (если KEEP_DAYS задан)
       KEEP_DAYS_VAL="${KEEP_DAYS:-7}"
       ssh ${SSH_OPTS} "${REMOTE_USER}@${BACKUP_REMOTE_HOST}" \
-        "find ${REMOTE_PATH} -type f -name '*.sql.gz*' -mtime +${KEEP_DAYS_VAL} -delete 2>/dev/null || true" >/dev/null 2>&1 || true
+        "find ${REMOTE_PATH} -type f \( -name '*.sql.gz*' -o -name '*.tar.gz*' \) -mtime +${KEEP_DAYS_VAL} -delete 2>/dev/null || true" >/dev/null 2>&1 || true
 
     else
       STATUS_REMOTE="FAILED (Ошибка передачи scp)"
@@ -218,13 +286,13 @@ if [ -n "$BACKUP_REMOTE_HOST" ]; then
   fi
 else
   STATUS_REMOTE="SKIPPED (Не настроен)"
-  echo "[$(date)] 4. Удалённый сервер не настроен (BACKUP_REMOTE_HOST пуст), пропуск."
+  echo "[$(date)] 5. Удалённый сервер не настроен (BACKUP_REMOTE_HOST пуст), пропуск."
 fi
 
 # ==============================================================================
-# ШАГ 4: Отправка отчёта в Telegram
+# ШАГ 5: Отправка отчёта в Telegram
 # ==============================================================================
-echo "[$(date)] 5. Отправка отчёта в Telegram..."
+echo "[$(date)] 6. Отправка отчёта в Telegram..."
 if [ "$STATUS_PG" = "FAILED" ] || [ "$STATUS_S3" = "FAILED" ] || echo "$STATUS_REMOTE" | grep -q "FAILED"; then
   ERROR_DETAILS="Postgres: ${STATUS_PG}, S3: ${STATUS_S3}, Remote: ${STATUS_REMOTE}"
   send_telegram_notification "ERROR"
@@ -233,11 +301,11 @@ else
 fi
 
 # ==============================================================================
-# ШАГ 5: Локальная ротация бэкапов
+# ШАГ 6: Локальная ротация бэкапов
 # ==============================================================================
 KEEP_DAYS_VAL="${KEEP_DAYS:-7}"
-echo "[$(date)] 6. Очистка локальных архивов старше ${KEEP_DAYS_VAL} дней..."
-find "$BACKUP_DIR" -type f \( -name "*.sql.gz" -o -name "*.sha256" \) -mtime +"$KEEP_DAYS_VAL" -delete 2>/dev/null || true
+echo "[$(date)] 7. Очистка локальных архивов старше ${KEEP_DAYS_VAL} дней..."
+find "$BACKUP_DIR" -type f \( -name "*.sql.gz*" -o -name "*.tar.gz*" \) -mtime +"$KEEP_DAYS_VAL" -delete 2>/dev/null || true
 
 echo "[$(date)] =================================================================="
 echo "[$(date)] 🎉 РЕЗЕРВНОЕ КОПИРОВАНИЕ ЗАВЕРШЕНО УСПЕШНО"

@@ -234,9 +234,9 @@ services:
 
       # --------------------------------------------------------------------------
       # RustFS Web Console
-      # https://storage.example.com or https://files.example.com
+      # https://storage.example.com
       # --------------------------------------------------------------------------
-      - "traefik.http.routers.rustfs-console.rule=Host(`storage.${SERVER_DOMAIN}`) || Host(`files.${SERVER_DOMAIN}`)"
+      - "traefik.http.routers.rustfs-console.rule=Host(`storage.${SERVER_DOMAIN}`)"
       - "traefik.http.routers.rustfs-console.entrypoints=websecure"
       - "traefik.http.routers.rustfs-console.tls=true"
       - "traefik.http.routers.rustfs-console.tls.certresolver=letsencrypt"
@@ -270,6 +270,9 @@ services:
       WHODB_REDIS_1: >-
         {"alias":"Redis","host":"redis","user":"default","password":"${REDIS_PASSWORD}","database":"0","port":"6379"}
 
+    volumes:
+      - whodb_data:/data
+
     depends_on:
       postgres:
         condition: service_healthy
@@ -295,7 +298,7 @@ services:
       - "traefik.enable=true"
       - "traefik.docker.network=dokploy-network"
 
-      - "traefik.http.routers.whodb.rule=Host(`db.${SERVER_DOMAIN}`) || Host(`whodb.${SERVER_DOMAIN}`)"
+      - "traefik.http.routers.whodb.rule=Host(`whodb.${SERVER_DOMAIN}`)"
       - "traefik.http.routers.whodb.entrypoints=websecure"
       - "traefik.http.routers.whodb.tls=true"
       - "traefik.http.routers.whodb.tls.certresolver=letsencrypt"
@@ -370,7 +373,7 @@ services:
 
     networks:
       - data-internal
-      - dokploy-network
+      - backup-egress
 
 
 # ==============================================================================
@@ -387,6 +390,11 @@ networks:
   dokploy-network:
     name: dokploy-network
     external: true
+
+  # Изолированная egress-сеть для выхода бэкапов в интернет (Telegram / SSH)
+  backup-egress:
+    name: data-backup-egress
+    driver: bridge
 
 
 # ==============================================================================
