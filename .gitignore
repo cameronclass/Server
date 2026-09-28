@@ -1,0 +1,13 @@
+# Environment variables
+.env
+
+# Backups and local persistent dumps
+backups/
+data/
+*.sql
+*.sql.gz
+
+# System files
+.DS_Store
+Thumbs.db
+*.log

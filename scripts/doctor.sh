@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+
+# ==============================================================================
+# Диагностика состояния сервера, Dokploy и стека данных (doctor.sh)
+# ==============================================================================
+
+echo "================================================================================"
+echo "🩺 СЕРВЕРНАЯ ДИАГНОСТИКА: GameBis / Server"
+echo "================================================================================"
+
+# 1. Системные ресурсы
+echo ""
+echo "📊 [1/5] Системные ресурсы:"
+echo "--------------------------------------------------------------------------------"
+echo "ОС:       $(uname -s) $(uname -r) ($(uname -m))"
+echo "Uptime:   $(uptime -p 2>/dev/null || uptime)"
+echo "Память:   $(free -h 2>/dev/null | grep Mem | awk '{print "Всего: " $2 ", Использовано: " $3 ", Свободно: " $4}' || echo 'N/A')"
+echo "Swap:     $(free -h 2>/dev/null | grep Swap | awk '{print "Всего: " $2 ", Использовано: " $3 ", Свободно: " $4}' || echo 'N/A')"
+echo "Диск:     $(df -h / | tail -n 1 | awk '{print "Всего: " $2 ", Использовано: " $3 " (" $5 "), Свободно: " $4}')"
+
+# 2. Файрвол UFW
+echo ""
+echo "🛡️ [2/5] Файрвол UFW:"
+echo "--------------------------------------------------------------------------------"
+if command -v ufw >/dev/null 2>&1; then
+  sudo ufw status | head -n 15
+else
+  echo "UFW не установлен."
+fi
+
+# 3. Docker и Сеть
+echo ""
+echo "🐳 [3/5] Docker и сети:"
+echo "--------------------------------------------------------------------------------"
+if command -v docker >/dev/null 2>&1; then
+  echo "Docker версия: $(docker --version)"
+  if docker network ls | grep -q "dokploy-network"; then
+    echo "Сеть 'dokploy-network': ✅ Создана"
+  else
+    echo "Сеть 'dokploy-network': ⚠️ Не найдена (запустите ./setup.sh)"
+  fi
+else
+  echo "❌ Docker не установлен!"
+fi
+
+# 4. Состояние контейнеров
+echo ""
+echo "📦 [4/5] Статус контейнеров:"
+echo "--------------------------------------------------------------------------------"
+docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || echo "Docker не запущен."
+
+echo ""
+echo "Потребление оперативной памяти контейнерами:"
+docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}\t{{.MemPerc}}" 2>/dev/null || true
+
+# 5. Проверка доступности сервисов
+echo ""
+echo "🔌 [5/5] Проверка ключевых сервисов:"
+echo "--------------------------------------------------------------------------------"
+
+# PostgreSQL
+if docker exec data-postgres pg_isready -U postgres >/dev/null 2>&1; then
+  echo "🐘 PostgreSQL:   ✅ Работает и принимает соединения"
+else
+  echo "🐘 PostgreSQL:   ❌ Не отвечает"
+fi
+
+# Redis
+if [ "$(docker exec data-redis redis-cli ping 2>/dev/null)" = "PONG" ]; then
+  echo "⚡ Redis:        ✅ Работает (PONG)"
+else
+  echo "⚡ Redis:        ❌ Не отвечает"
+fi
+
+# S3
+if curl -s -I http://127.0.0.1:9000/ 2>/dev/null | grep -q "Server: SeaweedFS"; then
+  echo "🪣 SeaweedFS S3: ✅ Работает (API :9000 доступен)"
+else
+  echo "🪣 SeaweedFS S3: ⚠️ Проверьте статус контейнера data-s3"
+fi
+
+# Dokploy
+if curl -s -I http://127.0.0.1:3000/ 2>/dev/null | grep -q "HTTP"; then
+  echo "🚀 Dokploy:      ✅ Панель доступна на порту 3000"
+else
+  echo "🚀 Dokploy:      ℹ️ Порт 3000 не отвечает локально (проверьте 'docker ps | grep dokploy')"
+fi
+
+echo ""
+echo "================================================================================"
+echo "Диагностика завершена."
+echo "================================================================================"
