@@ -126,6 +126,10 @@ backend = systemd
 EOF
 systemctl enable fail2ban
 systemctl restart fail2ban
+for ((attempt = 0; attempt < 15; attempt++)); do
+  fail2ban-client status sshd >/dev/null 2>&1 && break
+  sleep 1
+done
 fail2ban-client status sshd >/dev/null
 
 # Настройка UFW
