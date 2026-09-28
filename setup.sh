@@ -5,11 +5,13 @@ set -e
 # 🚀 1-CLICK BOOTSTRAP: GameBis / Server Template
 # ==============================================================================
 # Автоматическая настройка чистого VPS-сервера (Ubuntu 22.04 / 24.04, Debian 12):
-# 1. Настройка Swap 4GB (защита от OOM при компиляции проектов)
-# 2. Установка системных утилит и защита файрволом UFW
-# 3. Установка Dokploy PaaS и Traefik (Auto-SSL)
-# 4. Развёртывание стека баз данных (Postgres 16, Redis, S3, WhoDB, Filestash, Backup)
-# 5. Генерация надёжных мастер-паролей и вывод панели управления
+# 1. Настройка часового пояса (Europe/Moscow), Swap 4GB и оптимизация ядра
+# 2. Увеличение системных лимитов (limits.conf) и sysctl hardening
+# 3. Установка утилит, Fail2Ban, автообновлений и защита файрволом UFW
+# 4. Настройка Docker Daemon с ротацией логов (max-size 10m)
+# 5. Установка Dokploy PaaS и Traefik (Auto-SSL)
+# 6. Развёртывание стека баз данных (Postgres 16, Redis, S3, WhoDB, Filestash, Backup)
+# 7. Генерация надёжных мастер-паролей и вывод панели управления
 # ==============================================================================
 
 echo "================================================================================"
@@ -26,11 +28,42 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# 2. Создание Swap 4GB (если отсутствует или меньше 2GB)
+# 2. Настройка часового пояса
 echo ""
-echo "📦 [1/6] Проверка и настройка Swap..."
+echo "🕒 [1/8] Настройка часового пояса (Europe/Moscow)..."
+timedatectl set-timezone Europe/Moscow >/dev/null 2>&1 || true
+
+# 3. Системные лимиты дескрипторов (limits.conf)
+echo ""
+echo "📈 [2/8] Увеличение системных лимитов дескрипторов файлов..."
+if ! grep -q "nofile 65536" /etc/security/limits.conf 2>/dev/null; then
+  cat >> /etc/security/limits.conf << 'EOF'
+* soft nofile 65536
+* hard nofile 65536
+root soft nofile 65536
+root hard nofile 65536
+EOF
+  echo "✅ Лимиты nofile 65536 добавлены."
+fi
+
+# 4. Защита ядра (Sysctl Hardening) и Swap 4GB
+echo ""
+echo "🛡️ [3/8] Защита ядра Linux (Sysctl) и настройка Swap 4GB..."
+
+# Sysctl hardening
+cat > /etc/sysctl.d/99-hardening.conf << 'EOF'
+net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_max_syn_backlog = 2048
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+vm.swappiness = 10
+vm.vfs_cache_pressure = 50
+EOF
+sysctl --system >/dev/null 2>&1 || true
+
+# Swap 4GB
 SWAP_SIZE_KB=$(grep SwapTotal /proc/meminfo | awk '{print $2}')
-if [ "$SWAP_SIZE_KB" -lt 2000000 ]; then
+if [ -z "$SWAP_SIZE_KB" ] || [ "$SWAP_SIZE_KB" -lt 2000000 ]; then
   echo "Создание Swap-файла размером 4GB для защиты от падений по памяти..."
   if ! fallocate -l 4G /swapfile 2>/dev/null; then
     dd if=/dev/zero of=/swapfile bs=1M count=4096 status=progress
@@ -41,37 +74,58 @@ if [ "$SWAP_SIZE_KB" -lt 2000000 ]; then
   if ! grep -q '/swapfile' /etc/fstab; then
     echo '/swapfile none swap sw 0 0' >> /etc/fstab
   fi
-  # Оптимизация ядра для серверов
-  sysctl vm.swappiness=10 >/dev/null 2>&1 || true
-  sysctl vm.vfs_cache_pressure=50 >/dev/null 2>&1 || true
   echo "✅ Swap 4GB успешно активирован."
 else
   echo "✅ Swap уже настроен ($(grep SwapTotal /proc/meminfo | awk '{print int($2/1024) " MB"}'))."
 fi
 
-# 3. Обновление пакетов и установка базовых утилит
+# 5. Обновление пакетов, Fail2Ban и защита UFW
 echo ""
-echo "🔄 [2/6] Обновление пакетов и установка базовых утилит..."
+echo "🔄 [4/8] Установка пакетов, Fail2Ban и настройка UFW..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y curl git ufw jq htop ca-certificates gnupg lsb-release
+apt-get install -y sudo ufw nano vim curl wget git htop net-tools fail2ban unattended-upgrades ca-certificates gnupg lsb-release software-properties-common apt-transport-https
 
-# 4. Настройка файрвола UFW
-echo ""
-echo "🛡️ [3/6] Настройка сетевой безопасности (UFW)..."
+# Настройка Fail2Ban
+cat > /etc/fail2ban/jail.local << 'EOF'
+[DEFAULT]
+bantime = 3600
+findtime = 600
+maxretry = 5
+
+[sshd]
+enabled = true
+port = ssh
+logpath = /var/log/auth.log
+EOF
+systemctl enable --now fail2ban >/dev/null 2>&1 || true
+
+# Настройка UFW
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow 22/tcp comment 'SSH'
 ufw allow 80/tcp comment 'HTTP (Traefik)'
 ufw allow 443/tcp comment 'HTTPS (Traefik)'
 ufw allow 3000/tcp comment 'Dokploy Initial UI'
-# Базы данных (5432, 6379, 8888) не открываются наружу!
 echo "y" | ufw enable
-echo "✅ Файрвол активирован (открыты только 22, 80, 443, 3000)."
+echo "✅ Файрвол активирован (порты БД 5432 и 6379 надёжно закрыты снаружи)."
 
-# 5. Установка Dokploy (если еще не установлен)
+# 6. Настройка Docker Daemon (ротация логов) и установка Dokploy
 echo ""
-echo "🚀 [4/6] Установка Dokploy PaaS и Traefik..."
+echo "🐳 [5/8] Настройка Docker Daemon и установка Dokploy PaaS..."
+mkdir -p /etc/docker
+if [ ! -f /etc/docker/daemon.json ]; then
+  cat > /etc/docker/daemon.json << 'EOF'
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  }
+}
+EOF
+fi
+
 if ! command -v docker >/dev/null 2>&1 || ! docker ps -a --format '{{.Names}}' | grep -q "dokploy"; then
   echo "Загрузка и запуск официального инсталлятора Dokploy..."
   curl -sSL https://dokploy.com/install.sh | sh
@@ -81,12 +135,13 @@ else
   echo "✅ Dokploy уже установлен."
 fi
 
-# Гарантируем наличие сети dokploy-network
+# Применяем daemon.json если Docker уже работал
+systemctl restart docker >/dev/null 2>&1 || true
 docker network create dokploy-network 2>/dev/null || true
 
-# 6. Конфигурация и запуск стека данных
+# 7. Конфигурация и запуск стека данных
 echo ""
-echo "🗄️ [5/6] Инициализация стека данных и хранилища (Postgres, Redis, S3)..."
+echo "🗄️ [6/8] Инициализация стека данных и хранилища (Postgres, Redis, S3)..."
 if [ ! -f .env ]; then
   echo "Создание файла .env со сгенерированными надёжными паролями..."
   cp .env.example .env
@@ -100,22 +155,39 @@ if [ ! -f .env ]; then
   echo "✅ Сгенерированы мастер-пароли для PostgreSQL и S3."
 fi
 
+# Настройка оповещения при входе по SSH в Telegram (если заданы токен и chat_id в .env)
+TG_TOKEN=$(grep '^TELEGRAM_BOT_TOKEN=' .env | cut -d'=' -f2-)
+TG_CHAT=$(grep '^TELEGRAM_CHAT_ID=' .env | cut -d'=' -f2-)
+if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+  echo ""
+  echo "🔔 [7/8] Настройка Telegram-оповещений при входе по SSH..."
+  cat > /etc/profile.d/ssh-telegram-alert.sh << EOF
+#!/bin/sh
+if [ -n "\$SSH_CLIENT" ]; then
+  IP=\$(echo "\$SSH_CLIENT" | awk '{print \$1}')
+  curl -s -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+    -d chat_id="${TG_CHAT}" \
+    -d text="🔑 Вход на сервер \$(hostname) от \${USER} с IP: \${IP}" >/dev/null 2>&1 || true
+fi
+EOF
+  chmod +x /etc/profile.d/ssh-telegram-alert.sh
+  echo "✅ Telegram-сигнализация SSH активирована."
+fi
+
 # Сборка и запуск контейнеров
-echo "Запуск контейнеров баз данных и хранилища..."
+echo ""
+echo "📦 [8/8] Запуск контейнеров баз данных и хранилища..."
 docker compose up -d --build
 
-# 7. Финальная проверка и отчёт
-echo ""
-echo "⏳ [6/6] Проверка готовности сервисов..."
+# Финальный отчёт
 sleep 5
-
 SERVER_IP=$(curl -s --connect-timeout 3 https://api.ipify.org || hostname -I | awk '{print $1}')
 PG_PASS=$(grep '^POSTGRES_PASSWORD=' .env | cut -d'=' -f2-)
 S3_PASS=$(grep '^S3_ROOT_PASSWORD=' .env | cut -d'=' -f2-)
 
 echo ""
 echo "================================================================================"
-echo "🎉 СЕРВЕР ПОЛНОСТЬЮ НАСТРОЕН И ГОТОВ К РАБОТЕ!"
+echo "🎉 СЕРВЕР ПОЛНОСТЬЮ НАСТРОЕН, ЗАЩИЩЕН И ГОТОВ К РАБОТЕ!"
 echo "================================================================================"
 echo ""
 echo "🖥️ ВЕБ-ПАНЕЛИ УПРАВЛЕНИЯ:"
@@ -138,10 +210,11 @@ echo "Подключение к БД:     postgresql://postgres:${PG_PASS}@data-
 echo "Подключение к Redis:  data-redis:6379"
 echo "Подключение к S3:     http://data-s3:9000"
 echo ""
-echo "🛠️ ПОЛЕЗНЫЕ КОМАНДЫ:"
+echo "🛠️ ПОЛЕЗНЫЕ СКРИПТЫ В ПАПКЕ scripts/:"
 echo "--------------------------------------------------------------------------------"
-echo "• Создать базу под новый проект:  ./scripts/create-project-db.sh <имя_базы>"
-echo "• Создать S3 бакет:              ./scripts/s3-make-bucket.sh <имя_бакета>"
-echo "• Восстановить базу из бэкапа:    ./scripts/restore.sh"
-echo "• Полная диагностика сервера:     ./scripts/doctor.sh"
+echo "• Создать базу под проект:  ./scripts/create-project-db.sh <имя_базы>"
+echo "• Создать S3 бакет:        ./scripts/s3-make-bucket.sh <имя_бакета>"
+echo "• Настроить Git Deploy Key: ./scripts/setup-git-ssh.sh"
+echo "• Восстановить базу:        ./scripts/restore.sh"
+echo "• Диагностика сервера:      ./scripts/doctor.sh"
 echo "================================================================================"

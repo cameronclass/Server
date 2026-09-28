@@ -18,14 +18,20 @@ echo "Память:   $(free -h 2>/dev/null | grep Mem | awk '{print "Всего
 echo "Swap:     $(free -h 2>/dev/null | grep Swap | awk '{print "Всего: " $2 ", Использовано: " $3 ", Свободно: " $4}' || echo 'N/A')"
 echo "Диск:     $(df -h / | tail -n 1 | awk '{print "Всего: " $2 ", Использовано: " $3 " (" $5 "), Свободно: " $4}')"
 
-# 2. Файрвол UFW
+# 2. Файрвол UFW и Fail2Ban
 echo ""
-echo "🛡️ [2/5] Файрвол UFW:"
+echo "🛡️ [2/5] Безопасность (UFW и Fail2Ban):"
 echo "--------------------------------------------------------------------------------"
 if command -v ufw >/dev/null 2>&1; then
-  sudo ufw status | head -n 15
+  sudo ufw status | head -n 10
 else
   echo "UFW не установлен."
+fi
+
+if command -v fail2ban-client >/dev/null 2>&1; then
+  echo ""
+  echo "Статус Fail2Ban (SSH jail):"
+  sudo fail2ban-client status sshd 2>/dev/null || echo "Fail2Ban sshd jail не активен."
 fi
 
 # 3. Docker и Сеть
