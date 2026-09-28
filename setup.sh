@@ -126,6 +126,11 @@ ufw allow 22/tcp comment 'SSH'
 ufw allow 80/tcp comment 'HTTP (Traefik)'
 ufw allow 443/tcp comment 'HTTPS (Traefik)'
 ufw allow 3000/tcp comment 'Dokploy Initial UI'
+ufw allow 25/tcp comment 'SMTP'
+ufw allow 465/tcp comment 'SMTPS'
+ufw allow 587/tcp comment 'Submission'
+ufw allow 993/tcp comment 'IMAPS'
+ufw allow 4190/tcp comment 'ManageSieve'
 echo "y" | ufw enable
 echo "✅ Файрвол активирован (порты БД 5432, 6379, 8080, 9000, 9001 надёжно закрыты снаружи)."
 
@@ -160,7 +165,7 @@ docker network create dokploy-network 2>/dev/null || true
 
 # 7. Конфигурация и запуск стека данных
 echo ""
-echo "🗄️ [6/8] Инициализация стека данных и хранилища (Postgres, Redis, S3, WhoDB)..."
+echo "🗄️ [6/8] Инициализация стека данных и хранилища (Postgres, Redis, S3, WhoDB, Mail)..."
 if [ ! -f .env ]; then
   echo "Создание файла .env со сгенерированными надёжными паролями..."
   cp .env.example .env
@@ -170,14 +175,16 @@ if [ ! -f .env ]; then
   RANDOM_S3_KEY=$(openssl rand -hex 8)
   RANDOM_S3_SECRET=$(openssl rand -hex 16)
   RANDOM_WHODB_KEY=$(openssl rand -hex 32)
+  RANDOM_BULWARK_SECRET=$(openssl rand -hex 32)
 
   # Заменяем дефолтные пароли в .env
-  sed -i "s/postgres_master_change_me/${RANDOM_PG_PASS}/g" .env
-  sed -i "s/redis_master_change_me/${RANDOM_REDIS_PASS}/g" .env
-  sed -i "s/rustfs_access_change_me/${RANDOM_S3_KEY}/g" .env
-  sed -i "s/rustfs_secret_change_me/${RANDOM_S3_SECRET}/g" .env
-  sed -i "s/whodb_hex_encryption_key_change_me_32_bytes/${RANDOM_WHODB_KEY}/g" .env
-  echo "✅ Сгенерированы мастер-пароли для PostgreSQL, Redis, RustFS S3 и WhoDB."
+  sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=${RANDOM_PG_PASS}/" .env
+  sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=${RANDOM_REDIS_PASS}/" .env
+  sed -i "s/^RUSTFS_ACCESS_KEY=.*/RUSTFS_ACCESS_KEY=${RANDOM_S3_KEY}/" .env
+  sed -i "s/^RUSTFS_SECRET_KEY=.*/RUSTFS_SECRET_KEY=${RANDOM_S3_SECRET}/" .env
+  sed -i "s/^WHODB_ENCRYPTION_KEY=.*/WHODB_ENCRYPTION_KEY=${RANDOM_WHODB_KEY}/" .env
+  sed -i "s/^BULWARK_SESSION_SECRET=.*/BULWARK_SESSION_SECRET=${RANDOM_BULWARK_SECRET}/" .env
+  echo "✅ Сгенерированы мастер-пароли для PostgreSQL, Redis, RustFS S3, WhoDB и Bulwark Webmail."
 fi
 
 # Подготовка папки для SSH-ключей удаленного бэкапа
@@ -229,10 +236,14 @@ if [ -n "$SERVER_DOMAIN" ] && [ "$SERVER_DOMAIN" != "example.com" ]; then
   echo "🔍 WhoDB (Админка СУБД):          https://whodb.${SERVER_DOMAIN} (или SSH туннель к 8080)"
   echo "🪣 RustFS Web Console (S3 UI):   https://storage.${SERVER_DOMAIN} (или SSH туннель к 9001)"
   echo "🪣 RustFS S3 API Endpoint:       https://s3.${SERVER_DOMAIN}"
+  echo "✉️ Stalwart Web/Admin/JMAP:      https://mail.${SERVER_DOMAIN}"
+  echo "🌐 Bulwark Webmail:              https://webmail.${SERVER_DOMAIN}"
 else
   echo "🔍 WhoDB (Админка СУБД):          http://127.0.0.1:8080 (через SSH туннель)"
   echo "🪣 RustFS Web Console (S3 UI):   http://127.0.0.1:9001/rustfs/console/ (через SSH туннель)"
   echo "🪣 RustFS S3 API Endpoint:       http://127.0.0.1:9000 (локально или через Traefik)"
+  echo "✉️ Stalwart Web/Admin/JMAP:      https://mail.<ваш_домен> (настройте SERVER_DOMAIN в .env)"
+  echo "🌐 Bulwark Webmail:              https://webmail.<ваш_домен> (настройте SERVER_DOMAIN в .env)"
 fi
 echo ""
 echo "🔐 СГЕНЕРИРОВАННЫЕ ДОСТУПЫ (сохранены в ${SCRIPT_DIR}/.env):"
@@ -242,6 +253,14 @@ echo "🐘 PostgreSQL Пароль:             ${PG_PASS}"
 echo "⚡ Redis Пароль:                   ${REDIS_PASS}"
 echo "🪣 S3 Access Key:                 ${S3_ACCESS}"
 echo "🪣 S3 Secret Key:                 ${S3_SECRET}"
+echo ""
+echo "📬 ПОЧТОВЫЙ СЕРВЕР (Stalwart + Bulwark):"
+echo "--------------------------------------------------------------------------------"
+echo "• Порты в файрволе UFW:         25 (SMTP), 465 (SMTPS), 587 (Submission), 993 (IMAPS), 4190 (Sieve)"
+echo "• Первичная настройка почты:    Откройте https://mail.${SERVER_DOMAIN:-<домен>} и завершите мастер настройки"
+echo "• Веб-интерфейс почты:          https://webmail.${SERVER_DOMAIN:-<домен>}"
+echo "⚠️  ВАЖНО: Для отправки почты запросите у хостинга открытие исходящего 25 порта"
+echo "    и пропишите DNS-записи: MX, SPF, DKIM, DMARC и PTR (rDNS)."
 echo ""
 echo "🔗 ДЛЯ ВАШИХ ПРИЛОЖЕНИЙ ВНУТРИ DOKPLOY (сеть dokploy-network):"
 echo "--------------------------------------------------------------------------------"

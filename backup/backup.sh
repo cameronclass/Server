@@ -29,6 +29,7 @@ mkdir -p "$BACKUP_DIR"
 STATUS_PG="PENDING"
 STATUS_S3="PENDING"
 STATUS_RUSTFS_DATA="SKIPPED"
+STATUS_MAIL="SKIPPED"
 STATUS_REMOTE="SKIPPED"
 ERROR_DETAILS=""
 
@@ -48,6 +49,7 @@ send_telegram_notification() {
     ERR_TEXT="${ERR_TEXT}🐘 PostgreSQL: <b>${STATUS_PG}</b>%0A"
     ERR_TEXT="${ERR_TEXT}🪣 RustFS S3: <b>${STATUS_S3}</b>%0A"
     ERR_TEXT="${ERR_TEXT}📦 Файлы S3: <b>${STATUS_RUSTFS_DATA}</b>%0A"
+    ERR_TEXT="${ERR_TEXT}✉️ Почта (Stalwart): <b>${STATUS_MAIL}</b>%0A"
     ERR_TEXT="${ERR_TEXT}🌐 Remote Server: <b>${STATUS_REMOTE}</b>%0A%0A"
     ERR_TEXT="${ERR_TEXT}⚠️ Детали ошибки: <code>${ERROR_DETAILS}</code>"
 
@@ -69,6 +71,7 @@ send_telegram_notification() {
     MSG_TEXT="${MSG_TEXT}🐘 PostgreSQL: <b>${STATUS_PG}</b>%0A"
     MSG_TEXT="${MSG_TEXT}🪣 RustFS S3: <b>${STATUS_S3}</b>%0A"
     MSG_TEXT="${MSG_TEXT}📦 Файлы S3: <b>${STATUS_RUSTFS_DATA}</b>%0A"
+    MSG_TEXT="${MSG_TEXT}✉️ Почта (Stalwart): <b>${STATUS_MAIL}</b>%0A"
     MSG_TEXT="${MSG_TEXT}🌐 Remote Server: <b>${STATUS_REMOTE}</b>"
 
     if [ -n "$FILE_SIZE_BYTES" ] && [ "$FILE_SIZE_BYTES" -gt 0 ] && [ "$FILE_SIZE_BYTES" -le "$MAX_TG_BYTES" ]; then
@@ -201,6 +204,64 @@ else
 fi
 
 # ==============================================================================
+# ШАГ 2.5: Stalwart Mail & Bulwark Webmail Backup (Почтовые тома и RocksDB)
+# ==============================================================================
+echo "[$(date)] 3.5. Проверка данных почтового стека (Stalwart + Bulwark)..."
+MAIL_BACKUPS_COUNT=0
+
+# Stalwart конфигурация (/etc/stalwart)
+if [ -d "/backup-sources/stalwart_etc" ] && [ -n "$(ls -A /backup-sources/stalwart_etc 2>/dev/null)" ]; then
+  echo "[$(date)]    • Архивация конфигурации Stalwart (/etc/stalwart)..."
+  TAR_NAME="mail_stalwart_etc_${DATE}.tar.gz"
+  TAR_PATH="${BACKUP_DIR}/${TAR_NAME}"
+  if tar -czf "$TAR_PATH" -C "/backup-sources/stalwart_etc" . 2>/dev/null; then
+    if tar -tzf "$TAR_PATH" >/dev/null 2>&1; then
+      sha256sum "$TAR_PATH" > "${TAR_PATH}.sha256"
+      TAR_SIZE=$(du -h "$TAR_PATH" | cut -f1)
+      echo "[$(date)]      ✅ Конфиг Stalwart упакован: ${TAR_NAME} (${TAR_SIZE})"
+      MAIL_BACKUPS_COUNT=$((MAIL_BACKUPS_COUNT + 1))
+    fi
+  fi
+fi
+
+# Stalwart база RocksDB и почта (/var/lib/stalwart)
+if [ -d "/backup-sources/stalwart_data" ] && [ -n "$(ls -A /backup-sources/stalwart_data 2>/dev/null)" ]; then
+  echo "[$(date)]    • Архивация базы RocksDB и почты Stalwart (/var/lib/stalwart)..."
+  TAR_NAME="mail_stalwart_data_${DATE}.tar.gz"
+  TAR_PATH="${BACKUP_DIR}/${TAR_NAME}"
+  if tar -czf "$TAR_PATH" -C "/backup-sources/stalwart_data" . 2>/dev/null; then
+    if tar -tzf "$TAR_PATH" >/dev/null 2>&1; then
+      sha256sum "$TAR_PATH" > "${TAR_PATH}.sha256"
+      TAR_SIZE=$(du -h "$TAR_PATH" | cut -f1)
+      echo "[$(date)]      ✅ База Stalwart упакована: ${TAR_NAME} (${TAR_SIZE})"
+      MAIL_BACKUPS_COUNT=$((MAIL_BACKUPS_COUNT + 1))
+    fi
+  fi
+fi
+
+# Bulwark настройки пользователей (/app/data/settings)
+if [ -d "/backup-sources/bulwark_settings" ] && [ -n "$(ls -A /backup-sources/bulwark_settings 2>/dev/null)" ]; then
+  echo "[$(date)]    • Архивация настроек Bulwark Webmail (/app/data/settings)..."
+  TAR_NAME="mail_bulwark_settings_${DATE}.tar.gz"
+  TAR_PATH="${BACKUP_DIR}/${TAR_NAME}"
+  if tar -czf "$TAR_PATH" -C "/backup-sources/bulwark_settings" . 2>/dev/null; then
+    if tar -tzf "$TAR_PATH" >/dev/null 2>&1; then
+      sha256sum "$TAR_PATH" > "${TAR_PATH}.sha256"
+      TAR_SIZE=$(du -h "$TAR_PATH" | cut -f1)
+      echo "[$(date)]      ✅ Настройки Bulwark упакованы: ${TAR_NAME} (${TAR_SIZE})"
+      MAIL_BACKUPS_COUNT=$((MAIL_BACKUPS_COUNT + 1))
+    fi
+  fi
+fi
+
+if [ "$MAIL_BACKUPS_COUNT" -gt 0 ]; then
+  STATUS_MAIL="OK (${MAIL_BACKUPS_COUNT} архивов)"
+else
+  STATUS_MAIL="N/A (тома не инициализированы)"
+  echo "[$(date)] ℹ️ Почтовые тома пока не инициализированы или пусты."
+fi
+
+# ==============================================================================
 # ШАГ 3: RustFS S3 Upload & Верификация загрузки
 # ==============================================================================
 echo "[$(date)] 4. Выгрузка дампов БД в RustFS S3 (s3://backups)..."
@@ -212,13 +273,14 @@ if aws --endpoint-url "$S3_URL" s3 mb s3://backups 2>/dev/null || true; then
     S3_REMOTE_SIZE=$(aws --endpoint-url "$S3_URL" s3 ls "s3://backups/${FILENAME}" 2>/dev/null | awk '{print $3}')
     if [ "$S3_REMOTE_SIZE" = "$FILE_SIZE_BYTES" ]; then
       
-      # Также выгружаем отдельные дампы баз
-      for DB in $DBS; do
-        DB_FILENAME="db_${DB}_${DATE}.sql.gz"
-        DB_FILEPATH="${BACKUP_DIR}/${DB_FILENAME}"
-        if [ -f "$DB_FILEPATH" ]; then
-          aws --endpoint-url "$S3_URL" s3 cp "$DB_FILEPATH" "s3://backups/${DB_FILENAME}" >/dev/null 2>&1 || true
-          aws --endpoint-url "$S3_URL" s3 cp "${DB_FILEPATH}.sha256" "s3://backups/${DB_FILENAME}.sha256" >/dev/null 2>&1 || true
+      # Также выгружаем отдельные дампы баз, S3 архивы и архивы почты
+      for EXTRA_FILE in ${BACKUP_DIR}/*_${DATE}.tar.gz ${BACKUP_DIR}/db_*_${DATE}.sql.gz; do
+        if [ -f "$EXTRA_FILE" ]; then
+          EXTRA_NAME=$(basename "$EXTRA_FILE")
+          aws --endpoint-url "$S3_URL" s3 cp "$EXTRA_FILE" "s3://backups/${EXTRA_NAME}" >/dev/null 2>&1 || true
+          if [ -f "${EXTRA_FILE}.sha256" ]; then
+            aws --endpoint-url "$S3_URL" s3 cp "${EXTRA_FILE}.sha256" "s3://backups/${EXTRA_NAME}.sha256" >/dev/null 2>&1 || true
+          fi
         fi
       done
 

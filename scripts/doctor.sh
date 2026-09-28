@@ -114,6 +114,24 @@ else
   echo "🔍 WhoDB:        ⚠️ Порт 8080 не отвечает (проверьте 'docker ps | grep whodb')"
 fi
 
+# Stalwart Mail Server
+if docker exec data-stalwart curl -fsS http://127.0.0.1:8080/healthz/live >/dev/null 2>&1; then
+  echo "✉️ Stalwart:      ✅ Почтовый сервер активен и здоров (/healthz/live)"
+elif docker ps --format '{{.Names}}' | grep -q "data-stalwart"; then
+  echo "✉️ Stalwart:      ⚠️ Контейнер запущен, статус инициализации проверяется"
+else
+  echo "✉️ Stalwart:      ❌ Контейнер не запущен"
+fi
+
+# Bulwark Webmail
+if docker exec data-bulwark wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
+  echo "🌐 Bulwark Web:   ✅ Веб-почта активна и отвечает (/api/health)"
+elif docker ps --format '{{.Names}}' | grep -q "data-bulwark"; then
+  echo "🌐 Bulwark Web:   ⚠️ Контейнер запущен, статус инициализации проверяется"
+else
+  echo "🌐 Bulwark Web:   ❌ Контейнер не запущен"
+fi
+
 # Backup Service
 if docker ps --format '{{.Names}}' | grep -q "data-backup"; then
   echo "💾 Backup:       ✅ Контейнер бэкапов активен"
@@ -127,6 +145,19 @@ if curl -s -I http://127.0.0.1:3000/ 2>/dev/null | grep -q "HTTP"; then
 else
   echo "🚀 Dokploy:      ℹ️ Порт 3000 не отвечает локально (проверьте 'docker ps | grep dokploy')"
 fi
+
+# Почтовые порты
+echo ""
+echo "📬 Почтовые порты (Stalwart):"
+for PORT_INFO in "25:SMTP" "465:SMTPS" "587:Submission" "993:IMAPS" "4190:ManageSieve"; do
+  PORT=$(echo "$PORT_INFO" | cut -d: -f1)
+  DESC=$(echo "$PORT_INFO" | cut -d: -f2)
+  if docker port data-stalwart "$PORT" >/dev/null 2>&1; then
+    echo "  • Порт ${PORT} (${DESC}): ✅ Привязан ($(docker port data-stalwart "$PORT" | tr '\n' ' '))"
+  else
+    echo "  • Порт ${PORT} (${DESC}): ⚠️ Не привязан к контейнеру data-stalwart"
+  fi
+done
 
 echo ""
 echo "================================================================================"

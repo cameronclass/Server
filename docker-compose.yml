@@ -351,6 +351,10 @@ services:
     volumes:
       - ./backups:/backups
       - ./backup/ssh:/root/.ssh:ro
+      - stalwart_etc:/backup-sources/stalwart_etc:ro
+      - stalwart_data:/backup-sources/stalwart_data:ro
+      - bulwark_settings:/backup-sources/bulwark_settings:ro
+      - bulwark_admin:/backup-sources/bulwark_admin:ro
 
     depends_on:
       postgres:
@@ -376,6 +380,169 @@ services:
       - backup-egress
 
 
+  # ==============================================================================
+  # 7. Stalwart Mail Server
+  # Полноценный SMTP / IMAP / JMAP / CalDAV / CardDAV / WebDAV сервер
+  #
+  # Web/Admin/JMAP: https://mail.${SERVER_DOMAIN}
+  # SMTP: 25
+  # Submission: 465 / 587
+  # IMAPS: 993
+  # ManageSieve: 4190
+  # ==============================================================================
+  stalwart:
+    image: stalwartlabs/stalwart:v0.16.24
+    container_name: data-stalwart
+    restart: unless-stopped
+
+    environment:
+      STALWART_PUBLIC_URL: "https://mail.${SERVER_DOMAIN:?SERVER_DOMAIN is required}"
+      STALWART_HEALTHCHECK_URL: "http://127.0.0.1:8080/healthz/live"
+
+    volumes:
+      - stalwart_etc:/etc/stalwart
+      - stalwart_data:/var/lib/stalwart
+
+    ports:
+      - "${MAIL_SMTP_PORT:-25}:25"
+      - "${MAIL_SMTPS_PORT:-465}:465"
+      - "${MAIL_SUBMISSION_PORT:-587}:587"
+      - "${MAIL_IMAPS_PORT:-993}:993"
+      - "${MAIL_SIEVE_PORT:-4190}:4190"
+
+    stop_grace_period: 60s
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS http://127.0.0.1:8080/healthz/live || exit 1"
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+        reservations:
+          memory: 128M
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=dokploy-network"
+      - "traefik.http.routers.stalwart.rule=Host(`mail.${SERVER_DOMAIN}`)"
+      - "traefik.http.routers.stalwart.entrypoints=websecure"
+      - "traefik.http.routers.stalwart.tls=true"
+      - "traefik.http.routers.stalwart.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.stalwart.service=stalwart"
+      - "traefik.http.services.stalwart.loadbalancer.server.port=8080"
+
+    networks:
+      - mail-internal
+      - mail-egress
+      - dokploy-network
+
+
+  # ==============================================================================
+  # 8. Bulwark Webmail
+  # Современный webmail для Stalwart через JMAP
+  #
+  # Webmail: https://webmail.${SERVER_DOMAIN}
+  # ==============================================================================
+  bulwark:
+    image: ghcr.io/bulwarkmail/webmail:1.11.2
+    container_name: data-bulwark
+    restart: unless-stopped
+
+    environment:
+      HOSTNAME: "0.0.0.0"
+      PORT: "3000"
+
+      APP_NAME: ${MAIL_APP_NAME:-Webmail}
+      APP_SHORT_NAME: ${MAIL_APP_SHORT_NAME:-Mail}
+
+      JMAP_SERVER_URL: "https://mail.${SERVER_DOMAIN:?SERVER_DOMAIN is required}"
+      STALWART_FEATURES: "true"
+
+      SESSION_SECRET: ${BULWARK_SESSION_SECRET:?BULWARK_SESSION_SECRET is required}
+      SETTINGS_SYNC_ENABLED: "true"
+
+      STALWART_ADMIN_ACCESS: "auto"
+      TRUSTED_PROXY_DEPTH: "1"
+
+      COOKIE_SAME_SITE: "lax"
+      COOKIE_SECURE: "true"
+
+      LOG_FORMAT: "json"
+      LOG_LEVEL: "info"
+
+      BULWARK_TELEMETRY: "off"
+      BULWARK_UPDATE_CHECK: "off"
+
+    volumes:
+      - bulwark_settings:/app/data/settings
+      - bulwark_admin:/app/data/admin
+      - bulwark_admin_state:/app/data/admin-state
+      - bulwark_telemetry:/app/data/telemetry
+
+    depends_on:
+      stalwart:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--no-verbose",
+          "--tries=1",
+          "--spider",
+          "http://127.0.0.1:3000/api/health"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+    stop_grace_period: 30s
+
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+        reservations:
+          memory: 64M
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=dokploy-network"
+      - "traefik.http.routers.bulwark.rule=Host(`webmail.${SERVER_DOMAIN}`)"
+      - "traefik.http.routers.bulwark.entrypoints=websecure"
+      - "traefik.http.routers.bulwark.tls=true"
+      - "traefik.http.routers.bulwark.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.bulwark.service=bulwark"
+      - "traefik.http.services.bulwark.loadbalancer.server.port=3000"
+
+    networks:
+      - mail-internal
+      - dokploy-network
+
+
 # ==============================================================================
 # Networks
 # ==============================================================================
@@ -396,6 +563,17 @@ networks:
     name: data-backup-egress
     driver: bridge
 
+  # Закрытая сеть только между компонентами почты
+  mail-internal:
+    name: data-mail-internal
+    driver: bridge
+    internal: true
+
+  # Отдельная egress-сеть Stalwart для DNS и исходящей SMTP-доставки
+  mail-egress:
+    name: data-mail-egress
+    driver: bridge
+
 
 # ==============================================================================
 # Persistent Volumes
@@ -411,3 +589,15 @@ volumes:
     name: data-rustfs-logs
   whodb_data:
     name: data-whodb
+  stalwart_etc:
+    name: data-stalwart-etc
+  stalwart_data:
+    name: data-stalwart-data
+  bulwark_settings:
+    name: data-bulwark-settings
+  bulwark_admin:
+    name: data-bulwark-admin
+  bulwark_admin_state:
+    name: data-bulwark-admin-state
+  bulwark_telemetry:
+    name: data-bulwark-telemetry

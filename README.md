@@ -1,8 +1,8 @@
-# 🛡️ Universal Production Server Template (Ubuntu LTS + Dokploy + Data Stack)
+# 🛡️ Universal Production Server Template (Ubuntu LTS + Dokploy + Data Stack + Mail Server)
 
 Ультимативное руководство и готовый шаблон для настройки чистого арендованного VPS-сервера (Ubuntu 22.04 / 24.04 LTS, Debian 12) с нуля до боевого production.
 
-Объединяет в себе полную безопасность хоста (хард-настройка SSH, Fail2Ban, Sysctl, UFW, лимиты), персональный PaaS **Dokploy** с Traefik (Auto-SSL, деплой из GitHub по пушу), изолированный **стек баз данных и S3** (PostgreSQL 16, Redis, [RustFS S3](https://github.com/rustfs/rustfs) со встроенной Web Console, WhoDB) и **автобэкапы в S3 и Telegram**.
+Объединяет в себе полную безопасность хоста (хард-настройка SSH, Fail2Ban, Sysctl, UFW, лимиты), персональный PaaS **Dokploy** с Traefik (Auto-SSL, деплой из GitHub по пушу), изолированный **стек баз данных и S3** (PostgreSQL 16, Redis, [RustFS S3](https://github.com/rustfs/rustfs) со встроенной Web Console, WhoDB), автономный **почтовый сервер** ([Stalwart](https://github.com/stalwartlabs/mail-server) + [Bulwark Webmail](https://github.com/bulwarkmail/bulwark)) и **автобэкапы в S3 и Telegram**.
 
 > 📖 **Подробнейший пошаговый мануал со всеми деталями**: читайте в [GUIDE.md](file:///Users/cameronclass/Documents/GitHub/Server/GUIDE.md).
 
@@ -186,10 +186,10 @@ sudo ./setup.sh
 3. **Защита ядра (Sysctl):** включит `tcp_syncookies = 1`, `rp_filter = 1`, `vm.swappiness = 10`.
 4. **Swap 4GB:** создаст `/swapfile` на 4 ГБ (защита от падений памяти при сборках `npm run build`).
 5. **Fail2Ban:** установит и запустит `jail.local` с баном брутфорсеров на 1 час при 5 ошибках.
-6. **UFW Файрвол:** закроет все входящие порты, оставив только `22` (SSH), `80` (HTTP), `443` (HTTPS) и `3000` (Dokploy). Порты БД `5432` и `6379` останутся закрытыми снаружи.
+6. **UFW Файрвол:** закроет все входящие порты, оставив только `22` (SSH), `80` (HTTP), `443` (HTTPS), `3000` (Dokploy) и почтовые порты (`25`, `465`, `587`, `993`, `4190`). Порты БД `5432` и `6379` надёжно закрыты снаружи.
 7. **Docker Daemon:** настроит ротацию логов контейнеров (`max-size: 10m`, `max-file: 3`) в `/etc/docker/daemon.json`.
 8. **Dokploy PaaS + Traefik:** запустит платформу деплоя с авто-выпуском SSL-сертификатов Let's Encrypt.
-9. **Стек баз данных и S3:** сгенерирует надежные пароли в `.env` и запустит PostgreSQL 16, Redis, RustFS S3 со встроенной веб-консолью, WhoDB и автобэкапы.
+9. **Стек баз данных, S3 и Почты:** сгенерирует надежные пароли в `.env` и запустит PostgreSQL 16, Redis, RustFS S3 со встроенной веб-консолью, WhoDB, почтовый сервер Stalwart, веб-почту Bulwark и автобэкапы.
 10. **Финальный отчёт:** выведет в консоль готовые ссылки на панели и мастер-пароли.
 
 ---
@@ -202,8 +202,11 @@ sudo ./setup.sh
 | **WhoDB** | `http://<IP>:8080` *(SSH туннель)* или `https://whodb.DOMAIN` | Визуальная админка PostgreSQL и Redis (без ввода паролей) |
 | **RustFS Web Console** | `http://<IP>:9001/rustfs/console/` или `https://storage.DOMAIN` | Встроенная веб-консоль управления S3 бакетами и файлами |
 | **RustFS S3 API** | `http://<IP>:9000` или `https://s3.DOMAIN` | Эндпоинт S3 API для приложений (MinIO / AWS SDK) |
+| **Stalwart Web & Admin** | `https://mail.DOMAIN` | Веб-админка Stalwart, JMAP, автоконфигурация |
+| **Bulwark Webmail** | `https://webmail.DOMAIN` | Пользовательский веб-интерфейс почты (клиент JMAP) |
 | **PostgreSQL 16** | `127.0.0.1:5432` | Доступен локально и внутри сети `dokploy-network` |
 | **Redis 8** | `127.0.0.1:6379` | Защищен паролем, доступен внутри `dokploy-network` |
+| **Mail Ports** | `25, 465, 587, 993, 4190` | SMTP, SMTPS, Submission, IMAPS, ManageSieve |
 
 > 🔑 **Где хранятся пароли**: Все сгенерированные пароли сохранены в файле `/opt/server/.env`. Вы всегда можете посмотреть их командой `cat /opt/server/.env`.
 
@@ -223,6 +226,32 @@ LETSENCRYPT_EMAIL=admin@yourdomain.com
 - `https://whodb.yourdomain.com` ➔ панель **WhoDB**
 - `https://storage.yourdomain.com` ➔ **RustFS Web Console** (управление бакетами и файлами)
 - `https://s3.yourdomain.com` ➔ **RustFS S3 API**
+- `https://mail.yourdomain.com` ➔ **Stalwart Web / Admin / JMAP**
+- `https://webmail.yourdomain.com` ➔ **Bulwark Webmail**
+
+---
+
+## 📬 Почтовый сервер (Stalwart + Bulwark)
+
+Шаблон включает автономный почтовый стек корпоративного уровня:
+- **Stalwart `v0.16.24`**: единый бинарник почтового сервера (SMTP, IMAPS, JMAP, CalDAV/CardDAV, DKIM/SPF/DMARC, спам-фильтрация). Работает на собственном независимом томе RocksDB (`stalwart_data`), не нагружая основную базу PostgreSQL.
+- **Bulwark Webmail `1.11.2`**: современный веб-клиент на Next.js, работающий со Stalwart по протоколу JMAP.
+
+### 1. Необходимые DNS-записи для вашего домена:
+
+| Тип | Имя / Хост | Значение | Назначение |
+| :--- | :--- | :--- | :--- |
+| **A** | `mail` | `IP_СЕРВЕРА` | Хост почтового сервера |
+| **A** | `webmail` | `IP_СЕРВЕРА` | Адрес веб-интерфейса почты |
+| **MX** | `@` *(корневой)* | `mail.yourdomain.com` *(приоритет 10)* | Маршрутизация входящей почты |
+| **TXT** | `@` | `"v=spf1 mx ~all"` | SPF: авторизация отправки с сервера |
+| **TXT** | `default._domainkey` | *(публичный DKIM ключ из Stalwart)* | Подпись писем DKIM |
+| **TXT** | `_dmarc` | `"v=DMARC1; p=quarantine; rua=mailto:admin@yourdomain.com"` | Политика DMARC |
+
+### 2. Важные требования для надежной доставки:
+1. **PTR-запись (Reverse DNS)**: В панели управления хостинга (Timeweb, Hetzner, Selectel и др.) задайте для IP вашего сервера Reverse DNS: `mail.yourdomain.com`. Без PTR почтовые сервисы (Gmail, Яндекс) отклоняют входящие письма.
+2. **Разблокировка 25 порта**: Большинство облачных провайдеров блокируют исходящий TCP-порт 25 по умолчанию для защиты от спама. Чтобы ваш сервер мог отправлять письма на внешние почтовики, напишите в тикет поддержки хостинга просьбу открыть исходящий 25 порт.
+3. **Первичный мастер настройки**: Перейдите по адресу `https://mail.yourdomain.com`, задайте пароль администратора и подтвердите домен. После этого входите в веб-интерфейс `https://webmail.yourdomain.com`.
 
 ---
 
@@ -261,12 +290,13 @@ cd /opt/server
 - **Расписание**: каждую ночь в 03:00 (переменная `BACKUP_CRON` в `.env`).
 - **1. Дампы PostgreSQL**: Полный кластер (`pg_all_databases_*.sql.gz`) + раздельные дампы баз данных с проверкой целостности gzip, проверкой маркера окончания дампа и расчетом `.sha256`.
 - **2. Файлы S3 (RustFS)**: Автоматическая архивация пользовательских бакетов S3 в `s3_bucket_<name>_*.tar.gz` с верификацией целостности tar.
-- **3. RustFS S3**: Выгрузка дампов в бакет `s3://backups/` с проверкой размера в S3.
-- **4. Offsite Backup (SSH/SCP)**: Резервная копия на удаленный сервер (при указании `BACKUP_REMOTE_HOST`) с удаленной проверкой sha256 на стороне получателя.
-- **5. Telegram**: Детальный отчет о статусе каждой стадии или файл дампа (если размер <= 48 МБ).
-- **6. Ротация**: Удаление локальных и удаленных копий старше `KEEP_DAYS` (7 дней).
+- **3. Почтовый стек (Stalwart + Bulwark)**: Архивация конфигурации `/etc/stalwart`, базы RocksDB с письмами `/var/lib/stalwart` и пользовательских настроек Bulwark в tar.gz с расчетом `.sha256`.
+- **4. RustFS S3**: Выгрузка всех дампов и архивов в бакет `s3://backups/` с проверкой размера в S3.
+- **5. Offsite Backup (SSH/SCP)**: Резервная копия на удаленный сервер (при указании `BACKUP_REMOTE_HOST`) с удаленной проверкой sha256 на стороне получателя.
+- **6. Telegram**: Детальный отчет о статусе каждой стадии или файл дампа (если размер <= 48 МБ).
+- **7. Ротация**: Удаление локальных и удаленных копий старше `KEEP_DAYS` (7 дней).
 
-**Восстановление из бэкапа в 1 клик (БД или файлы S3):**
+**Восстановление из бэкапа в 1 клик (БД, файлы S3 или почта):**
 ```bash
 cd /opt/server
 ./scripts/restore.sh

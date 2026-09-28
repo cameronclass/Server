@@ -42,8 +42,16 @@ if [ -z "$TARGET_FILE" ]; then
       echo "  [${INDEX}] 🪣 ${FNAME} (${FSIZE}) [S3 Bucket]"
     elif [[ "$FNAME" == pg_all_databases_* ]]; then
       echo "  [${INDEX}] 🐘 ${FNAME} (${FSIZE}) [Полный кластер PostgreSQL]"
-    else
+    elif [[ "$FNAME" == mail_stalwart_etc_* ]]; then
+      echo "  [${INDEX}] ✉️ ${FNAME} (${FSIZE}) [Конфигурация Stalwart Mail]"
+    elif [[ "$FNAME" == mail_stalwart_data_* ]]; then
+      echo "  [${INDEX}] ✉️ ${FNAME} (${FSIZE}) [Почта и RocksDB Stalwart]"
+    elif [[ "$FNAME" == mail_bulwark_settings_* ]]; then
+      echo "  [${INDEX}] 🌐 ${FNAME} (${FSIZE}) [Настройки Bulwark Webmail]"
+    elif [[ "$FNAME" == db_* ]]; then
       echo "  [${INDEX}] 🗄️ ${FNAME} (${FSIZE}) [База данных]"
+    else
+      echo "  [${INDEX}] 📦 ${FNAME} (${FSIZE}) [Архив данных]"
     fi
     INDEX=$((INDEX + 1))
   done
@@ -111,6 +119,24 @@ elif [[ "$BASENAME" == s3_bucket_* ]]; then
   docker exec data-backup rm -rf /tmp/restore_s3
   rm -rf "$TMP_RESTORE"
   echo "✅ Бакет '${BUCKET_NAME}' успешно восстановлен в RustFS S3!"
+elif [[ "$BASENAME" == mail_stalwart_etc_* ]]; then
+  echo "Восстанавливаю конфигурацию Stalwart Mail..."
+  docker compose stop stalwart 2>/dev/null || true
+  docker run --rm -v data-stalwart-etc:/target -v "$(pwd)/backups:/backup-src:ro" alpine sh -c "rm -rf /target/* 2>/dev/null || true; tar -xzf /backup-src/${BASENAME} -C /target"
+  docker compose start stalwart
+  echo "✅ Конфигурация Stalwart успешно восстановлена!"
+elif [[ "$BASENAME" == mail_stalwart_data_* ]]; then
+  echo "Восстанавливаю базу данных и почту Stalwart (RocksDB)..."
+  docker compose stop stalwart bulwark 2>/dev/null || true
+  docker run --rm -v data-stalwart-data:/target -v "$(pwd)/backups:/backup-src:ro" alpine sh -c "rm -rf /target/* 2>/dev/null || true; tar -xzf /backup-src/${BASENAME} -C /target"
+  docker compose start stalwart bulwark
+  echo "✅ Данные Stalwart успешно восстановлены!"
+elif [[ "$BASENAME" == mail_bulwark_settings_* ]]; then
+  echo "Восстанавливаю настройки Bulwark Webmail..."
+  docker compose stop bulwark 2>/dev/null || true
+  docker run --rm -v data-bulwark-settings:/target -v "$(pwd)/backups:/backup-src:ro" alpine sh -c "rm -rf /target/* 2>/dev/null || true; tar -xzf /backup-src/${BASENAME} -C /target"
+  docker compose start bulwark
+  echo "✅ Настройки Bulwark Webmail успешно восстановлены!"
 else
   echo "Разворачиваю дамп через стандартный поток psql..."
   gunzip -c "$TARGET_FILE" | docker exec -i "$CONTAINER_NAME" psql -U postgres
