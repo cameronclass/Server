@@ -146,6 +146,15 @@ else
   echo "🚀 Dokploy:      ℹ️ Порт 3000 не отвечает локально (проверьте 'docker ps | grep dokploy')"
 fi
 
+# GOST Forward Proxy
+if docker exec data-proxy nc -z 127.0.0.1 1080 >/dev/null 2>&1; then
+  echo "🛡️ GOST Proxy:    ✅ Прокси активен (порты 1080/auto, 1081/http, 1082/internal)"
+elif docker ps --format '{{.Names}}' | grep -q "data-proxy"; then
+  echo "🛡️ GOST Proxy:    ⚠️ Контейнер запущен, проверяется статус"
+else
+  echo "🛡️ GOST Proxy:    ❌ Контейнер не запущен"
+fi
+
 # Почтовые порты
 echo ""
 echo "📬 Почтовые порты (Stalwart):"
@@ -156,6 +165,19 @@ for PORT_INFO in "25:SMTP" "465:SMTPS" "587:Submission" "993:IMAPS" "4190:Manage
     echo "  • Порт ${PORT} (${DESC}): ✅ Привязан ($(docker port data-stalwart "$PORT" | tr '\n' ' '))"
   else
     echo "  • Порт ${PORT} (${DESC}): ⚠️ Не привязан к контейнеру data-stalwart"
+  fi
+done
+
+# Прокси порты
+echo ""
+echo "🛡️ Порты форвард-прокси (GOST):"
+for PORT_INFO in "1080:Auto SOCKS5/HTTP" "1081:HTTP CONNECT"; do
+  PORT=$(echo "$PORT_INFO" | cut -d: -f1)
+  DESC=$(echo "$PORT_INFO" | cut -d: -f2)
+  if docker port data-proxy "$PORT" >/dev/null 2>&1; then
+    echo "  • Порт ${PORT} (${DESC}): ✅ Привязан ($(docker port data-proxy "$PORT" | tr '\n' ' '))"
+  else
+    echo "  • Порт ${PORT} (${DESC}): ⚠️ Не привязан к контейнеру data-proxy"
   fi
 done
 

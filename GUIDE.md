@@ -327,9 +327,16 @@ sudo ufw allow 22/tcp comment 'SSH'
 sudo ufw allow 80/tcp comment 'HTTP Traefik'
 sudo ufw allow 443/tcp comment 'HTTPS Traefik'
 sudo ufw allow 3000/tcp comment 'Dokploy UI'
+sudo ufw allow 25/tcp comment 'SMTP'
+sudo ufw allow 465/tcp comment 'SMTPS'
+sudo ufw allow 587/tcp comment 'Submission'
+sudo ufw allow 993/tcp comment 'IMAPS'
+sudo ufw allow 4190/tcp comment 'ManageSieve'
+sudo ufw allow 1080/tcp comment 'GOST Proxy (Auto SOCKS5/HTTP)'
+sudo ufw allow 1081/tcp comment 'GOST HTTP Proxy'
 sudo ufw enable
 ```
-*Порты баз данных `5432`, `6379`, `8080`, `9000` и `9001` наружу не открываются — доступ к ним идёт только через защищенную сеть Docker, Traefik или SSH-туннель!*
+*Порты баз данных `5432`, `6379`, `8080`, `9000` и `9001` наружу не открываются: доступ к ним идет только через защищенную сеть Docker, Traefik или SSH-туннель!*
 
 #### 6. Ротация логов Docker и установка Dokploy PaaS
 ```bash
@@ -356,23 +363,25 @@ curl -sSL https://dokploy.com/install.sh | sh
 sudo usermod -aG docker $USER
 ```
 
-#### 7. Запуск стека данных и S3
+#### 7. Запуск стека данных, почты и прокси
 ```bash
 cd /opt/server
 cp .env.example .env
 
-# Сгенерируйте и впишите случайные надежные пароли
+# Генерация надежных случайных паролей
 PG_PASS=$(openssl rand -hex 16)
 REDIS_PASS=$(openssl rand -hex 16)
-S3_KEY=$(openssl rand -hex 8)
-S3_PASS=$(openssl rand -hex 16)
+S3_SECRET=$(openssl rand -hex 16)
 WHODB_KEY=$(openssl rand -hex 32)
+BULWARK_SECRET=$(openssl rand -hex 32)
+PROXY_PASS=$(openssl rand -hex 16)
 
-sed -i "s/postgres_master_change_me/${PG_PASS}/g" .env
-sed -i "s/redis_master_change_me/${REDIS_PASS}/g" .env
-sed -i "s/rustfs_access_change_me/${S3_KEY}/g" .env
-sed -i "s/rustfs_secret_change_me/${S3_PASS}/g" .env
-sed -i "s/whodb_hex_encryption_key_change_me_32_bytes/${WHODB_KEY}/g" .env
+sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=${PG_PASS}/" .env
+sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=${REDIS_PASS}/" .env
+sed -i "s/^RUSTFS_SECRET_KEY=.*/RUSTFS_SECRET_KEY=${S3_SECRET}/" .env
+sed -i "s/^WHODB_ENCRYPTION_KEY=.*/WHODB_ENCRYPTION_KEY=${WHODB_KEY}/" .env
+sed -i "s/^BULWARK_SESSION_SECRET=.*/BULWARK_SESSION_SECRET=${BULWARK_SECRET}/" .env
+sed -i "s/^PROXY_PASSWORD=.*/PROXY_PASSWORD=${PROXY_PASS}/" .env
 
 # Подготовка папки для SSH-ключей удаленного бэкапа
 mkdir -p backup/ssh
@@ -409,8 +418,11 @@ docker compose up -d --build
 | **RustFS S3 API** | `http://IP_СЕРВЕРА:9000` или `https://s3.DOMAIN` | Эндпоинт S3 API для приложений (совместим с MinIO / AWS SDK) |
 | **Stalwart Web & Admin** | `https://mail.DOMAIN` | Веб-админка Stalwart, JMAP, автоконфигурация почты |
 | **Bulwark Webmail** | `https://webmail.DOMAIN` | Пользовательский веб-интерфейс почты (Next.js JMAP клиент) |
+| **GOST Proxy (Auto)** | `IP_СЕРВЕРА:1080` | SOCKS5 / HTTP прокси с паролем (выход в сеть от IP сервера) |
+| **GOST Proxy (HTTP)** | `IP_СЕРВЕРА:1081` | Выделенный HTTP CONNECT прокси с авторизацией |
+| **GOST Proxy (Internal)** | `data-proxy:1082` | Внутренний прокси без пароля для контейнеров в сети `dokploy-network` |
 
-> 🔑 Пароли суперпользователя базы данных, Redis и S3 хранятся в файле `/opt/server/.env` (`cat /opt/server/.env`).
+> 🔑 Пароли суперпользователя базы данных, Redis, S3 и Прокси хранятся в файле `/opt/server/.env` (`cat /opt/server/.env`).
 
 ---
 
@@ -466,6 +478,52 @@ docker compose up -d --build
    - Завершите первичную инициализацию администратора Stalwart.
    - Сгенерируйте DKIM-ключи в панели Stalwart и добавьте их в DNS.
    - Откройте `https://webmail.yourdomain.com` и войдите в созданный почтовый ящик.
+
+---
+
+## ШАГ 6.2. Настройка и использование форвард-прокси (GOST v3)
+
+В стек включен легковесный прокси-сервер [GOST v3](https://github.com/go-gost/gost) (`gogost/gost:3.3.0`, потребление памяти ~10–12 МБ). Он позволяет вашим приложениям, ботам, парсерам или личным устройствам делать запросы в интернет от имени чистого статического IP-адреса сервера.
+
+### Порты и схема работы
+
+| Порт / Адрес | Протокол | Авторизация | Сфера применения |
+| :--- | :--- | :--- | :--- |
+| **`1080`** (внешний) | `auto` (SOCKS5 + HTTP) | `PROXY_USER` / `PROXY_PASSWORD` | Telegram, мобильные клиенты, браузеры |
+| **`1081`** (внешний) | `http` (HTTP CONNECT) | `PROXY_USER` / `PROXY_PASSWORD` | Утилита curl, внешние интеграции, библиотеки с поддержкой HTTP-прокси |
+| **`1082`** (внутренний) | `auto` (SOCKS5 + HTTP) | Без пароля | Контейнеры внутри сети `dokploy-network` (`http://data-proxy:1082`) |
+
+> 🔒 **Безопасность**: Порты `1080` и `1081` защищены файрволом UFW и требуют ввода логина/пароля. Внутренний порт `1082` не доступен из интернета, к нему могут подключаться только контейнеры из внутренней Docker-сети `dokploy-network`.
+
+### Примеры подключения
+
+#### 1. Проверка через curl с вашего компьютера:
+```bash
+# Через SOCKS5 (порт 1080)
+curl -s --socks5-hostname "user:password@IP_СЕРВЕРА:1080" https://api.ipify.org
+
+# Через HTTP CONNECT (порт 1081)
+curl -s -x "http://user:password@IP_СЕРВЕРА:1081" https://api.ipify.org
+```
+*(В ответе должен вернуться внешний IP-адрес вашего VPS)*
+
+#### 2. Внутри проектов и ботов в Dokploy:
+Контейнеры внутри сети `dokploy-network` обращаются к `data-proxy:1082` напрямую без логина и пароля:
+```env
+HTTP_PROXY="http://data-proxy:1082"
+HTTPS_PROXY="http://data-proxy:1082"
+ALL_PROXY="socks5://data-proxy:1082"
+```
+
+#### 3. В клиенте Telegram (Desktop / Mobile):
+- Откройте: **Настройки ➔ Продвинутые настройки ➔ Тип соединения (Прокси)**.
+- Выберите **SOCKS5**.
+- Сервер: `IP_СЕРВЕРА`, Порт: `1080`.
+- Имя пользователя: `PROXY_USER` из `.env`.
+- Пароль: `PROXY_PASSWORD` из `.env`.
+
+#### 4. В браузере (через ZeroOmega / FoxyProxy):
+- Настройте прокси-профиль **SOCKS5** или **HTTP** с адресом `IP_СЕРВЕРА:1080` и авторизацией.
 
 ---
 

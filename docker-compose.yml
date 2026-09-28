@@ -543,6 +543,62 @@ services:
       - dokploy-network
 
 
+  # ==============================================================================
+  # 9. GOST (GO Simple Tunnel v3)
+  # Универсальный форвард-прокси (SOCKS5 + HTTP CONNECT)
+  #
+  # Позволяет приложениям и внешним клиентам выходить в интернет через IP сервера.
+  # Порт 1080 (внешний): auto (SOCKS5 + HTTP) с авторизацией PROXY_USER / PROXY_PASSWORD
+  # Порт 1081 (внешний): чистый HTTP CONNECT с авторизацией
+  # Порт 1082 (внутренний в dokploy-network): auto без авторизации для внутренних ботов
+  # ==============================================================================
+  proxy:
+    image: gogost/gost:3.3.0
+    container_name: data-proxy
+    restart: unless-stopped
+
+    command:
+      - "-L"
+      - "auto://${PROXY_USER:?PROXY_USER is required}:${PROXY_PASSWORD:?PROXY_PASSWORD is required}@:1080"
+      - "-L"
+      - "http://${PROXY_USER:?PROXY_USER is required}:${PROXY_PASSWORD:?PROXY_PASSWORD is required}@:1081"
+      - "-L"
+      - "auto://:1082"
+
+    ports:
+      - "${PROXY_PORT:-1080}:1080"
+      - "${PROXY_HTTP_PORT:-1081}:1081"
+
+    stop_grace_period: 15s
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "nc -z 127.0.0.1 1080 || exit 1"
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+        reservations:
+          memory: 16M
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    networks:
+      - dokploy-network
+
+
 # ==============================================================================
 # Networks
 # ==============================================================================

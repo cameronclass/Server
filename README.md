@@ -1,8 +1,8 @@
-# 🛡️ Universal Production Server Template (Ubuntu LTS + Dokploy + Data Stack + Mail Server)
+# 🛡️ Universal Production Server Template (Ubuntu LTS + Dokploy + Data Stack + Mail Server + Proxy)
 
 Ультимативное руководство и готовый шаблон для настройки чистого арендованного VPS-сервера (Ubuntu 22.04 / 24.04 LTS, Debian 12) с нуля до боевого production.
 
-Объединяет в себе полную безопасность хоста (хард-настройка SSH, Fail2Ban, Sysctl, UFW, лимиты), персональный PaaS **Dokploy** с Traefik (Auto-SSL, деплой из GitHub по пушу), изолированный **стек баз данных и S3** (PostgreSQL 16, Redis, [RustFS S3](https://github.com/rustfs/rustfs) со встроенной Web Console, WhoDB), автономный **почтовый сервер** ([Stalwart](https://github.com/stalwartlabs/mail-server) + [Bulwark Webmail](https://github.com/bulwarkmail/bulwark)) и **автобэкапы в S3 и Telegram**.
+Объединяет в себе полную безопасность хоста (хард-настройка SSH, Fail2Ban, Sysctl, UFW, лимиты), персональный PaaS **Dokploy** с Traefik (Auto-SSL, деплой из GitHub по пушу), изолированный **стек баз данных и S3** (PostgreSQL 16, Redis, [RustFS S3](https://github.com/rustfs/rustfs) со встроенной Web Console, WhoDB), автономный **почтовый сервер** ([Stalwart](https://github.com/stalwartlabs/mail-server) + [Bulwark Webmail](https://github.com/bulwarkmail/bulwark)), ультралегкий **форвард-прокси** ([GOST v3](https://github.com/go-gost/gost) SOCKS5/HTTP) и **автобэкапы в S3 и Telegram**.
 
 > 📖 **Подробнейший пошаговый мануал со всеми деталями**: читайте в [GUIDE.md](file:///Users/cameronclass/Documents/GitHub/Server/GUIDE.md).
 
@@ -186,10 +186,10 @@ sudo ./setup.sh
 3. **Защита ядра (Sysctl):** включит `tcp_syncookies = 1`, `rp_filter = 1`, `vm.swappiness = 10`.
 4. **Swap 4GB:** создаст `/swapfile` на 4 ГБ (защита от падений памяти при сборках `npm run build`).
 5. **Fail2Ban:** установит и запустит `jail.local` с баном брутфорсеров на 1 час при 5 ошибках.
-6. **UFW Файрвол:** закроет все входящие порты, оставив только `22` (SSH), `80` (HTTP), `443` (HTTPS), `3000` (Dokploy) и почтовые порты (`25`, `465`, `587`, `993`, `4190`). Порты БД `5432` и `6379` надёжно закрыты снаружи.
+6. **UFW Файрвол:** закроет все входящие порты, оставив только `22` (SSH), `80` (HTTP), `443` (HTTPS), `3000` (Dokploy), почтовые порты (`25`, `465`, `587`, `993`, `4190`) и прокси-порты с авторизацией (`1080`, `1081`). Порты БД `5432` и `6379` надёжно закрыты снаружи.
 7. **Docker Daemon:** настроит ротацию логов контейнеров (`max-size: 10m`, `max-file: 3`) в `/etc/docker/daemon.json`.
 8. **Dokploy PaaS + Traefik:** запустит платформу деплоя с авто-выпуском SSL-сертификатов Let's Encrypt.
-9. **Стек баз данных, S3 и Почты:** сгенерирует надежные пароли в `.env` и запустит PostgreSQL 16, Redis, RustFS S3 со встроенной веб-консолью, WhoDB, почтовый сервер Stalwart, веб-почту Bulwark и автобэкапы.
+9. **Стек баз данных, S3, Почты и Прокси:** сгенерирует надежные пароли в `.env` и запустит PostgreSQL 16, Redis, RustFS S3 со встроенной веб-консолью, WhoDB, почтовый сервер Stalwart, веб-почту Bulwark, форвард-прокси GOST v3 и автобэкапы.
 10. **Финальный отчёт:** выведет в консоль готовые ссылки на панели и мастер-пароли.
 
 ---
@@ -204,6 +204,9 @@ sudo ./setup.sh
 | **RustFS S3 API** | `http://<IP>:9000` или `https://s3.DOMAIN` | Эндпоинт S3 API для приложений (MinIO / AWS SDK) |
 | **Stalwart Web & Admin** | `https://mail.DOMAIN` | Веб-админка Stalwart, JMAP, автоконфигурация |
 | **Bulwark Webmail** | `https://webmail.DOMAIN` | Пользовательский веб-интерфейс почты (клиент JMAP) |
+| **GOST Proxy (Auto)** | `<IP>:1080` | SOCKS5 / HTTP прокси с логином и паролем (выход в сеть от IP сервера) |
+| **GOST Proxy (HTTP)** | `<IP>:1081` | Выделенный HTTP CONNECT прокси с авторизацией |
+| **GOST Proxy (Internal)** | `data-proxy:1082` | Внутренний прокси без пароля для контейнеров в сети `dokploy-network` |
 | **PostgreSQL 16** | `127.0.0.1:5432` | Доступен локально и внутри сети `dokploy-network` |
 | **Redis 8** | `127.0.0.1:6379` | Защищен паролем, доступен внутри `dokploy-network` |
 | **Mail Ports** | `25, 465, 587, 993, 4190` | SMTP, SMTPS, Submission, IMAPS, ManageSieve |
@@ -252,6 +255,51 @@ LETSENCRYPT_EMAIL=admin@yourdomain.com
 1. **PTR-запись (Reverse DNS)**: В панели управления хостинга (Timeweb, Hetzner, Selectel и др.) задайте для IP вашего сервера Reverse DNS: `mail.yourdomain.com`. Без PTR почтовые сервисы (Gmail, Яндекс) отклоняют входящие письма.
 2. **Разблокировка 25 порта**: Большинство облачных провайдеров блокируют исходящий TCP-порт 25 по умолчанию для защиты от спама. Чтобы ваш сервер мог отправлять письма на внешние почтовики, напишите в тикет поддержки хостинга просьбу открыть исходящий 25 порт.
 3. **Первичный мастер настройки**: Перейдите по адресу `https://mail.yourdomain.com`, задайте пароль администратора и подтвердите домен. После этого входите в веб-интерфейс `https://webmail.yourdomain.com`.
+
+---
+
+## 🛡️ Универсальный форвард-прокси (GOST v3)
+
+В стек встроен легковесный прокси-сервер [GOST v3](https://github.com/go-gost/gost) (`gogost/gost:3.3.0`, потребление всего ~10–12 МБ RAM). Он позволяет вашим приложениям, ботам, скриптам парсинга или личным устройствам выходить в интернет через чистый статический IP-адрес вашего VPS.
+
+### Порты и схема работы
+
+| Порт / Адрес | Протокол | Авторизация | Где используется |
+| :--- | :--- | :--- | :--- |
+| **`1080`** (внешний) | `auto` (SOCKS5 + HTTP) | `PROXY_USER` / `PROXY_PASSWORD` | Telegram, браузеры, мобильные устройства, внешние скрипты |
+| **`1081`** (внешний) | `http` (HTTP CONNECT) | `PROXY_USER` / `PROXY_PASSWORD` | Строгие HTTP-клиенты, консольный `curl`, сторонние сервисы |
+| **`1082`** (внутренний) | `auto` (SOCKS5 + HTTP) | Без пароля | Только внутри Docker-сети `dokploy-network` (`http://data-proxy:1082`) |
+
+> 🔒 **Безопасность**: Внешние порты `1080` и `1081` строго защищены связкой логина и случайного пароля из `.env`. Внутренний порт `1082` наружу не публикуется и доступен только доверенным контейнерам ваших проектов.
+
+### Примеры подключения
+
+#### 1. Проверка через curl (с вашего ПК):
+```bash
+# Через SOCKS5 (порт 1080)
+curl -s --socks5-hostname "user:password@IP_СЕРВЕРА:1080" https://api.ipify.org
+
+# Через HTTP CONNECT (порт 1081)
+curl -s -x "http://user:password@IP_СЕРВЕРА:1081" https://api.ipify.org
+```
+*(Команда вернет внешний IP-адрес вашего сервера)*
+
+#### 2. Внутри ваших сайтов и ботов в Dokploy:
+Контейнеры в сети `dokploy-network` могут ходить через прокси без указания логина и пароля:
+```env
+HTTP_PROXY="http://data-proxy:1082"
+HTTPS_PROXY="http://data-proxy:1082"
+ALL_PROXY="socks5://data-proxy:1082"
+```
+
+#### 3. В Telegram (Desktop или смартфон):
+- Откройте: **Настройки ➔ Продвинутые настройки ➔ Тип соединения (Прокси)**.
+- Выберите **SOCKS5**.
+- Хост: `IP_СЕРВЕРА`, Порт: `1080`.
+- Введите `PROXY_USER` и `PROXY_PASSWORD` из вашего `.env`.
+
+#### 4. В браузере (расширения ZeroOmega / FoxyProxy):
+- Создайте профиль **SOCKS5** или **HTTP** с адресом `IP_СЕРВЕРА:1080` и реквизитами из `.env`.
 
 ---
 

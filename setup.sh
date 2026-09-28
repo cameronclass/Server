@@ -131,6 +131,8 @@ ufw allow 465/tcp comment 'SMTPS'
 ufw allow 587/tcp comment 'Submission'
 ufw allow 993/tcp comment 'IMAPS'
 ufw allow 4190/tcp comment 'ManageSieve'
+ufw allow 1080/tcp comment 'GOST Proxy (Auto SOCKS5/HTTP)'
+ufw allow 1081/tcp comment 'GOST HTTP Proxy'
 echo "y" | ufw enable
 echo "✅ Файрвол активирован (порты БД 5432, 6379, 8080, 9000, 9001 надёжно закрыты снаружи)."
 
@@ -176,6 +178,7 @@ if [ ! -f .env ]; then
   RANDOM_S3_SECRET=$(openssl rand -hex 16)
   RANDOM_WHODB_KEY=$(openssl rand -hex 32)
   RANDOM_BULWARK_SECRET=$(openssl rand -hex 32)
+  RANDOM_PROXY_PASS=$(openssl rand -hex 16)
 
   # Заменяем дефолтные пароли в .env
   sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=${RANDOM_PG_PASS}/" .env
@@ -184,7 +187,8 @@ if [ ! -f .env ]; then
   sed -i "s/^RUSTFS_SECRET_KEY=.*/RUSTFS_SECRET_KEY=${RANDOM_S3_SECRET}/" .env
   sed -i "s/^WHODB_ENCRYPTION_KEY=.*/WHODB_ENCRYPTION_KEY=${RANDOM_WHODB_KEY}/" .env
   sed -i "s/^BULWARK_SESSION_SECRET=.*/BULWARK_SESSION_SECRET=${RANDOM_BULWARK_SECRET}/" .env
-  echo "✅ Сгенерированы мастер-пароли для PostgreSQL, Redis, RustFS S3, WhoDB и Bulwark Webmail."
+  sed -i "s/^PROXY_PASSWORD=.*/PROXY_PASSWORD=${RANDOM_PROXY_PASS}/" .env
+  echo "✅ Сгенерированы мастер-пароли для PostgreSQL, Redis, RustFS S3, WhoDB, Bulwark Webmail и GOST Proxy."
 fi
 
 # Подготовка папки для SSH-ключей удаленного бэкапа
@@ -245,6 +249,9 @@ else
   echo "✉️ Stalwart Web/Admin/JMAP:      https://mail.<ваш_домен> (настройте SERVER_DOMAIN в .env)"
   echo "🌐 Bulwark Webmail:              https://webmail.<ваш_домен> (настройте SERVER_DOMAIN в .env)"
 fi
+PROXY_USER=$(grep '^PROXY_USER=' .env 2>/dev/null | cut -d'=' -f2-)
+PROXY_PASS=$(grep '^PROXY_PASSWORD=' .env 2>/dev/null | cut -d'=' -f2-)
+
 echo ""
 echo "🔐 СГЕНЕРИРОВАННЫЕ ДОСТУПЫ (сохранены в ${SCRIPT_DIR}/.env):"
 echo "--------------------------------------------------------------------------------"
@@ -253,6 +260,8 @@ echo "🐘 PostgreSQL Пароль:             ${PG_PASS}"
 echo "⚡ Redis Пароль:                   ${REDIS_PASS}"
 echo "🪣 S3 Access Key:                 ${S3_ACCESS}"
 echo "🪣 S3 Secret Key:                 ${S3_SECRET}"
+echo "🛡️ Proxy Пользователь:            ${PROXY_USER}"
+echo "🛡️ Proxy Пароль:                  ${PROXY_PASS}"
 echo ""
 echo "📬 ПОЧТОВЫЙ СЕРВЕР (Stalwart + Bulwark):"
 echo "--------------------------------------------------------------------------------"
@@ -262,11 +271,18 @@ echo "• Веб-интерфейс почты:          https://webmail.${SERVE
 echo "⚠️  ВАЖНО: Для отправки почты запросите у хостинга открытие исходящего 25 порта"
 echo "    и пропишите DNS-записи: MX, SPF, DKIM, DMARC и PTR (rDNS)."
 echo ""
+echo "🛡️ ФОРВАРД-ПРОКСИ (GOST v3 — выход в интернет от IP сервера):"
+echo "--------------------------------------------------------------------------------"
+echo "• SOCKS5 / HTTP (для любых клиентов):  socks5://${PROXY_USER}:${PROXY_PASS}@${SERVER_IP}:1080"
+echo "• HTTP CONNECT (для curl / библиотек):  http://${PROXY_USER}:${PROXY_PASS}@${SERVER_IP}:1081"
+echo "• Внутри сети Dokploy (без пароля):     http://data-proxy:1082 (или socks5://data-proxy:1082)"
+echo ""
 echo "🔗 ДЛЯ ВАШИХ ПРИЛОЖЕНИЙ ВНУТРИ DOKPLOY (сеть dokploy-network):"
 echo "--------------------------------------------------------------------------------"
 echo "Подключение к БД:     postgresql://postgres:${PG_PASS}@data-postgres:5432/postgres"
 echo "Подключение к Redis:  redis://:${REDIS_PASS}@data-redis:6379"
 echo "Подключение к S3:     http://s3:9000"
+echo "Подключение к Прокси: http://data-proxy:1082"
 echo ""
 echo "🛠️ ПОЛЕЗНЫЕ СКРИПТЫ В ПАПКЕ scripts/:"
 echo "--------------------------------------------------------------------------------"
