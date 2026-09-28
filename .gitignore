@@ -7,6 +7,12 @@ data/
 *.sql
 *.sql.gz
 
+# Remote backup SSH keys
+backup/ssh/*
+!backup/ssh/.gitkeep
+!backup/ssh/README.md
+!backup/ssh/*.pub
+
 # System files
 .DS_Store
 Thumbs.db

@@ -327,10 +327,9 @@ sudo ufw allow 22/tcp comment 'SSH'
 sudo ufw allow 80/tcp comment 'HTTP Traefik'
 sudo ufw allow 443/tcp comment 'HTTPS Traefik'
 sudo ufw allow 3000/tcp comment 'Dokploy UI'
-sudo ufw allow 9001/tcp comment 'RustFS Console'
 sudo ufw enable
 ```
-*Порты баз данных `5432` и `6379` наружу не открываются!*
+*Порты баз данных `5432`, `6379`, `8080`, `9000` и `9001` наружу не открываются — доступ к ним идёт только через защищенную сеть Docker, Traefik или SSH-туннель!*
 
 #### 6. Ротация логов Docker и установка Dokploy PaaS
 ```bash
@@ -364,9 +363,20 @@ cp .env.example .env
 
 # Сгенерируйте и впишите случайные надежные пароли
 PG_PASS=$(openssl rand -hex 16)
+REDIS_PASS=$(openssl rand -hex 16)
+S3_KEY=$(openssl rand -hex 8)
 S3_PASS=$(openssl rand -hex 16)
+WHODB_KEY=$(openssl rand -hex 32)
+
 sed -i "s/postgres_master_change_me/${PG_PASS}/g" .env
-sed -i "s/s3_master_change_me/${S3_PASS}/g" .env
+sed -i "s/redis_master_change_me/${REDIS_PASS}/g" .env
+sed -i "s/rustfs_access_change_me/${S3_KEY}/g" .env
+sed -i "s/rustfs_secret_change_me/${S3_PASS}/g" .env
+sed -i "s/whodb_hex_encryption_key_change_me_32_bytes/${WHODB_KEY}/g" .env
+
+# Подготовка папки для SSH-ключей удаленного бэкапа
+mkdir -p backup/ssh
+chmod 700 backup/ssh
 
 # Запуск контейнеров
 docker compose up -d --build
@@ -394,11 +404,11 @@ docker compose up -d --build
 | Сервис | URL | Назначение |
 | :--- | :--- | :--- |
 | **Dokploy** | `http://IP_СЕРВЕРА:3000` | Персональный PaaS: сборка сайтов из GitHub, авто-SSL Traefik |
-| **WhoDB** | `http://IP_СЕРВЕРА:8080` | Визуальная админка PostgreSQL и Redis |
-| **RustFS Web Console** | `http://IP_СЕРВЕРА:9001` | Встроенная веб-консоль управления S3 бакетами и файлами |
-| **RustFS S3 API** | `http://IP_СЕРВЕРА:9000` | Эндпоинт S3 API для приложений (совместим с MinIO / AWS SDK) |
+| **WhoDB** | `http://IP_СЕРВЕРА:8080` *(SSH туннель)* или `https://whodb.DOMAIN` | Визуальная админка PostgreSQL и Redis (пароли не требует, преднастроена) |
+| **RustFS Web Console** | `http://IP_СЕРВЕРА:9001/rustfs/console/` или `https://storage.DOMAIN` | Встроенная веб-консоль управления S3 бакетами и файлами |
+| **RustFS S3 API** | `http://IP_СЕРВЕРА:9000` или `https://s3.DOMAIN` | Эндпоинт S3 API для приложений (совместим с MinIO / AWS SDK) |
 
-> 🔑 Пароли суперпользователя базы данных и S3 хранятся в файле `/opt/server/.env` (`cat /opt/server/.env`).
+> 🔑 Пароли суперпользователя базы данных, Redis и S3 хранятся в файле `/opt/server/.env` (`cat /opt/server/.env`).
 
 ---
 
@@ -419,9 +429,9 @@ docker compose up -d --build
    docker compose up -d
    ```
 4. Traefik автоматически выпустит сертификаты Let's Encrypt:
-   - `https://db.yourdomain.com` ➔ **WhoDB** (админка баз)
-   - `https://files.yourdomain.com` ➔ **RustFS Web Console** (панель управления S3)
-   - `https://s3.yourdomain.com` ➔ **RustFS S3 API**
+   - `https://whodb.yourdomain.com` ➔ **WhoDB** (админка баз данных)
+   - `https://storage.yourdomain.com` ➔ **RustFS Web Console** (панель управления S3)
+   - `https://s3.yourdomain.com` ➔ **RustFS S3 API** (эндпоинт для загрузок)
 
 А в настройках Dokploy (`http://IP_СЕРВЕРА:3000`) укажите `deploy.yourdomain.com` для защиты самой панели.
 
@@ -443,7 +453,8 @@ cd /opt/server
    DATABASE_URL="postgresql://my_shop_user:ПАРОЛЬ@data-postgres:5432/my_shop?schema=public"
    REDIS_HOST="data-redis"
    REDIS_PORT=6379
-   S3_ENDPOINT="http://data-s3:9000"
+   REDIS_PASSWORD="ВАШ_REDIS_PASSWORD"
+   S3_ENDPOINT="http://s3:9000"
    ```
 3. В разделе **Domains** введите домен сайта (например, `shop.yourdomain.com`).
 4. Нажмите **Deploy**. Приложение развернется в закрытой сети `dokploy-network` с автоматическим HTTPS.
@@ -452,8 +463,12 @@ cd /opt/server
 
 ## ШАГ 8. Автоматические бэкапы и восстановление
 
-- Каждую ночь в **03:00** сервис `data-backup` создаёт полный архив всех баз (`pg_all_databases_*.sql.gz`) и точечные дампы каждой базы (`db_<name>_*.sql.gz`).
-- Архивы сохраняются в `/opt/server/backups/`, выгружаются в S3-бакет `backups` и отправляются в Telegram (если в `.env` заполнены токен и chat_id).
+Сервис `data-backup` реализует 5-фазный надежный конвейер резервного копирования:
+1. **Дамп и проверка целостности**: `pg_dumpall` для ролей и кластера + раздельные дампы для каждой пользовательской базы данных. Проверка gzip-целостности (`gzip -t`) и вычисление контрольных сумм `.sha256`.
+2. **Локальный S3 (RustFS)**: Автоматическая загрузка архивов и `.sha256` в бакет `s3://backups/`.
+3. **Удаленный Offsite-бэкап (SSH/SCP)**: Если в `.env` заполнен `BACKUP_REMOTE_HOST`, архивы передаются на резервный сервер с проверкой sha256 на стороне получателя.
+4. **Оповещения в Telegram**: При сбое отправляется точная стадия ошибки (PostgreSQL, S3 или Remote). При успехе — отчет со списком баз и размерами (если размер файла < 48MB, дамп прикрепляется файлом прямо в Telegram).
+5. **Ротация**: Автоматическая очистка старых бэкапов (локально и удаленно) старше `KEEP_DAYS` (по умолчанию 7 дней).
 
 ### Быстрое восстановление базы в случае сбоя:
 ```bash

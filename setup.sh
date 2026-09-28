@@ -126,9 +126,8 @@ ufw allow 22/tcp comment 'SSH'
 ufw allow 80/tcp comment 'HTTP (Traefik)'
 ufw allow 443/tcp comment 'HTTPS (Traefik)'
 ufw allow 3000/tcp comment 'Dokploy Initial UI'
-ufw allow 9001/tcp comment 'RustFS Console'
 echo "y" | ufw enable
-echo "✅ Файрвол активирован (порты БД 5432 и 6379 надёжно закрыты снаружи)."
+echo "✅ Файрвол активирован (порты БД 5432, 6379, 8080, 9000, 9001 надёжно закрыты снаружи)."
 
 # 6. Настройка Docker Daemon (ротация логов) и установка Dokploy
 echo ""
@@ -161,19 +160,29 @@ docker network create dokploy-network 2>/dev/null || true
 
 # 7. Конфигурация и запуск стека данных
 echo ""
-echo "🗄️ [6/8] Инициализация стека данных и хранилища (Postgres, Redis, S3)..."
+echo "🗄️ [6/8] Инициализация стека данных и хранилища (Postgres, Redis, S3, WhoDB)..."
 if [ ! -f .env ]; then
   echo "Создание файла .env со сгенерированными надёжными паролями..."
   cp .env.example .env
   
   RANDOM_PG_PASS=$(openssl rand -hex 16)
-  RANDOM_S3_PASS=$(openssl rand -hex 16)
+  RANDOM_REDIS_PASS=$(openssl rand -hex 16)
+  RANDOM_S3_KEY=$(openssl rand -hex 8)
+  RANDOM_S3_SECRET=$(openssl rand -hex 16)
+  RANDOM_WHODB_KEY=$(openssl rand -hex 32)
 
   # Заменяем дефолтные пароли в .env
   sed -i "s/postgres_master_change_me/${RANDOM_PG_PASS}/g" .env
-  sed -i "s/s3_master_change_me/${RANDOM_S3_PASS}/g" .env
-  echo "✅ Сгенерированы мастер-пароли для PostgreSQL и S3."
+  sed -i "s/redis_master_change_me/${RANDOM_REDIS_PASS}/g" .env
+  sed -i "s/rustfs_access_change_me/${RANDOM_S3_KEY}/g" .env
+  sed -i "s/rustfs_secret_change_me/${RANDOM_S3_SECRET}/g" .env
+  sed -i "s/whodb_hex_encryption_key_change_me_32_bytes/${RANDOM_WHODB_KEY}/g" .env
+  echo "✅ Сгенерированы мастер-пароли для PostgreSQL, Redis, RustFS S3 и WhoDB."
 fi
+
+# Подготовка папки для SSH-ключей удаленного бэкапа
+mkdir -p backup/ssh
+chmod 700 backup/ssh
 
 # Настройка оповещения при входе по SSH в Telegram (если заданы токен и chat_id в .env)
 TG_TOKEN=$(grep '^TELEGRAM_BOT_TOKEN=' .env | cut -d'=' -f2-)
@@ -202,8 +211,11 @@ docker compose up -d --build
 # Финальный отчёт
 sleep 5
 SERVER_IP=$(curl -s --connect-timeout 3 https://api.ipify.org || hostname -I | awk '{print $1}')
-PG_PASS=$(grep '^POSTGRES_PASSWORD=' .env | cut -d'=' -f2-)
-S3_PASS=$(grep '^S3_ROOT_PASSWORD=' .env | cut -d'=' -f2-)
+SERVER_DOMAIN=$(grep '^SERVER_DOMAIN=' .env 2>/dev/null | cut -d'=' -f2- || echo "")
+PG_PASS=$(grep '^POSTGRES_PASSWORD=' .env 2>/dev/null | cut -d'=' -f2-)
+REDIS_PASS=$(grep '^REDIS_PASSWORD=' .env 2>/dev/null | cut -d'=' -f2-)
+S3_ACCESS=$(grep '^RUSTFS_ACCESS_KEY=' .env 2>/dev/null | cut -d'=' -f2-)
+S3_SECRET=$(grep '^RUSTFS_SECRET_KEY=' .env 2>/dev/null | cut -d'=' -f2-)
 
 echo ""
 echo "================================================================================"
@@ -213,22 +225,29 @@ echo ""
 echo "🖥️ ВЕБ-ПАНЕЛИ УПРАВЛЕНИЯ:"
 echo "--------------------------------------------------------------------------------"
 echo "🚀 Dokploy (Деплой проектов):     http://${SERVER_IP}:3000"
-echo "🔍 WhoDB (Админка PostgreSQL):   http://${SERVER_IP}:8080"
-echo "🪣 RustFS Web Console (S3 UI):   http://${SERVER_IP}:9001"
-echo "🪣 RustFS S3 API Endpoint:       http://${SERVER_IP}:9000"
+if [ -n "$SERVER_DOMAIN" ] && [ "$SERVER_DOMAIN" != "example.com" ]; then
+  echo "🔍 WhoDB (Админка СУБД):          https://whodb.${SERVER_DOMAIN} (или SSH туннель к 8080)"
+  echo "🪣 RustFS Web Console (S3 UI):   https://storage.${SERVER_DOMAIN} (или SSH туннель к 9001)"
+  echo "🪣 RustFS S3 API Endpoint:       https://s3.${SERVER_DOMAIN}"
+else
+  echo "🔍 WhoDB (Админка СУБД):          http://127.0.0.1:8080 (через SSH туннель)"
+  echo "🪣 RustFS Web Console (S3 UI):   http://127.0.0.1:9001/rustfs/console/ (через SSH туннель)"
+  echo "🪣 RustFS S3 API Endpoint:       http://127.0.0.1:9000 (локально или через Traefik)"
+fi
 echo ""
 echo "🔐 СГЕНЕРИРОВАННЫЕ ДОСТУПЫ (сохранены в ${SCRIPT_DIR}/.env):"
 echo "--------------------------------------------------------------------------------"
 echo "🐘 PostgreSQL Пользователь:       postgres"
 echo "🐘 PostgreSQL Пароль:             ${PG_PASS}"
-echo "🪣 S3 Access Key:                 admin"
-echo "🪣 S3 Secret Key:                 ${S3_PASS}"
+echo "⚡ Redis Пароль:                   ${REDIS_PASS}"
+echo "🪣 S3 Access Key:                 ${S3_ACCESS}"
+echo "🪣 S3 Secret Key:                 ${S3_SECRET}"
 echo ""
-echo "🔗 ДЛЯ ВАШИХ ПРИЛОЖЕНИЙ ВНУТРИ DOKPLOY:"
+echo "🔗 ДЛЯ ВАШИХ ПРИЛОЖЕНИЙ ВНУТРИ DOKPLOY (сеть dokploy-network):"
 echo "--------------------------------------------------------------------------------"
 echo "Подключение к БД:     postgresql://postgres:${PG_PASS}@data-postgres:5432/postgres"
-echo "Подключение к Redis:  data-redis:6379"
-echo "Подключение к S3:     http://data-s3:9000"
+echo "Подключение к Redis:  redis://:${REDIS_PASS}@data-redis:6379"
+echo "Подключение к S3:     http://s3:9000"
 echo ""
 echo "🛠️ ПОЛЕЗНЫЕ СКРИПТЫ В ПАПКЕ scripts/:"
 echo "--------------------------------------------------------------------------------"

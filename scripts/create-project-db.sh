@@ -76,6 +76,17 @@ echo "4. Для Python / Django / SQLAlchemy:"
 echo "DATABASE_URL=\"postgresql://${PROJECT_USER}:${PROJECT_PASS}@data-postgres:5432/${PROJECT_DB}\""
 echo ""
 echo "⚡ Redis (кэш и очереди в Dokploy):"
-echo "REDIS_HOST=data-redis"
-echo "REDIS_PORT=6379"
+ENV_FILE=""
+if [ -f .env ]; then ENV_FILE=".env"; elif [ -f "$(dirname "$0")/../.env" ]; then ENV_FILE="$(dirname "$0")/../.env"; fi
+REDIS_PASS=""
+if [ -n "$ENV_FILE" ]; then REDIS_PASS=$(grep '^REDIS_PASSWORD=' "$ENV_FILE" 2>/dev/null | cut -d'=' -f2- || true); fi
+if [ -n "$REDIS_PASS" ]; then
+  echo "REDIS_HOST=data-redis"
+  echo "REDIS_PORT=6379"
+  echo "REDIS_PASSWORD=${REDIS_PASS}"
+  echo "REDIS_URL=\"redis://:${REDIS_PASS}@data-redis:6379\""
+else
+  echo "REDIS_HOST=data-redis"
+  echo "REDIS_PORT=6379"
+fi
 echo "================================================================================"

@@ -199,11 +199,11 @@ sudo ./setup.sh
 | Сервис | Адрес | Назначение |
 | :--- | :--- | :--- |
 | **Dokploy** | `http://<IP>:3000` | Деплой сайтов и API из GitHub, авто-SSL Traefik |
-| **WhoDB** | `http://<IP>:8080` | Визуальная админка PostgreSQL и Redis |
-| **RustFS Web Console** | `http://<IP>:9001` | Встроенная веб-консоль управления S3 бакетами и файлами |
-| **RustFS S3 API** | `http://<IP>:9000` | Эндпоинт S3 API для приложений (MinIO / AWS SDK) |
-| **PostgreSQL** | `127.0.0.1:5432` | Доступен локально и внутри `dokploy-network` |
-| **Redis** | `127.0.0.1:6379` | Доступен локально и внутри `dokploy-network` |
+| **WhoDB** | `http://<IP>:8080` *(SSH туннель)* или `https://whodb.DOMAIN` | Визуальная админка PostgreSQL и Redis (без ввода паролей) |
+| **RustFS Web Console** | `http://<IP>:9001/rustfs/console/` или `https://storage.DOMAIN` | Встроенная веб-консоль управления S3 бакетами и файлами |
+| **RustFS S3 API** | `http://<IP>:9000` или `https://s3.DOMAIN` | Эндпоинт S3 API для приложений (MinIO / AWS SDK) |
+| **PostgreSQL 16** | `127.0.0.1:5432` | Доступен локально и внутри сети `dokploy-network` |
+| **Redis 8** | `127.0.0.1:6379` | Защищен паролем, доступен внутри `dokploy-network` |
 
 > 🔑 **Где хранятся пароли**: Все сгенерированные пароли сохранены в файле `/opt/server/.env`. Вы всегда можете посмотреть их командой `cat /opt/server/.env`.
 
@@ -220,8 +220,8 @@ LETSENCRYPT_EMAIL=admin@yourdomain.com
 ```
 
 После перезапуска `docker compose up -d` Traefik автоматически выпустит SSL-сертификаты и откроет сервисы:
-- `https://db.yourdomain.com` ➔ панель **WhoDB**
-- `https://files.yourdomain.com` ➔ **RustFS Web Console** (управление бакетами и файлами)
+- `https://whodb.yourdomain.com` ➔ панель **WhoDB**
+- `https://storage.yourdomain.com` ➔ **RustFS Web Console** (управление бакетами и файлами)
 - `https://s3.yourdomain.com` ➔ **RustFS S3 API**
 
 ---
@@ -236,7 +236,8 @@ LETSENCRYPT_EMAIL=admin@yourdomain.com
    DATABASE_URL="postgresql://user:password@data-postgres:5432/my_project?schema=public"
    REDIS_HOST="data-redis"
    REDIS_PORT=6379
-   S3_ENDPOINT="http://data-s3:9000"
+   REDIS_PASSWORD="ВАШ_REDIS_PASSWORD"
+   S3_ENDPOINT="http://s3:9000"
    ```
 3. В разделе **Domains** укажите домен (например, `api.yourdomain.com`).
 4. Нажмите **Deploy**. Traefik сам подключит SSL, а контейнер свяжется с базой по внутренней сети.
@@ -256,9 +257,13 @@ cd /opt/server
 
 ## 💾 Автоматические бэкапы и восстановление
 
+Сервис `data-backup` выполняет надежный 5-фазный пайплайн резервного копирования:
 - **Расписание**: каждую ночь в 03:00 (переменная `BACKUP_CRON` в `.env`).
-- **Куда сохраняется**: в локальную папку `./backups/` + в S3-бакет `backups` + отправка архива/отчёта в Telegram.
-- **Защита Telegram**: при размере архива > 48 МБ бот отправляет информационный алерт со статусом и ссылкой на S3 вместо файла.
+- **1. Дампы**: Полный кластер (`pg_all_databases_*.sql.gz`) + раздельные дампы баз данных с верификацией gzip и `.sha256`.
+- **2. RustFS S3**: Автовыгрузка в бакет `s3://backups/`.
+- **3. Offsite Backup (SSH/SCP)**: Резервная копия на удаленный сервер (при указании `BACKUP_REMOTE_HOST`) с проверкой целостности.
+- **4. Telegram**: Детальный отчет о статусе каждой стадии или файл дампа (если размер < 48 МБ).
+- **5. Ротация**: Удаление локальных и удаленных копий старше `KEEP_DAYS` (7 дней).
 
 **Восстановление из бэкапа в 1 клик:**
 ```bash

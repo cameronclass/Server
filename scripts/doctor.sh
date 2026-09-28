@@ -64,6 +64,19 @@ echo ""
 echo "🔌 [5/5] Проверка ключевых сервисов:"
 echo "--------------------------------------------------------------------------------"
 
+# Поиск файла .env для паролей
+ENV_FILE=""
+if [ -f .env ]; then
+  ENV_FILE=".env"
+elif [ -f "$(dirname "$0")/../.env" ]; then
+  ENV_FILE="$(dirname "$0")/../.env"
+fi
+
+REDIS_PASS=""
+if [ -n "$ENV_FILE" ]; then
+  REDIS_PASS=$(grep '^REDIS_PASSWORD=' "$ENV_FILE" 2>/dev/null | cut -d'=' -f2- || true)
+fi
+
 # PostgreSQL
 if docker exec data-postgres pg_isready -U postgres >/dev/null 2>&1; then
   echo "🐘 PostgreSQL:   ✅ Работает и принимает соединения"
@@ -71,18 +84,41 @@ else
   echo "🐘 PostgreSQL:   ❌ Не отвечает"
 fi
 
-# Redis
-if [ "$(docker exec data-redis redis-cli ping 2>/dev/null)" = "PONG" ]; then
-  echo "⚡ Redis:        ✅ Работает (PONG)"
+# Redis (с поддержкой авторизации по паролю)
+REDIS_PONG=""
+if [ -n "$REDIS_PASS" ]; then
+  REDIS_PONG=$(docker exec data-redis redis-cli -a "$REDIS_PASS" ping 2>/dev/null || true)
+else
+  REDIS_PONG=$(docker exec data-redis redis-cli ping 2>/dev/null || true)
+fi
+
+if [ "$REDIS_PONG" = "PONG" ]; then
+  echo "⚡ Redis:        ✅ Работает и авторизован (PONG)"
+elif docker exec data-redis redis-cli ping 2>&1 | grep -q "NOAUTH"; then
+  echo "⚡ Redis:        ✅ Работает (требует пароль, защищен)"
 else
   echo "⚡ Redis:        ❌ Не отвечает"
 fi
 
 # S3 (RustFS)
-if curl -s -I http://127.0.0.1:9000/ 2>/dev/null | grep -qi -E "x-amz-request-id|501|403|200"; then
+if curl -s -f http://127.0.0.1:9000/health/ready >/dev/null 2>&1 || curl -s -I http://127.0.0.1:9000/ 2>/dev/null | grep -qi -E "x-amz-request-id|501|403|200|rustfs"; then
   echo "🪣 RustFS S3:    ✅ Работает (S3 API :9000 и Web Console :9001 доступны)"
 else
   echo "🪣 RustFS S3:    ⚠️ Проверьте статус контейнера data-s3"
+fi
+
+# WhoDB
+if curl -s -I http://127.0.0.1:8080/ 2>/dev/null | grep -qi "HTTP"; then
+  echo "🔍 WhoDB:        ✅ Панель доступна на порту 8080"
+else
+  echo "🔍 WhoDB:        ⚠️ Порт 8080 не отвечает (проверьте 'docker ps | grep whodb')"
+fi
+
+# Backup Service
+if docker ps --format '{{.Names}}' | grep -q "data-backup"; then
+  echo "💾 Backup:       ✅ Контейнер бэкапов активен"
+else
+  echo "💾 Backup:       ⚠️ Контейнер бэкапов не найден"
 fi
 
 # Dokploy

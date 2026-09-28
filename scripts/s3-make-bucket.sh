@@ -18,10 +18,14 @@ if [ -f .env ]; then
   set -a
   source .env 2>/dev/null || true
   set +a
+elif [ -f "$(dirname "$0")/../.env" ]; then
+  set -a
+  source "$(dirname "$0")/../.env" 2>/dev/null || true
+  set +a
 fi
 
-S3_USER="${S3_ROOT_USER:-admin}"
-S3_PASS="${S3_ROOT_PASSWORD:-s3_master_change_me}"
+S3_USER="${RUSTFS_ACCESS_KEY:-${S3_ROOT_USER:-admin}}"
+S3_PASS="${RUSTFS_SECRET_KEY:-${S3_ROOT_PASSWORD:-s3_master_change_me}}"
 
 echo "Создание бакета '${BUCKET_NAME}' в RustFS S3..."
 

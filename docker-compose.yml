@@ -1,223 +1,405 @@
 services:
   # ==============================================================================
-  # 1. PostgreSQL 16 (Основная СУБД для всех проектов)
+  # 1. PostgreSQL 16
+  # Основная СУБД для всех проектов
   # ==============================================================================
   postgres:
     image: postgres:16-alpine
     container_name: data-postgres
     restart: unless-stopped
+
     command:
       - "postgres"
       - "-c"
       - "shared_buffers=128MB"
       - "-c"
-      - "work_mem=8MB"
+      - "work_mem=4MB"
       - "-c"
       - "maintenance_work_mem=64MB"
       - "-c"
-      - "max_connections=100"
+      - "max_connections=50"
       - "-c"
       - "checkpoint_completion_target=0.9"
-    ports:
-      - "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+      - "-c"
+      - "wal_compression=on"
+      - "-c"
+      - "log_min_duration_statement=1000"
+
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_master_change_me}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:-postgres}
+
     volumes:
       - postgres_data:/var/lib/postgresql/data
+
+    # Доступ только с локального хоста (127.0.0.1)
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+
+    shm_size: 128mb
+    stop_grace_period: 60s
+
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-postgres}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 20s
+
     deploy:
       resources:
         limits:
           memory: 512M
         reservations:
           memory: 128M
+
     logging:
-      driver: "json-file"
+      driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+
     networks:
-      - dokploy-network
+      - data-internal
+
 
   # ==============================================================================
-  # 2. Redis (Быстрый кэш в памяти и очереди BullMQ)
+  # 2. Redis
+  # Кэш + BullMQ с авторизацией
   # ==============================================================================
   redis:
-    image: redis:alpine
+    image: redis:8-alpine
     container_name: data-redis
     restart: unless-stopped
+
     command:
       - "redis-server"
       - "--appendonly"
       - "yes"
+      - "--appendfsync"
+      - "everysec"
       - "--maxmemory"
-      - "96mb"
+      - "192mb"
       - "--maxmemory-policy"
       - "noeviction"
-    ports:
-      - "${REDIS_BIND_IP:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
+      - "--requirepass"
+      - "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+
     volumes:
       - redis_data:/data
+
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+
+    stop_grace_period: 30s
+
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        [
+          "CMD-SHELL",
+          "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep PONG"
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
-    deploy:
-      resources:
-        limits:
-          memory: 128M
-        reservations:
-          memory: 32M
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-    networks:
-      - dokploy-network
+      start_period: 10s
 
-  # ==============================================================================
-  # 3. RustFS S3 (Высокопроизводительное хранилище S3 + встроенная Web Console на Rust)
-  # Repository: https://github.com/rustfs/rustfs
-  # ==============================================================================
-  s3:
-    image: rustfs/rustfs:latest
-    container_name: data-s3
-    restart: unless-stopped
-    command: rustfs server --console-enable /data
-    ports:
-      - "${S3_PORT:-9000}:9000"
-      - "${S3_CONSOLE_PORT:-9001}:9001"
     environment:
-      - RUSTFS_ACCESS_KEY=${S3_ROOT_USER:-admin}
-      - RUSTFS_SECRET_KEY=${S3_ROOT_PASSWORD:-s3_master_change_me}
-      - RUSTFS_ADDRESS=:9000
-      - RUSTFS_CONSOLE_ADDRESS=:9001
-      - RUSTFS_CONSOLE_ENABLE=true
-      - RUSTFS_OBS_LOGGER_LEVEL=error
-    volumes:
-      - s3_data:/data
-    labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=dokploy-network"
-      # S3 API
-      - "traefik.http.routers.s3.rule=Host(`s3.${SERVER_DOMAIN:-localhost}`)"
-      - "traefik.http.routers.s3.entrypoints=websecure"
-      - "traefik.http.routers.s3.tls.certresolver=letsencrypt"
-      - "traefik.http.services.s3.loadbalancer.server.port=9000"
-      # RustFS Web Console
-      - "traefik.http.routers.s3-console.rule=Host(`files.${SERVER_DOMAIN:-localhost}`)"
-      - "traefik.http.routers.s3-console.entrypoints=websecure"
-      - "traefik.http.routers.s3-console.tls.certresolver=letsencrypt"
-      - "traefik.http.services.s3-console.loadbalancer.server.port=9001"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+
     deploy:
       resources:
         limits:
           memory: 256M
         reservations:
           memory: 64M
+
     logging:
-      driver: "json-file"
+      driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+
     networks:
-      - dokploy-network
+      - data-internal
+
 
   # ==============================================================================
-  # 5. WhoDB (Веб-админка для PostgreSQL и Redis)
+  # 3. RustFS permissions helper
+  #
+  # RustFS запускается под UID/GID 10001:10001.
+  # Helper исправляет права volumes перед запуском основного контейнера RustFS.
   # ==============================================================================
-  whodb:
-    image: clidey/whodb:latest
-    container_name: data-whodb
-    restart: unless-stopped
-    ports:
-      - "${WHODB_PORT:-8080}:8080"
-    environment:
-      - WHODB_POSTGRES_1=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_master_change_me}@postgres:5432/${POSTGRES_DB:-postgres}
-      - WHODB_REDIS_1=redis://redis:6379
+  rustfs-permissions:
+    image: alpine:3.22
+    container_name: data-rustfs-permissions
+
+    command: >
+      sh -c "
+        chown -R 10001:10001 /data /logs &&
+        echo 'RustFS permissions configured'
+      "
+
     volumes:
-      - whodb_data:/data
+      - rustfs_data:/data
+      - rustfs_logs:/logs
+
+    restart: "no"
+
+
+  # ==============================================================================
+  # 4. RustFS S3 (v1.0.0)
+  # Высокопроизводительное S3-хранилище на Rust + Web Console (Next.js)
+  #
+  # 9000 = S3 API
+  # 9001 = Web Console
+  # ==============================================================================
+  rustfs:
+    image: rustfs/rustfs:1.0.0
+    container_name: data-rustfs
+    restart: unless-stopped
+
+    depends_on:
+      rustfs-permissions:
+        condition: service_completed_successfully
+
+    security_opt:
+      - no-new-privileges:true
+
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+
+      RUSTFS_CONSOLE_CORS_ALLOWED_ORIGINS: "https://storage.${SERVER_DOMAIN:?SERVER_DOMAIN is required}"
+
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
+
+      RUSTFS_OBS_LOGGER_LEVEL: info
+      RUSTFS_OBS_LOG_DIRECTORY: /app/logs
+
+    volumes:
+      - rustfs_data:/data
+      - rustfs_logs:/app/logs
+
+    stop_grace_period: 60s
+
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "sh",
+          "-ec",
+          "curl -fsS http://127.0.0.1:9000/health/ready && curl -fsS http://127.0.0.1:9001/rustfs/console/health"
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=dokploy-network"
-      - "traefik.http.routers.whodb.rule=Host(`db.${SERVER_DOMAIN:-localhost}`)"
-      - "traefik.http.routers.whodb.entrypoints=websecure"
-      - "traefik.http.routers.whodb.tls.certresolver=letsencrypt"
-      - "traefik.http.services.whodb.loadbalancer.server.port=8080"
+
+      # --------------------------------------------------------------------------
+      # S3 API
+      # https://s3.example.com
+      # --------------------------------------------------------------------------
+      - "traefik.http.routers.rustfs-s3.rule=Host(`s3.${SERVER_DOMAIN}`)"
+      - "traefik.http.routers.rustfs-s3.entrypoints=websecure"
+      - "traefik.http.routers.rustfs-s3.tls=true"
+      - "traefik.http.routers.rustfs-s3.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.rustfs-s3.service=rustfs-s3"
+      - "traefik.http.services.rustfs-s3.loadbalancer.server.port=9000"
+
+      # --------------------------------------------------------------------------
+      # RustFS Web Console
+      # https://storage.example.com or https://files.example.com
+      # --------------------------------------------------------------------------
+      - "traefik.http.routers.rustfs-console.rule=Host(`storage.${SERVER_DOMAIN}`) || Host(`files.${SERVER_DOMAIN}`)"
+      - "traefik.http.routers.rustfs-console.entrypoints=websecure"
+      - "traefik.http.routers.rustfs-console.tls=true"
+      - "traefik.http.routers.rustfs-console.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.rustfs-console.service=rustfs-console"
+      - "traefik.http.services.rustfs-console.loadbalancer.server.port=9001"
+
+    networks:
+      - data-internal
+      - dokploy-network
+
+
+  # ==============================================================================
+  # 5. WhoDB (v0.130.0)
+  # Современная веб-админка для PostgreSQL и Redis
+  # ==============================================================================
+  whodb:
+    image: clidey/whodb:0.130.0
+    container_name: data-whodb
+    restart: unless-stopped
+
+    environment:
+      PORT: "8080"
+      WHODB_LOG_LEVEL: info
+
+      # Стабильный ключ шифрования сессий между перезапусками
+      WHODB_ENCRYPTION_KEY: ${WHODB_ENCRYPTION_KEY:?WHODB_ENCRYPTION_KEY is required}
+
+      WHODB_POSTGRES_1: >-
+        {"alias":"PostgreSQL","host":"postgres","user":"${POSTGRES_USER}","password":"${POSTGRES_PASSWORD}","database":"${POSTGRES_DB:-postgres}","port":"5432"}
+
+      WHODB_REDIS_1: >-
+        {"alias":"Redis","host":"redis","user":"default","password":"${REDIS_PASSWORD}","database":"0","port":"6379"}
+
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+    stop_grace_period: 20s
+
     deploy:
       resources:
         limits:
           memory: 256M
         reservations:
           memory: 64M
+
     logging:
-      driver: "json-file"
+      driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=dokploy-network"
+
+      - "traefik.http.routers.whodb.rule=Host(`db.${SERVER_DOMAIN}`) || Host(`whodb.${SERVER_DOMAIN}`)"
+      - "traefik.http.routers.whodb.entrypoints=websecure"
+      - "traefik.http.routers.whodb.tls=true"
+      - "traefik.http.routers.whodb.tls.certresolver=letsencrypt"
+
+      - "traefik.http.services.whodb.loadbalancer.server.port=8080"
+
     networks:
+      - data-internal
       - dokploy-network
 
+
   # ==============================================================================
-  # 6. Сервис автоматических бэкапов (Cron + S3 + Telegram)
+  # 6. Backup Service
+  # PostgreSQL + RustFS + Remote Backup Server (SSH) + Telegram
   # ==============================================================================
   backup:
     build:
       context: ./backup
+
     container_name: data-backup
     restart: unless-stopped
+
     environment:
-      - POSTGRES_HOST=postgres
-      - POSTGRES_USER=${POSTGRES_USER:-postgres}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres_master_change_me}
-      - S3_ENDPOINT=http://s3:9000
-      - S3_ACCESS_KEY=${S3_ROOT_USER:-admin}
-      - S3_SECRET_KEY=${S3_ROOT_PASSWORD:-s3_master_change_me}
-      - BACKUP_CRON=${BACKUP_CRON:-0 3 * * *}
-      - KEEP_DAYS=${KEEP_DAYS:-7}
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
-      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      # PostgreSQL
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+
+      # RustFS / S3
+      S3_ENDPOINT: http://rustfs:9000
+      S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
+
+      # Расписание и ротация
+      BACKUP_CRON: ${BACKUP_CRON:-0 3 * * *}
+      KEEP_DAYS: ${KEEP_DAYS:-7}
+
+      # Удаленный сервер бэкапов (Offsite)
+      BACKUP_REMOTE_HOST: ${BACKUP_REMOTE_HOST:-}
+      BACKUP_REMOTE_PORT: ${BACKUP_REMOTE_PORT:-22}
+      BACKUP_REMOTE_USER: ${BACKUP_REMOTE_USER:-backup}
+      BACKUP_REMOTE_PATH: ${BACKUP_REMOTE_PATH:-/srv/backups/data-server}
+
+      # Telegram уведомления
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+
     volumes:
       - ./backups:/backups
+      - ./backup/ssh:/root/.ssh:ro
+
     depends_on:
       postgres:
         condition: service_healthy
-      s3:
-        condition: service_started
+      rustfs:
+        condition: service_healthy
+
     deploy:
       resources:
         limits:
-          memory: 128M
+          memory: 256M
         reservations:
-          memory: 32M
+          memory: 64M
+
     logging:
-      driver: "json-file"
+      driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+
     networks:
+      - data-internal
       - dokploy-network
 
+
+# ==============================================================================
+# Networks
+# ==============================================================================
 networks:
+  # Закрытая внутренняя сеть данных (без доступа из внешнего интернета)
+  data-internal:
+    name: data-internal
+    driver: bridge
+    internal: true
+
+  # Внешняя сеть Dokploy / Traefik
   dokploy-network:
     name: dokploy-network
     external: true
 
+
+# ==============================================================================
+# Persistent Volumes
+# ==============================================================================
 volumes:
   postgres_data:
+    name: data-postgres
   redis_data:
-  s3_data:
+    name: data-redis
+  rustfs_data:
+    name: data-rustfs
+  rustfs_logs:
+    name: data-rustfs-logs
   whodb_data:
+    name: data-whodb
