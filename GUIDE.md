@@ -247,6 +247,8 @@ cd /opt/server
 
 ### Запуск `setup.sh`
 
+При первом интерактивном запуске скрипт запросит настоящий `SERVER_DOMAIN`. Для запуска без терминала заранее создайте `.env` с доменом и действительными секретами; значения `example.com` и `CHANGE_*` не допускаются.
+
 ```bash
 cd /opt/server
 chmod +x setup.sh scripts/*.sh backup/*.sh
@@ -446,6 +448,8 @@ S3 endpoint для приложения в `dokploy-network`: `http://rustfs:900
 ## ШАГ 8. Бэкап и восстановление
 
 `data-backup.timer` запускает `scripts/run-backup.sh` ежедневно в 03:00. `KEEP_COUNT=7` ограничивает локальные наборы. Архивы шифруются age. При первом запуске `setup.sh` создаёт `backups/.age-identity` и записывает публичный `BACKUP_AGE_RECIPIENT` в `.env`. Сохраните приватный ключ вне VPS: без него копии нельзя расшифровать.
+
+Отдельный PostgreSQL 18 находится в выключенном профиле `pg18`. Он использует новый том `data-postgres18-preview` и порт `127.0.0.1:5433`; обычный запуск стека его не включает. Для испытаний задайте `POSTGRES18_PASSWORD` в `.env` и запустите `docker compose --profile pg18 up -d postgres18`. Это создаст пустой кластер, не перенесёт базы PostgreSQL 16. Текущий бэкап его не защищает, поэтому рабочие данные туда пока не помещайте.
 
 Для внешней копии задайте `BACKUP_REMOTE_HOST` или параметры S3-совместимого хранилища `BACKUP_EXTERNAL_S3_ENDPOINT`, `BACKUP_EXTERNAL_S3_BUCKET`, `BACKUP_EXTERNAL_S3_ACCESS_KEY`, `BACKUP_EXTERNAL_S3_SECRET_KEY`. Для R2/B2 используйте HTTPS endpoint и отдельный ключ только для бэкапов. Вводите секреты в `.env`, не в Git. Затем выполните `docker compose up -d --no-deps --force-recreate backup`. Пока оба назначения пусты, остаётся только локальная копия, а задача сообщает о неполной защите. Telegram получает статус, не архив. Проверьте журнал и испытайте восстановление в отдельном окружении:
 

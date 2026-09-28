@@ -8,12 +8,15 @@ umask 077
 exec 9>/tmp/backup.lock
 flock -n 9 || { echo 'Backup already running' >&2; exit 1; }
 
-DATE=$(date +%Y-%m-%d_%H-%M-%S)
+mode=${1:-backup}
+case "$mode" in preflight|snapshot-mail|backup) ;; *) echo "Unknown backup mode: $mode" >&2; exit 1 ;; esac
+DATE=${BACKUP_RUN_ID:-$(date +%Y-%m-%d_%H-%M-%S)}
+case "$DATE" in *[!0-9_-]*|'') echo 'Invalid BACKUP_RUN_ID' >&2; exit 1 ;; esac
 BACKUP_DIR=/backups
 STEP=preflight
 STAGING="${BACKUP_DIR}/.staging-${DATE}"
 local_complete=0
-mkdir -p "$BACKUP_DIR" "$STAGING"
+mkdir -p "$BACKUP_DIR"
 
 notify() {
   [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] || return 0
@@ -21,22 +24,31 @@ notify() {
     curl -fsS --max-time 15 -K - -X POST \
     --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=$1" >/dev/null 2>&1 || true
 }
+rotate_local() {
+  ls -1t "$BACKUP_DIR"/backup_*.bytes | tail -n +$((keep_count + 1)) | while IFS= read -r old_size; do
+    old_date=$(basename "$old_size" .bytes)
+    old_date=${old_date#backup_}
+    rm -f "$BACKUP_DIR"/*_"$old_date".*.age "$BACKUP_DIR"/*_"$old_date".*.age.sha256 \
+      "$BACKUP_DIR"/backup_"$old_date".offsite-ok "$old_size"
+  done
+}
 finish() {
   status=$?
   rm -rf "$STAGING"
   rm -f "$BACKUP_DIR"/*_"$DATE".sql.gz "$BACKUP_DIR"/*_"$DATE".tar.gz "$BACKUP_DIR"/*_"$DATE".rdb
   if [ "$local_complete" -eq 0 ]; then
     rm -f "$BACKUP_DIR"/*_"$DATE".*.age "$BACKUP_DIR"/*_"$DATE".*.age.sha256
+  elif [ "$status" -ne 0 ]; then
+    rotate_local || true
   fi
   if [ "$status" -ne 0 ]; then
     echo "Backup failed at ${STEP} (exit ${status})" >&2
     notify "Backup FAILED on $(hostname): ${STEP} (exit ${status})"
   fi
 }
-trap finish EXIT
-
+[ ! -e "${BACKUP_DIR}/backup_${DATE}.bytes" ] || { echo 'Backup run already exists' >&2; exit 1; }
+if [ "$mode" = backup ]; then trap finish EXIT; fi
 [ -n "${BACKUP_AGE_RECIPIENT:-}" ] || { echo 'BACKUP_AGE_RECIPIENT is required' >&2; exit 1; }
-[ "${STALWART_OFFLINE:-}" = 1 ] || { echo 'Stop Stalwart before backup and set STALWART_OFFLINE=1' >&2; exit 1; }
 remote_path=${BACKUP_REMOTE_PATH:-/srv/backups/data-server}
 case "$remote_path" in /*) ;; *) echo 'BACKUP_REMOTE_PATH must be absolute' >&2; exit 1 ;; esac
 case "$remote_path" in *[!a-zA-Z0-9_./-]*|*..*) echo 'Unsafe BACKUP_REMOTE_PATH' >&2; exit 1 ;; esac
@@ -52,6 +64,24 @@ needed=$((previous * 2))
 [ "$needed" -ge "$minimum" ] || needed=$minimum
 free=$(( $(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}') * 1024 ))
 [ "$free" -ge "$needed" ] || { echo "Insufficient backup disk space: ${free} free, ${needed} required" >&2; exit 1; }
+
+if [ "$mode" = preflight ]; then exit 0; fi
+if [ "$mode" = snapshot-mail ]; then
+  [ "${STALWART_OFFLINE:-}" = 1 ] || { echo 'Stop Stalwart before mail snapshot' >&2; exit 1; }
+  [ ! -e "$STAGING" ] || { echo 'Mail snapshot already exists' >&2; exit 1; }
+  mkdir "$STAGING"
+  trap 'rm -rf "$STAGING"' EXIT
+  for volume in stalwart_etc stalwart_data bulwark_settings bulwark_admin bulwark_admin_state; do
+    source="/backup-sources/${volume}"
+    [ -d "$source" ] || { echo "Missing ${source}" >&2; exit 1; }
+    tar -cf "${STAGING}/mail_${volume}.tar" -C "$source" .
+    tar -tf "${STAGING}/mail_${volume}.tar" >/dev/null
+  done
+  touch "$STAGING/mail-complete"
+  trap - EXIT
+  exit 0
+fi
+[ -f "$STAGING/mail-complete" ] || { echo 'Offline mail snapshot is missing' >&2; exit 1; }
 
 artifact() {
   source=$1
@@ -114,15 +144,16 @@ done
 
 STEP=mail
 for volume in stalwart_etc stalwart_data bulwark_settings bulwark_admin bulwark_admin_state; do
-  source="/backup-sources/${volume}"
-  [ -d "$source" ] || { echo "Missing ${source}" >&2; exit 1; }
+  source="${STAGING}/mail_${volume}.tar"
+  [ -s "$source" ] || { echo "Missing mail snapshot: ${source}" >&2; exit 1; }
   mail_file="${BACKUP_DIR}/mail_${volume}_${DATE}.tar.gz"
-  tar -czf "$mail_file" -C "$source" .
+  gzip -6 < "$source" > "$mail_file"
   tar -tzf "$mail_file" >/dev/null
   artifact "$mail_file"
+  rm -f "$source"
 done
 
-STEP=retention
+STEP=local-complete
 keep_count=${KEEP_COUNT:-7}
 case "$keep_count" in *[!0-9]*|'') echo 'Invalid KEEP_COUNT' >&2; exit 1 ;; esac
 [ "$keep_count" -ge 1 ] || { echo 'KEEP_COUNT must be at least 1' >&2; exit 1; }
@@ -134,11 +165,6 @@ for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
 done
 printf '%s\n' "$run_bytes" > "${BACKUP_DIR}/backup_${DATE}.bytes"
 local_complete=1
-ls -1t "$BACKUP_DIR"/backup_*.bytes | tail -n +$((keep_count + 1)) | while IFS= read -r old_size; do
-  old_date=$(basename "$old_size" .bytes)
-  old_date=${old_date#backup_}
-  rm -f "$BACKUP_DIR"/*_"$old_date".*.age "$BACKUP_DIR"/*_"$old_date".*.age.sha256 "$old_size"
-done
 
 STEP=offsite
 offsite_ok=0
@@ -192,6 +218,12 @@ if [ -n "${BACKUP_REMOTE_HOST:-}" ]; then
   done
   offsite_ok=1
 fi
+
+STEP=retention
+if [ "$offsite_ok" -eq 1 ]; then
+  touch "${BACKUP_DIR}/backup_${DATE}.offsite-ok"
+fi
+rotate_local
 
 trap - EXIT
 rm -rf "$STAGING"

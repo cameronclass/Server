@@ -204,6 +204,39 @@ if [ ! -f .env ]; then
 fi
 chmod 600 .env
 
+CURRENT_DOMAIN=$(sed -n 's/^SERVER_DOMAIN=//p' .env | tail -n 1)
+if [ -z "$CURRENT_DOMAIN" ] || [ "$CURRENT_DOMAIN" = example.com ]; then
+  if [ ! -t 0 ]; then
+    echo "❌ Укажите SERVER_DOMAIN в .env и запустите setup.sh повторно." >&2
+    exit 1
+  fi
+  read -r -p "Домен сервера (например, example.org): " CURRENT_DOMAIN
+  if [[ ! "$CURRENT_DOMAIN" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z]{2,}$ ]]; then
+    echo "❌ Некорректный SERVER_DOMAIN." >&2
+    exit 1
+  fi
+  sed -i "s/^SERVER_DOMAIN=.*/SERVER_DOMAIN=${CURRENT_DOMAIN}/" .env
+fi
+
+# Stop before Compose starts if an existing .env still contains template values.
+for key in SERVER_DOMAIN POSTGRES_USER POSTGRES_PASSWORD REDIS_PASSWORD RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY WHODB_ENCRYPTION_KEY BULWARK_SESSION_SECRET PROXY_USER PROXY_PASSWORD; do
+  value=$(sed -n "s/^${key}=//p" .env | tail -n 1)
+  case "$value" in
+    ''|CHANGE_*|\"CHANGE_*|\'CHANGE_*)
+      echo "❌ Укажите действительное значение ${key} в .env перед запуском стека." >&2
+      exit 1
+      ;;
+  esac
+  if [ "$key" = SERVER_DOMAIN ]; then
+    case "$value" in
+      example.com|\"example.com\"|\'example.com\')
+        echo "❌ Укажите действительный SERVER_DOMAIN в .env перед запуском стека." >&2
+        exit 1
+        ;;
+    esac
+  fi
+done
+
 # Подготовка папки для SSH-ключей удаленного бэкапа
 mkdir -p backup/ssh
 chmod 700 backup/ssh

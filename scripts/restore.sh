@@ -8,11 +8,13 @@ BACKUPS_DIR="$ROOT_DIR/backups"
 TARGET_FILE=${1:-}
 stopped_services=()
 workdir=$(mktemp -d)
+s3_stage=
 cleanup() {
   if ((${#stopped_services[@]})); then
     docker compose -f "$ROOT_DIR/docker-compose.yml" start "${stopped_services[@]}" || true
   fi
   rm -rf "$workdir"
+  if [[ -n "$s3_stage" ]]; then rm -rf "$s3_stage"; fi
 }
 trap cleanup EXIT
 
@@ -155,13 +157,13 @@ case "$name" in
     bucket=${bucket%_????-??-??_??-??-??.tar.gz}
     [[ "$bucket" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo 'Unsafe bucket name' >&2; exit 1; }
     staging_bucket="restore-$(date +%s)-$$"
-    mkdir "$workdir/s3"
-    tar -xzf "$source" -C "$workdir/s3"
-    docker exec data-backup mkdir -p /tmp/restore_s3
-    docker cp "$workdir/s3/." data-backup:/tmp/restore_s3/
-    docker exec data-backup aws --endpoint-url http://rustfs:9000 s3 mb "s3://$staging_bucket"
-    docker exec data-backup aws --endpoint-url http://rustfs:9000 s3 sync /tmp/restore_s3 "s3://$staging_bucket"
-    docker exec data-backup rm -rf /tmp/restore_s3
+    s3_stage=$(mktemp -d "$BACKUPS_DIR/.restore-s3.XXXXXX")
+    tar -xzf "$source" -C "$s3_stage"
+    docker exec data-backup sh -ec '
+      export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" AWS_DEFAULT_REGION=us-east-1
+      aws --endpoint-url http://rustfs:9000 s3 mb "s3://$1"
+      aws --endpoint-url http://rustfs:9000 s3 sync "/backups/$2" "s3://$1"
+    ' sh "$staging_bucket" "$(basename "$s3_stage")"
     echo "Restored $bucket into staging bucket $staging_bucket. Inspect it before manual cutover."
     ;;
   *) echo "Unsupported backup: $name" >&2; exit 1 ;;

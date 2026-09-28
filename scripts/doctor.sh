@@ -122,12 +122,22 @@ fi
 # Backup Service
 BACKUP_DIR="$(cd "$(dirname "$0")/.." && pwd)/backups"
 LATEST_BACKUP=$(ls -t "$BACKUP_DIR"/backup_*.bytes 2>/dev/null | head -n 1)
+LATEST_OFFSITE=$(ls -t "$BACKUP_DIR"/backup_*.offsite-ok 2>/dev/null | head -n 1)
+NOW=$(date +%s)
 if ! systemctl is-active --quiet data-backup.timer; then
   echo "💾 Backup:       ❌ Таймер data-backup.timer не активен"
-elif [ -z "$LATEST_BACKUP" ] || [ "$(( $(date +%s) - $(stat -c %Y "$LATEST_BACKUP") ))" -gt 93600 ]; then
+else
+  echo "💾 Backup:       ✅ Таймер data-backup.timer активен"
+fi
+if [ -z "$LATEST_BACKUP" ] || [ "$(( NOW - $(stat -c %Y "$LATEST_BACKUP") ))" -gt 93600 ]; then
   echo "💾 Backup:       ⚠️ Нет полного локального набора за последние 26 часов"
 else
   echo "💾 Backup:       ✅ Локальный набор моложе 26 часов"
+fi
+if [ -z "$LATEST_OFFSITE" ] || [ "$(( NOW - $(stat -c %Y "$LATEST_OFFSITE") ))" -gt 93600 ]; then
+  echo "💾 Backup:       ⚠️ Нет подтверждённой внешней копии за последние 26 часов"
+else
+  echo "💾 Backup:       ✅ Внешняя копия проверена за последние 26 часов"
 fi
 if systemctl is-failed --quiet data-backup.service; then
   echo "💾 Backup:       ⚠️ Последний запуск data-backup.service завершился с ошибкой"
