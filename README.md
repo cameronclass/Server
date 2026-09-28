@@ -20,17 +20,18 @@
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ ШАГ 1: ПЕРВЫЙ ВХОД ПОД ROOT И ЗАЩИТА SSH (1 минута)                         │
-│ • Вход по паролю хостинга: ssh root@IP                                       │
-│ • Создание пользователя deploy и добавление локального ключа                │
-│ • Полное отключение входа по паролям и отключение root                      │
-│ • Проверка входа в новой вкладке: ssh my_vps                                 │
+│ ШАГ 1: ПЕРВЫЙ ВХОД И ЗАЩИТА SSH (1-2 минуты)                                │
+│ • Вход под root (Вариант А) ИЛИ под ubuntu / debian (Вариант Б)             │
+│ • Создание администратора admin и добавление локального ключа               │
+│ • Полное отключение входа по паролям и отключение прямого входа root        │
+│ • Проверка входа в новой вкладке: ssh my_vps                                │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ ШАГ 2: АВТОРИЗАЦИЯ СЕРВЕРА В GITHUB (1 минута)                              │
-│ • На сервере под deploy: ssh-keygen -t ed25519                              │
-│ • Добавление публичного ключа сервера в GitHub (Deploy Keys / SSH Keys)     │
+│ ШАГ 2: АВТОРИЗАЦИЯ СЕРВЕРА В GITHUB (1-2 минуты)                            │
+│ • На сервере под admin: генерация ключа ~/.ssh/server (server.pub)          │
+│ • Привязка ключа в ~/.ssh/config для Host github.com                        │
+│ • Добавление server.pub в GitHub (Deploy Keys / SSH Keys)                   │
 │ • Проверка связи: ssh -T git@github.com                                     │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        ▼
@@ -42,7 +43,7 @@
                                        ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ ШАГ 4: ЗАПУСК ПОЛНОЙ АВТОМАТИЗАЦИИ ЗА 1 КЛИК (3 минуты)                     │
-│ • sudo ./setup.sh:                                                          │
+│ • sudo ./setup.sh (или ручное пошаговое выполнение по GUIDE.md):            │
 │   Swap 4GB + Limits + Sysctl + Fail2Ban + UFW + Docker + Dokploy + Базы БД  │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -67,7 +68,7 @@ nano ~/.ssh/config
 ```text
 Host my_vps
     HostName IP_СЕРВЕРА
-    User deploy
+    User admin
     IdentityFile ~/.ssh/server_key
 ```
 
@@ -75,29 +76,28 @@ Host my_vps
 ```bash
 cat ~/.ssh/server_key.pub
 ```
-*(Скопируйте строку вида: `ssh-ed25519 AAAA...`)*
+*(Скопируйте строку вида: `ssh-ed25519 AAAA... admin@vps`)*
 
 ---
 
-### Шаг 1. Первый вход под root и защита SSH (1 минута)
+### Шаг 1. Первый вход и защита SSH (2 минуты)
 
-Подключитесь к серверу по временному паролю `root`:
+Хостинг-провайдеры при аренде VPS выдают один из двух вариантов доступа:
+- **Вариант А**: Пользователь `root` и пароль (Timeweb, Hetzner, FirstVDS и др.).
+- **Вариант Б**: Не-root пользователь (`ubuntu`, `debian`) с `sudo` (AWS, GCP, облачные образы Ubuntu).
+
+#### Если выдан `root` (Вариант А):
+Подключитесь: `ssh root@IP_СЕРВЕРА` и вставьте блок (заменив `ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ`):
 ```bash
-ssh root@IP_СЕРВЕРА
-```
-
-Вставьте в консоль сервера следующий блок команд (заменив `ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ` на скопированный ключ):
-
-```bash
-# 1. Создаем пользователя deploy с правами sudo без пароля
-useradd -m -s /bin/bash -G sudo deploy
-echo "deploy ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-deploy
+# 1. Создаем пользователя admin с правами sudo без пароля
+useradd -m -s /bin/bash -G sudo admin
+echo "admin ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-admin
 
 # 2. Добавляем ваш SSH-ключ
-mkdir -p /home/deploy/.ssh
-echo "ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ" > /home/deploy/.ssh/authorized_keys
-chmod 700 /home/deploy/.ssh && chmod 600 /home/deploy/.ssh/authorized_keys
-chown -R deploy:deploy /home/deploy/.ssh
+mkdir -p /home/admin/.ssh
+echo "ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ" > /home/admin/.ssh/authorized_keys
+chmod 700 /home/admin/.ssh && chmod 600 /home/admin/.ssh/authorized_keys
+chown -R admin:admin /home/admin/.ssh
 
 # 3. Отключаем вход по паролям и вход root
 sed -i 's/PasswordAuthentication yes/PasswordAuthentication no/g' /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true
@@ -109,29 +109,44 @@ sed -i -E 's/^[#]*\s*KbdInteractiveAuthentication\s+.*/KbdInteractiveAuthenticat
 systemctl restart ssh || systemctl restart sshd
 ```
 
+#### Если выдан `ubuntu` или `debian` (Вариант Б):
+Подключитесь `ssh ubuntu@IP_СЕРВЕРА`, введите `sudo -i` и выполните команды из Варианта А выше. (Либо просто добавьте ключ в `~/.ssh/authorized_keys` существующего пользователя `ubuntu` и укажите `User ubuntu` в локальном `~/.ssh/config`).
+
 > ⚠️ **Критическая проверка:** НЕ ЗАКРЫВАЯ текущее окно консоли, откройте **новую вкладку терминала на вашем компьютере** и проверьте:
 > ```bash
 > ssh my_vps
 > ```
-> Если вход по ключу произошел без пароля — сервер защищен, старое окно `root` закрываем. Все дальнейшие действия выполняются под `deploy`.
+> Если вход произошел по ключу без пароля — сервер защищен, старое окно закрываем. Все дальнейшие действия выполняются под `admin`.
 
 ---
 
-### Шаг 2. Авторизация сервера в GitHub (Deploy Key) (1 минута)
+### Шаг 2. Авторизация сервера в GitHub (Deploy Key) (1-2 минуты)
 
-В терминале сервера под пользователем `deploy`:
+В терминале сервера под пользователем `admin`:
 
 ```bash
-# 1. Генерируем ключ самого сервера
-ssh-keygen -t ed25519 -C "vps-deploy-key" -f ~/.ssh/id_ed25519 -N ""
+# 1. Генерируем ключ самого сервера с понятным именем server
+ssh-keygen -t ed25519 -C "vps-server-key" -f ~/.ssh/server -N ""
+chmod 600 ~/.ssh/server
 
-# 2. Выводим публичный ключ
-cat ~/.ssh/id_ed25519.pub
+# 2. Настраиваем ~/.ssh/config для автоматического использования ключа server
+cat >> ~/.ssh/config << 'EOF'
+
+Host github.com
+    HostName github.com
+    User git
+    IdentityFile ~/.ssh/server
+    IdentitiesOnly yes
+EOF
+chmod 600 ~/.ssh/config
+
+# 3. Выводим публичный ключ
+cat ~/.ssh/server.pub
 ```
 
 Скопируйте выведенную строчку и добавьте её на GitHub:
-- **Для всех репозиториев (Рекомендуется)**: [github.com/settings/keys](https://github.com/settings/keys) ➔ **New SSH key**.
-- **Либо только для репозитория Server**: Репозиторий ➔ **Settings** ➔ **Deploy Keys** ➔ **Add deploy key**.
+- **Для всех ваших репозиториев (Рекомендуется)**: [github.com/settings/keys](https://github.com/settings/keys) ➔ **New SSH key**.
+- **Либо только для репозитория Server**: Репозиторий ➔ **Settings** ➔ **Deploy Keys** ➔ **Add deploy key** ➔ галочка `Allow write access`.
 
 Проверьте соединение с GitHub:
 ```bash
@@ -149,10 +164,11 @@ ssh -T -o StrictHostKeyChecking=accept-new git@github.com
 sudo apt update && sudo apt install -y git
 
 sudo mkdir -p /opt/server
-sudo chown -R deploy:deploy /opt/server
+sudo chown -R admin:admin /opt/server
 
 git clone git@github.com:cameronclass/Server.git /opt/server
 cd /opt/server
+```
 ```
 
 ---
@@ -265,9 +281,9 @@ cd /opt/server
 ## ❓ FAQ и решение проблем
 
 - **Ошибка при клонировании: `Permission denied (publickey)`**  
-  *Причина*: Ключ сервера `~/.ssh/id_ed25519.pub` не добавлен в GitHub Deploy Keys или не проверена связь через `ssh -T git@github.com`.
+  *Причина*: Ключ сервера `~/.ssh/server.pub` не добавлен в GitHub Deploy Keys или не настроен `~/.ssh/config` (проверьте связь через `ssh -T git@github.com`).
 - **Ошибка при первом входе по SSH: `Permission denied (publickey)`**  
-  *Причина*: Ошибка в правах доступа (`chmod 700 /home/deploy/.ssh` и `chmod 600 /home/deploy/.ssh/authorized_keys`).
+  *Причина*: Ошибка в правах доступа (`chmod 700 /home/admin/.ssh` и `chmod 600 /home/admin/.ssh/authorized_keys`).
 - **Случайно заблокировали себя в UFW**  
   *Решение*: Зайдите в веб-консоль хостинга (VNC/KVM в личном кабинете провайдера) и выполните `sudo ufw allow 22/tcp`.
 

@@ -14,12 +14,8 @@ USERNAME="$1"
 SSH_PUB_KEY="$2"
 
 if [ -z "$USERNAME" ]; then
-  read -r -p "Введите имя нового администратора (например, deploy или alex): " USERNAME
-fi
-
-if [ -z "$USERNAME" ]; then
-  echo "❌ Имя пользователя не может быть пустым."
-  exit 1
+  read -r -p "Введите имя нового администратора [по умолчанию: admin]: " USERNAME
+  USERNAME="${USERNAME:-admin}"
 fi
 
 if [ -z "$SSH_PUB_KEY" ]; then

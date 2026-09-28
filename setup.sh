@@ -82,6 +82,25 @@ fi
 # 5. Обновление пакетов, Fail2Ban и защита UFW
 echo ""
 echo "🔄 [4/8] Установка пакетов, Fail2Ban и настройка UFW..."
+
+# Ожидание освобождения apt lock (часто занят cloud-init на новом сервере)
+while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
+  echo "⏳ Ожидание завершения фонового обновления пакетов хостинга (apt lock)..."
+  sleep 3
+done
+
+# Проверка конфликтов на портах 80 и 443 (если хостинг предустановил apache2 или nginx)
+if systemctl is-active --quiet apache2 2>/dev/null; then
+  echo "⚠️ Обнаружен работающий Apache2 на хосте. Отключаю его для Traefik..."
+  systemctl stop apache2 2>/dev/null || true
+  systemctl disable apache2 2>/dev/null || true
+fi
+if systemctl is-active --quiet nginx 2>/dev/null; then
+  echo "⚠️ Обнаружен работающий Nginx на хосте. Отключаю его для Traefik..."
+  systemctl stop nginx 2>/dev/null || true
+  systemctl disable nginx 2>/dev/null || true
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y sudo ufw nano vim curl wget git htop net-tools fail2ban unattended-upgrades ca-certificates gnupg lsb-release software-properties-common apt-transport-https
