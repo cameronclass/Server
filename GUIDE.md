@@ -1,472 +1,466 @@
-# 📖 Полный путеводитель: От чистого VPS до боевого продакшена
+# Настраиваем VPS вручную
 
-> **Ситуация**: Вы только что арендовали чистый сервер (Ubuntu 22.04 / 24.04 LTS, Debian 12 на Timeweb, Hetzner, Selectel, DigitalOcean и др.).  
-> Репозиторий **`cameronclass/Server` — приватный**, поэтому сервер не может скачать его без авторизации по SSH-ключу.  
-> Ниже приведено исчерпывающее руководство: и в виде быстрых команд, и в виде **полной пошаговой ручной настройки**, с разбором всех возможных ошибок на каждом этапе.
+Для **чистого Ubuntu 22.04/24.04 или Debian 12**. Иди сверху вниз: открой шаг, выполни команды, проверь результат. При ошибке остановись.
 
----
+`SERVER_IP` замени на IP сервера, `YOUR_DOMAIN` на свой домен. Первую SSH-сессию не закрывай до проверки нового входа. `setup.sh` и скрипты установки не нужны.
 
-## 🗺️ Хронологическая карта (Без логических разрывов)
+<details>
+<summary><b>1. На своём компьютере: создай SSH-ключ</b></summary>
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/server_key -C admin@vps
+cat ~/.ssh/server_key.pub
+ssh root@SERVER_IP
+```
+
+Скопируй строку публичного ключа. Если выдан пользователь `ubuntu`/`debian`, войди им и выполни `sudo -i`.
+
+</details>
+
+<details>
+<summary><b>2. На сервере под root: создай пользователя admin</b></summary>
+
+```bash
+apt-get update
+apt-get install -y sudo openssh-server openssh-client nano
+adduser --disabled-password --gecos '' admin
+usermod -aG sudo admin
+printf 'admin ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/90-admin
+chmod 440 /etc/sudoers.d/90-admin
+visudo -cf /etc/sudoers.d/90-admin
+install -d -m 700 -o admin -g admin /home/admin/.ssh
+nano /home/admin/.ssh/authorized_keys
+```
+
+Вставь публичный ключ из шага 1, сохрани `Ctrl+O`, Enter, выйди `Ctrl+X`. Затем:
+
+```bash
+ssh-keygen -l -f /home/admin/.ssh/authorized_keys
+chmod 600 /home/admin/.ssh/authorized_keys
+chown admin:admin /home/admin/.ssh/authorized_keys
+```
+
+**В новой вкладке на своём компьютере:**
+
+```bash
+ssh -i ~/.ssh/server_key admin@SERVER_IP
+sudo -v
+```
+
+Обе команды должны сработать. Дальше работай в этой новой сессии.
+
+</details>
+
+<details>
+<summary><b>3. Под admin: отключи парольный вход и вход root</b></summary>
+
+```bash
+sudo cp -p /etc/ssh/sshd_config /etc/ssh/sshd_config.before-server
+sudo nano /etc/ssh/sshd_config
+```
+
+Вставь **в самое начало файла, перед Include**:
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ ШАГ 0: НА ВАШЕМ ЛОКАЛЬНОМ ПК (2 минуты)                                     │
-│ • Генерация SSH-ключа server_key для личного входа                          │
-│ • Настройка алиаса my_vps в ~/.ssh/config                                   │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ ШАГ 1: ПЕРВЫЙ ВХОД НА СЕРВЕР И ЗАЩИТА SSH (2 минуты)                        │
-│ • Вход под root ИЛИ под выданным пользователем (ubuntu / debian)            │
-│ • Создание основного администратора admin (или настройка текущего)          │
-│ • Установка ключа, отключение паролей и root-доступа                        │
-│ • Проверка входа в новой вкладке                                            │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ ШАГ 2: АВТОРИЗАЦИЯ СЕРВЕРА В GITHUB (2 минуты)                              │
-│ • Генерация персонального ключа сервера ~/.ssh/server (server.pub)          │
-│ • Настройка ~/.ssh/config для хоста github.com                              │
-│ • Добавление server.pub в GitHub (Deploy Keys или SSH Keys)                 │
-│ • Проверка соединения: ssh -T git@github.com                                │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ ШАГ 3: КЛОНИРОВАНИЕ ПРИВАТНОГО РЕПОЗИТОРИЯ (30 секунд)                      │
-│ • Клонирование по SSH: git clone git@github.com:cameronclass/Server.git     │
-│ • Переход в папку /opt/server                                               │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ ШАГ 4: ЗАПУСК ПОЛНОЙ АВТОМАТИЗАЦИИ СЕРВЕРА (3-4 минуты)                     │
-│ • sudo ./setup.sh (или ручное выполнение каждого шага)                      │
-│   (Swap 4G, Sysctl, Limits, Fail2Ban, UFW, Docker, Dokploy, Стек БД, S3)    │
-└─────────────────────────────────────────────────────────────────────────────┘
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+X11Forwarding no
 ```
 
----
+Проверь конфигурацию для своего подключения:
 
-## ШАГ 0. Подготовка на вашем компьютере (2 минуты)
-
-Все команды этого шага выполняются в терминале вашего локального компьютера (Mac / Linux / Windows WSL).
-
-### 1. Генерация ключа для личного входа
 ```bash
-ssh-keygen -t ed25519 -f ~/.ssh/server_key -C "admin@vps"
+read -r CLIENT_IP CLIENT_PORT SERVER_ADDR SERVER_PORT <<< "$SSH_CONNECTION"
+sudo sshd -t && sudo sshd -T -C "user=admin,addr=$CLIENT_IP,host=$CLIENT_IP,laddr=$SERVER_ADDR,lport=$SERVER_PORT" | grep -E '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|authenticationmethods|pubkeyauthentication) '
 ```
-*(Нажмите Enter на все вопросы, чтобы сохранить без парольной фразы)*
 
-### 2. Настройка быстрого алиаса в `~/.ssh/config`
-Откройте конфигурационный файл SSH на локальном ПК:
+Должно быть: `no`, `no`, `no`, `publickey`, `yes` у соответствующих параметров. При других значениях не продолжай: проверь `Include` и `Match` в SSH-конфигурации.
+
 ```bash
+sudo sshd -t && sudo systemctl reload ssh
+```
+
+Ещё раз войди `ssh -i ~/.ssh/server_key admin@SERVER_IP` из новой вкладки. Теперь старую root-сессию можно закрыть.
+
+</details>
+
+<details>
+<summary><b>4. Под admin: дай серверу доступ к GitHub и скачай репозиторий</b></summary>
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/server -N '' -C server-deploy
 nano ~/.ssh/config
 ```
-Добавьте блок (замените `IP_СЕРВЕРА` на реальный IP из письма хостинга):
+
+Добавь:
+
 ```text
-Host my_vps
-    HostName IP_СЕРВЕРА
-    User admin
-    IdentityFile ~/.ssh/server_key
-```
-
-### 3. Копирование публичного ключа
-Выведите ключ на экран и скопируйте его целиком:
-```bash
-cat ~/.ssh/server_key.pub
-```
-*(Строка формата: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... admin@vps`)*
-
----
-
-## ШАГ 1. Первый вход на сервер и защита SSH (2 минуты)
-
-Хостинг-провайдеры при аренде VPS выдают один из двух вариантов доступа:
-- **Вариант А**: Пользователь `root` и временный пароль (Timeweb, Hetzner, FirstVDS и др.).
-- **Вариант Б**: Не-root пользователь (`ubuntu`, `debian`, `cloud-user`) с `sudo` (AWS, GCP, облачные образы Ubuntu).
-
----
-
-### Если вам выдали пользователя `root` (Вариант А)
-
-Подключитесь к серверу:
-```bash
-ssh root@IP_СЕРВЕРА
-```
-
-Выполните блок команд (заменив `ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ` на ключ, скопированный на Шаге 0):
-
-```bash
-# 1. Создание администратора admin с правами sudo без постоянного ввода пароля
-useradd -m -s /bin/bash -G sudo admin
-echo "admin ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-admin
-
-# 2. Установка вашего SSH-ключа
-mkdir -p /home/admin/.ssh
-echo "ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ" > /home/admin/.ssh/authorized_keys
-chmod 700 /home/admin/.ssh && chmod 600 /home/admin/.ssh/authorized_keys
-chown -R admin:admin /home/admin/.ssh
-
-# 3. Отключение входа по паролям и отключение прямого входа root
-# Убедитесь, что настройки в sshd_config.d не переопределяют эти значения
-sed -i -E 's/^[#]*\s*PermitRootLogin\s+.*/PermitRootLogin no/' /etc/ssh/sshd_config
-sed -i -E 's/^[#]*\s*PasswordAuthentication\s+.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-sed -i -E 's/^[#]*\s*KbdInteractiveAuthentication\s+.*/KbdInteractiveAuthentication no/' /etc/ssh/sshd_config
-
-# 4. Перезапуск службы SSH
-sshd -t
-test "$(sshd -T | awk '$1 == "passwordauthentication" {print $2; exit}')" = no
-test "$(sshd -T | awk '$1 == "permitrootlogin" {print $2; exit}')" = no
-systemctl restart ssh || systemctl restart sshd
-```
-
----
-
-### Если вам выдали пользователя `ubuntu` или `debian` (Вариант Б)
-
-Подключитесь к серверу:
-```bash
-ssh ubuntu@IP_СЕРВЕРА   # или debian@IP_СЕРВЕРА
-```
-
-Перейдите в режим суперпользователя:
-```bash
-sudo -i
-```
-Далее вы можете либо настроить вход для существующего `ubuntu`:
-```bash
-echo "ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ" >> /home/ubuntu/.ssh/authorized_keys
-chmod 700 /home/ubuntu/.ssh && chmod 600 /home/ubuntu/.ssh/authorized_keys
-```
-Либо создать отдельного чистого пользователя `admin`, выполнив команды из Варианта А выше. В файле `~/.ssh/config` на локальном ПК в поле `User` укажите выбранное имя пользователя (`admin` или `ubuntu`).
-
----
-
-### 🔍 Проверка и что может пойти не так на Шаге 1:
-
-> ⚠️ **КРИТИЧЕСКОЕ ПРАВИЛО:** НЕ ЗАКРЫВАЙТЕ текущую сессию терминала!  
-> Откройте **НОВУЮ вкладку терминала на локальном ПК** и проверьте вход:
-> ```bash
-> ssh my_vps
-> ```
-
-#### Что может пойти не так:
-1. **Ошибка `Permission denied (publickey)` при попытке входа в новой вкладке:**
-   - *Причина 1*: Неверные права на папки. На сервере в старой открытой сессии выполните:
-     `chmod 700 /home/admin/.ssh && chmod 600 /home/admin/.ssh/authorized_keys && chown -R admin:admin /home/admin/.ssh`.
-   - *Причина 2*: Публичный ключ вставился с разрывом строки. Проверьте: `cat /home/admin/.ssh/authorized_keys`. Там должна быть ровно одна непрерывная строка.
-2. **SSH продолжает запрашивать пароль:**
-   - *Причина*: Провайдерский `cloud-init` переопределил конфиг в `/etc/ssh/sshd_config.d/50-cloud-init.conf`.
-   - *Исправление*: Проверьте `sshd -T | grep '^passwordauthentication '`, найдите переопределяющий параметр через `grep -R 'PasswordAuthentication' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/`, измените нужный файл и выполните `sshd -t` перед `systemctl reload ssh`. Не закрывайте текущую сессию, пока вход в новой вкладке не заработает.
-
-После успешного входа без пароля старую вкладку можно закрыть. Все дальнейшие шаги выполняются под пользователем `admin`.
-
----
-
-## ШАГ 2. Авторизация сервера в GitHub (Deploy Key) (2 минуты)
-
-Теперь вы находитесь на сервере под пользователем `admin`. Чтобы сервер мог скачать **приватный** репозиторий `cameronclass/Server`, создадим ключ сервера `server` (`server.pub`) и свяжем его с GitHub.
-
-### 1. Генерация ключа сервера с понятным именем `server`
-```bash
-ssh-keygen -t ed25519 -C "vps-server-key" -f ~/.ssh/server -N ""
-chmod 600 ~/.ssh/server
-```
-
-### 2. Привязка ключа в `~/.ssh/config` на сервере
-> 💡 **Почему это важно:** Если ключ назван не стандартным именем `id_ed25519`, а `server`, клиент SSH не догадается использовать его для GitHub, пока мы явно не укажем это в конфиге:
-
-```bash
-cat >> ~/.ssh/config << 'EOF'
-
-Host github.com
+Host github-server
     HostName github.com
     User git
     IdentityFile ~/.ssh/server
     IdentitiesOnly yes
-EOF
-chmod 600 ~/.ssh/config
 ```
 
-### 3. Вывод публичного ключа `server.pub`
 ```bash
+chmod 600 ~/.ssh/config
 cat ~/.ssh/server.pub
 ```
-Скопируйте выведенную строку (начинается на `ssh-ed25519`).
 
-### 4. Добавление ключа на GitHub
-Откройте браузер на вашем компьютере:
-- **Рекомендуется:** откройте репозиторий `cameronclass/Server` ➔ **Settings** ➔ **Deploy Keys** ➔ **Add deploy key**. Оставьте `Allow write access` выключенным: серверу нужен доступ на чтение.
-- Для других приватных репозиториев создавайте отдельные ключи с минимальными правами.
-
-### 5. Проверка связи с GitHub
-На сервере выполните:
-```bash
-ssh -T -o StrictHostKeyChecking=accept-new git@github.com
-```
-Ответ должен быть:
-```text
-Hi cameronclass! You've successfully authenticated, but GitHub does not provide shell access.
-```
-
----
-
-### 🔍 Что может пойти не так на Шаге 2:
-
-1. **Ошибка `git@github.com: Permission denied (publickey)`:**
-   - *Причина 1*: Вы забыли добавить блок в `~/.ssh/config`, и SSH пытается авторизоваться стандартным отсутствующим `id_rsa`. Проверьте: `ssh -Tv -i ~/.ssh/server git@github.com`.
-   - *Причина 2*: При копировании ключа `server.pub` потерялись начальные символы `ssh-ed25519` или добавились пробелы.
-2. **Ошибка `fatal: Could not read from remote repository`:**
-   - Если ключ добавлен в Deploy Keys репозитория `Server`, сервер сможет клонировать ТОЛЬКО этот репозиторий. Если вы захотите клонировать другой проект, ключ нужно либо добавить и в него, либо добавить ключ в свой личный профиль GitHub (Вариант А).
-
----
-
-## ШАГ 3. Клонирование репозитория на сервер (30 секунд)
-
-Теперь сервер авторизован в GitHub и скачивает репозиторий по SSH без единой ошибки:
+На GitHub: **Server → Settings → Deploy keys → Add deploy key**. Вставь ключ, `Allow write access` оставь выключенным.
 
 ```bash
-# Устанавливаем git (если еще не установлен)
-sudo apt update && sudo apt install -y git
-
-# Создаем системную директорию и передаем права нашему пользователю
+sudo apt-get install -y git
+# First connection asks to verify GitHub's host fingerprint.
+git ls-remote git@github-server:cameronclass/Server.git HEAD
 sudo mkdir -p /opt/server
-sudo chown -R admin:admin /opt/server
-
-# Клонируем приватный репозиторий по SSH
-git clone git@github.com:cameronclass/Server.git /opt/server
+sudo chown admin:admin /opt/server
+git clone git@github-server:cameronclass/Server.git /opt/server
 cd /opt/server
 ```
 
----
+Первая команда должна показать хеш коммита. При запросе SSH сверь отпечаток с [GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
 
-## ШАГ 4. Настройка сервера
-
-Для полной настройки используйте `setup.sh`. Ручные команды ниже описывают отдельные шаги, но не создают age-ключ и таймер резервного копирования.
-
----
-
-### Запуск `setup.sh`
-
-При первом интерактивном запуске скрипт запросит настоящий `SERVER_DOMAIN`. Для запуска без терминала заранее создайте `.env` с доменом и действительными секретами; значения `example.com` и `CHANGE_*` не допускаются.
+**Для следующих шагов открой root-shell:**
 
 ```bash
+sudo -i
 cd /opt/server
-chmod +x setup.sh scripts/*.sh backup/*.sh
-sudo ./setup.sh
 ```
 
-Время установки зависит от загрузки пакетов и образов. Скрипт выведет адреса сервисов без секретов.
+</details>
 
----
+<details>
+<summary><b>5. Под root: пакеты, Swap, Fail2Ban и firewall</b></summary>
 
-### Справочные команды для ручной настройки
-
-После этих команд всё равно запустите `setup.sh` для ключа шифрования, таймера и проверок.
-
-#### 1. Часовой пояс и лимиты открытых файлов
 ```bash
-sudo timedatectl set-timezone Europe/Moscow
+apt-get update
+apt-get install -y curl ca-certificates gnupg openssl age python3 ufw fail2ban python3-systemd unattended-upgrades
+timedatectl set-timezone Europe/Moscow
+swapon --show
+df -h /
+```
 
-sudo bash -c 'cat >> /etc/security/limits.conf << EOF
+Если Swap отсутствует, `/swapfile` ещё нет и на диске свободно больше 4 GB:
+
+```bash
+test ! -e /swapfile && fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+swapon --show
+```
+
+Только после успешного включения добавь в `/etc/fstab`: `/swapfile none swap sw 0 0`. Если Swap уже есть, этот шаг пропусти.
+
+```bash
+nano /etc/sysctl.d/99-server.conf
+```
+
+```ini
+net.ipv4.tcp_syncookies = 1
+vm.swappiness = 10
+```
+
+```bash
+sysctl --system
+nano /etc/security/limits.d/99-server.conf
+```
+
+Вставь:
+
+```text
 * soft nofile 65536
 * hard nofile 65536
 root soft nofile 65536
 root hard nofile 65536
-EOF'
 ```
 
-#### 2. Защита ядра (Sysctl Hardening)
-Защита от базовых атак переполнения очереди соединений (SYN-flood) и подмены адресов:
 ```bash
-sudo bash -c 'cat > /etc/sysctl.d/99-hardening.conf << EOF
-net.ipv4.tcp_syncookies = 1
-net.ipv4.tcp_max_syn_backlog = 2048
-net.ipv4.conf.all.rp_filter = 1
-net.ipv4.conf.default.rp_filter = 1
-vm.swappiness = 10
-vm.vfs_cache_pressure = 50
-EOF'
-sudo sysctl --system
+sshd -T | grep '^port '
+nano /etc/fail2ban/jail.d/99-server.local
 ```
 
-#### 3. Настройка файла подкачки (Swap 4GB)
-Защищает сервер от падения ядра (Kernel Panic) при тяжелых сборках (`npm run build` / Docker):
-```bash
-sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
-sudo chmod 600 /swapfile
-sudo mkswap /swapfile
-sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-```
+Вставь блок. Если SSH-порт выше отличается от 22, используй его; несколько портов перечисли через запятую.
 
-#### 4. Установка пакетов и Fail2Ban
-```bash
-# Ждем освобождения apt lock, если cloud-init обновляет систему
-while sudo fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do sleep 2; done
-
-sudo apt update && sudo apt install -y ufw fail2ban python3-systemd unattended-upgrades htop jq net-tools
-
-# Настройка Fail2Ban (бан на 1 час при 5 неверных попытках входа)
-sudo bash -c 'cat > /etc/fail2ban/jail.local << EOF
-[DEFAULT]
+```ini
+[sshd]
+enabled = true
+backend = systemd
+port = 22
 bantime = 3600
 findtime = 600
 maxretry = 5
-
-[sshd]
-enabled = true
-port = ssh
-backend = systemd
-EOF'
-sudo systemctl enable --now fail2ban
 ```
-
-#### 5. Сетевой файрвол (UFW)
-Оставляем открытыми только необходимые порты:
-```bash
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow 22/tcp comment 'SSH'
-sudo ufw allow 80/tcp comment 'HTTP Traefik'
-sudo ufw allow 443/tcp comment 'HTTPS Traefik'
-sudo ufw allow 25/tcp comment 'SMTP'
-sudo ufw allow 465/tcp comment 'SMTPS'
-sudo ufw allow 587/tcp comment 'Submission'
-sudo ufw allow 993/tcp comment 'IMAPS'
-sudo ufw allow 4190/tcp comment 'ManageSieve'
-sudo ufw enable
-```
-*PostgreSQL, Redis и административные панели привязаны к `127.0.0.1`. UFW не фильтрует опубликованные Docker-порты. Проверяйте каждую новую публикацию извне.*
-
-#### 6. Ротация логов Docker и установка Dokploy PaaS
-```bash
-# Ограничение размера логов контейнеров, чтобы не забить диск
-sudo mkdir -p /etc/docker
-sudo bash -c 'cat > /etc/docker/daemon.json << EOF
-{
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "10m",
-    "max-file": "3"
-  }
-}
-EOF'
-
-# Если на сервере был предустановлен apache2 или nginx, выключаем их
-sudo systemctl stop apache2 2>/dev/null || true
-sudo systemctl disable apache2 2>/dev/null || true
-sudo systemctl stop nginx 2>/dev/null || true
-sudo systemctl disable nginx 2>/dev/null || true
-
-# Установка Dokploy (установит Docker Engine и Traefik)
-curl -sSL https://dokploy.com/install.sh | sh
-sudo usermod -aG docker $USER
-```
-
-#### 7. Запуск стека данных, почты и прокси
-
-На этом шаге выполните `sudo ./setup.sh`. Он создаст `.env`, age-ключ и таймер бэкапа. Не копируйте `.env.example` вручную перед запуском: существующий `.env` скрипт сохраняет и не заменяет в нём шаблонные пароли.
-
----
-
-### 🔍 Что может пойти не так на Шаге 4:
-
-1. **Ошибка `Could not get lock /var/lib/dpkg/lock-frontend`:**
-   - *Причина*: Сервер только что загрузился, и облачный установщик хостинга (`unattended-upgrades`) в фоновом режиме обновляет систему.
-   - *Решение*: Подождите 1–2 минуты. Можно проверить процесс командой `ps aux | grep apt`. Наш скрипт `setup.sh` делает это ожидание автоматически.
-2. **Ошибка Traefik: `bind: address already in use :80`:**
-   - *Причина*: Хостинг предустановил веб-сервер Apache2 или Nginx прямо в образ операционной системы.
-   - *Решение*: Выполните `sudo systemctl stop apache2 && sudo systemctl disable apache2` (или `nginx`).
-3. **Ошибка `docker: permission denied while trying to connect`:**
-   - *Решение*: Обновите сессию терминала: выполните `newgrp docker` или переподключитесь по SSH.
-
----
-
-## ШАГ 5. Доступ к веб-панелям управления
-
-WhoDB (`127.0.0.1:8080`) и RustFS Console (`127.0.0.1:9001`) не имеют публичных роутеров. Откройте SSH-туннель на своём компьютере:
 
 ```bash
-ssh -L 8080:127.0.0.1:8080 -L 9001:127.0.0.1:9001 user@SERVER_IP
+fail2ban-client -t && systemctl enable --now fail2ban
+systemctl restart fail2ban
+fail2ban-client status sshd
 ```
 
-После этого откройте `http://127.0.0.1:8080` и `http://127.0.0.1:9001/rustfs/console/`. Публичные адреса `s3.DOMAIN`, `mail.DOMAIN` и `webmail.DOMAIN` обслуживает Traefik. В `.env` укажите `SERVER_DOMAIN`; ACME-контакт задаётся в Dokploy, не через `LETSENCRYPT_EMAIL` этого репозитория.
-
-Dokploy может сам опубликовать `3000`. Проверьте `docker service inspect dokploy --format '{{json .Endpoint.Ports}}'` и доступ к `SERVER_IP:3000` с другого хоста. После настройки домена панели ограничьте этот порт средствами Dokploy, провайдера или VPN. Обычное правило UFW не закрывает Docker-публикацию.
-
----
-
-## ШАГ 6.1. Настройка почтового сервера (Stalwart + Bulwark)
-
-В шаблон встроен автономный стек корпоративной почты:
-- **Stalwart `v0.16.24`**: единый современный почтовый сервер, поддерживающий SMTP (порт 25), SMTPS (465), Submission (587), IMAPS (993), ManageSieve (4190), JMAP, CalDAV/CardDAV и встроенную защиту от спама. Работает на собственном томе RocksDB (`stalwart_data`), не завися от PostgreSQL.
-- **Bulwark Webmail `1.11.2`**: быстрый интерфейс веб-почты на Next.js, общающийся со Stalwart через защищенный JMAP.
-
-### 1. Необходимые DNS-записи в панели регистратора:
-
-| Тип | Поддомен (Хост) | Значение | Зачем нужно |
-| :--- | :--- | :--- | :--- |
-| **A** | `mail` | `IP_СЕРВЕРА` | Точка входа для SMTP/IMAP/JMAP |
-| **A** | `webmail` | `IP_СЕРВЕРА` | Доступ к веб-почте Bulwark |
-| **MX** | `@` | `mail.yourdomain.com.` (приоритет 10) | Доставка входящих писем |
-| **TXT** | `@` | `"v=spf1 mx ~all"` | SPF: разрешение серверу слать почту |
-| **TXT** | `default._domainkey` | `v=DKIM1; k=ed25519; p=...` | Публичный ключ DKIM (из панели Stalwart) |
-| **TXT** | `_dmarc` | `"v=DMARC1; p=quarantine; rua=mailto:admin@yourdomain.com"` | Политика DMARC |
-
-### 2. Важные требования для успешной отправки:
-1. **PTR-запись (rDNS)**: В личном кабинете хостинга (Hetzner, Timeweb, Selectel) укажите обратную DNS-запись для IP вашего сервера: `mail.yourdomain.com`. Без PTR почта на Gmail и Mail.ru будет попадать в спам или отклоняться.
-2. **Исходящий порт 25**: Облачные провайдеры блокируют исходящий TCP 25 порт для новых аккаунтов. Напишите в поддержку хостинга тикет: *"Прошу открыть исходящий TCP порт 25 для отправки транзакционных писем моего домена"*.
-3. **Первичный запуск**:
-   - Перейдите в браузере по адресу `https://mail.yourdomain.com`.
-   - Завершите первичную инициализацию администратора Stalwart.
-   - Сгенерируйте DKIM-ключи в панели Stalwart и добавьте их в DNS.
-   - Откройте `https://webmail.yourdomain.com` и войдите в созданный почтовый ящик.
-
----
-
-## ШАГ 6.2. Форвард-прокси GOST
-
-Порты `1080` и `1081` привязаны к `127.0.0.1`; порт `1082` без пароля удалён. Для удалённого клиента используйте SSH-туннель или VPN. Прямое соединение передавало бы пароль прокси без TLS.
+В первой команде ниже укажи **свой SSH-порт**, для нескольких выполни `ufw allow` для каждого:
 
 ```bash
-ssh -L 1080:127.0.0.1:1080 user@SERVER_IP
+ufw allow 22/tcp
+ufw allow 80/tcp
+ufw allow 443/tcp
+ufw allow 443/udp
+ufw allow 25,465,587,993,4190/tcp
+ufw default deny incoming
+ufw default allow outgoing
+ufw enable
+ufw status
 ```
 
-## ШАГ 7. Подключение проекта
+Сразу проверь новый SSH-вход. Затем включи обновления безопасности:
 
 ```bash
-cd /opt/server
-./scripts/create-project-db.sh my_shop
+dpkg-reconfigure -plow unattended-upgrades
+systemctl enable --now unattended-upgrades
 ```
 
-Строка PostgreSQL находится в `credentials/my_shop.env` с правами `600`. Подключите контейнер приложения к внешней Docker-сети `data-app`; одного `dokploy-network` для БД недостаточно. Проверьте соединение из контейнера. Пароль `postgres` проекту не выдавайте.
+В диалоге выбери **Yes**. UFW не закрывает опубликованные Docker-порты; панель Dokploy ограничим отдельно.
 
-Для Compose-приложения добавьте `data-app` как `external: true` в `networks` и подключите к ней нужный сервис. Если ему нужен RustFS, добавьте также `dokploy-network` как внешнюю сеть. Проверьте Dokploy Preview Compose; ручной `docker network connect` не переживёт новый деплой.
+</details>
 
-S3 endpoint для приложения в `dokploy-network`: `http://rustfs:9000`. Создайте бакет через `./scripts/s3-make-bucket.sh my-shop` и отдельного IAM-пользователя RustFS с правами только на него. Общий `data-redis` оставьте доверенным приложениям; для недоверенного проекта создайте отдельный Redis в Dokploy.
+<details>
+<summary><b>6. Под root: установи Docker через apt</b></summary>
 
-## ШАГ 8. Бэкап и восстановление
-
-`data-backup.timer` запускает `scripts/run-backup.sh` ежедневно в 03:00. `KEEP_COUNT=7` ограничивает локальные наборы. Архивы шифруются age. При первом запуске `setup.sh` создаёт `backups/.age-identity` и записывает публичный `BACKUP_AGE_RECIPIENT` в `.env`. Сохраните приватный ключ вне VPS: без него копии нельзя расшифровать.
-
-Отдельный PostgreSQL 18 находится в выключенном профиле `pg18`. Он использует новый том `data-postgres18-preview` и порт `127.0.0.1:5433`; обычный запуск стека его не включает. Для испытаний задайте `POSTGRES18_PASSWORD` в `.env` и запустите `docker compose --profile pg18 up -d postgres18`. Это создаст пустой кластер, не перенесёт базы PostgreSQL 16. Текущий бэкап его не защищает, поэтому рабочие данные туда пока не помещайте.
-
-Для внешней копии задайте `BACKUP_REMOTE_HOST` или параметры S3-совместимого хранилища `BACKUP_EXTERNAL_S3_ENDPOINT`, `BACKUP_EXTERNAL_S3_BUCKET`, `BACKUP_EXTERNAL_S3_ACCESS_KEY`, `BACKUP_EXTERNAL_S3_SECRET_KEY`. Для R2/B2 используйте HTTPS endpoint и отдельный ключ только для бэкапов. Вводите секреты в `.env`, не в Git. Затем выполните `docker compose up -d --no-deps --force-recreate backup`. Пока оба назначения пусты, остаётся только локальная копия, а задача сообщает о неполной защите. Telegram получает статус, не архив. Проверьте журнал и испытайте восстановление в отдельном окружении:
+Для сервера без Docker и чужих контейнеров. Если Docker уже установлен, проверь `docker ps -a` и не продолжай переустановку вслепую.
 
 ```bash
-sudo systemctl status data-backup.timer
-sudo journalctl -u data-backup.service -n 100 --no-pager
-sudo ./scripts/run-backup.sh
-./scripts/restore.sh
+. /etc/os-release
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' "$(dpkg --print-architecture)" "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+mkdir -p /etc/docker
+nano /etc/docker/daemon.json
 ```
 
----
+На чистой установке сохрани:
 
-## ШАГ 9. Проверка здоровья системы (Doctor)
+```json
+{"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}
+```
 
-В любой момент состояние сервера и всех контейнеров проверяется командой:
+```bash
+dockerd --validate --config-file=/etc/docker/daemon.json && systemctl restart docker
+docker version
+docker compose version
+docker ps -a
+```
+
+Последняя команда должна показать пустой список контейнеров.
+
+</details>
+
+<details>
+<summary><b>7. Под root: запусти Dokploy и Traefik вручную</b></summary>
+
+Проверь, что порты **80, 443, 3000 свободны**, а Swarm имеет состояние `inactive`. Иначе остановись.
+
+```bash
+ss -lntup
+docker info --format '{{.Swarm.LocalNodeState}}'
+```
+
+Вместо `SERVER_IP` используй IP сетевого интерфейса VPS:
+
+```bash
+docker swarm init --advertise-addr SERVER_IP
+docker network create --driver overlay --attachable dokploy-network
+install -d -m 755 /etc/dokploy
+openssl rand -hex 32 | docker secret create dokploy_postgres_password -
+openssl rand -hex 32 | docker secret create dokploy_auth_secret -
+```
+
+База самой панели:
+
+```bash
+docker service create --name dokploy-postgres --constraint 'node.role==manager' \
+  --network dokploy-network --env POSTGRES_USER=dokploy --env POSTGRES_DB=dokploy \
+  --secret source=dokploy_postgres_password,target=/run/secrets/postgres_password \
+  --env POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
+  --mount type=volume,source=dokploy-postgres,target=/var/lib/postgresql/data \
+  postgres:16
+```
+
+Панель:
+
+```bash
+docker service create --name dokploy --replicas 1 --constraint 'node.role==manager' \
+  --network dokploy-network \
+  --mount type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock \
+  --mount type=bind,source=/etc/dokploy,target=/etc/dokploy \
+  --mount type=volume,source=dokploy,target=/root/.docker \
+  --secret source=dokploy_postgres_password,target=/run/secrets/postgres_password \
+  --secret source=dokploy_auth_secret,target=/run/secrets/dokploy_auth_secret \
+  --env POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password \
+  --env BETTER_AUTH_SECRET_FILE=/run/secrets/dokploy_auth_secret \
+  --publish published=3000,target=3000,mode=host dokploy/dokploy:v0.30.8
+```
+
+```bash
+docker service ls
+test -s /etc/dokploy/traefik/traefik.yml && echo READY
+```
+
+Дождись `1/1` у сервисов и `READY`. При ошибке смотри `docker service logs dokploy`. После появления файла:
+
+```bash
+docker run -d --name dokploy-traefik --restart always --network dokploy-network \
+  --mount type=bind,source=/etc/dokploy/traefik/traefik.yml,target=/etc/traefik/traefik.yml \
+  --mount type=bind,source=/etc/dokploy/traefik/dynamic,target=/etc/dokploy/traefik/dynamic \
+  --mount type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock,readonly \
+  -p 80:80 -p 443:443 -p 443:443/udp traefik:v3.6.25
+```
+
+В firewall провайдера разреши порт 3000 только со своего IP. **На компьютере** открой туннель:
+
+```bash
+ssh -i ~/.ssh/server_key -L 3000:127.0.0.1:3000 admin@SERVER_IP
+```
+
+Открой `http://127.0.0.1:3000`, создай администратора, настрой HTTPS-домен панели. Проверив вход по домену, **на сервере под root** убери публикацию 3000:
+
+```bash
+docker service update --publish-rm 3000 dokploy
+```
+
+</details>
+
+<details>
+<summary><b>8. Под root: секреты и запуск баз, S3, почты и прокси</b></summary>
+
 ```bash
 cd /opt/server
-./scripts/doctor.sh
+umask 077
+test ! -e .env && cp .env.example .env
+chmod 600 .env
+openssl rand -hex 32
+nano .env
 ```
-Скрипт выведет статус CPU/RAM/Swap, статус Fail2Ban, открытые порты UFW, список контейнеров и пинг ко всем базам.
+
+Укажи `SERVER_DOMAIN=YOUR_DOMAIN`. Для **каждого** значения `CHANGE_*` создай отдельный секрет командой `openssl rand -hex 32`. `POSTGRES18_PASSWORD` оставь пустым: тестовый профиль выключен.
+
+В панели DNS создай A-записи `s3`, `mail`, `webmail` на IP сервера. Для внешней копии заполни `BACKUP_EXTERNAL_S3_*` данными отдельного S3-хранилища. Telegram-поля необязательны.
+
+```bash
+install -d -m 700 backups credentials backup/ssh
+test ! -e backups/.age-identity && age-keygen -o backups/.age-identity
+chmod 600 backups/.age-identity
+age-keygen -y backups/.age-identity
+nano .env
+```
+
+Последнюю строку `age1...` вставь в `BACKUP_AGE_RECIPIENT`. Сохрани приватный файл `.age-identity` в своём менеджере секретов вне VPS; публичный `age1...` его не заменяет.
+
+Проверка placeholders должна ничего не вывести:
+
+```bash
+grep -n 'CHANGE_\|^SERVER_DOMAIN=example.com$' .env
+```
+
+```bash
+docker compose config -q && docker compose up -d --build --wait --wait-timeout 300
+docker compose ps
+```
+
+Не запускай `docker compose config` без `-q`: он выводит секреты. Если изменишь секрет уже созданной БД, одного редактирования `.env` недостаточно для смены её пароля.
+
+</details>
+
+<details>
+<summary><b>9. В браузере: проверь панели и настрой почту</b></summary>
+
+**На компьютере:**
+
+```bash
+ssh -i ~/.ssh/server_key -L 8080:127.0.0.1:8080 -L 9001:127.0.0.1:9001 admin@SERVER_IP
+```
+
+| Открой | Что сделать |
+|---|---|
+| `http://127.0.0.1:8080` | WhoDB: подключись к PostgreSQL |
+| `http://127.0.0.1:9001/rustfs/console/` | RustFS: создай бакет и отдельный IAM-ключ проекта |
+| `https://mail.YOUR_DOMAIN` | Stalwart: закончи настройку, создай домен и ящик |
+| `https://webmail.YOUR_DOMAIN` | Bulwark: проверь вход в ящик |
+
+В Stalwart включи **Settings → Network → HTTP → Security → Permissive CORS policy**, затем Reload Settings. Для SMTP/IMAP настрой собственный сертификат через **ACME DNS-01**; сертификат Traefik их не обслуживает.
+
+У регистратора добавь MX на `mail.YOUR_DOMAIN`, SPF/DKIM/DMARC из настроек Stalwart. У хостинга задай PTR `mail.YOUR_DOMAIN` и проверь открытие исходящего порта 25. Отправь письмо между своими тестовыми ящиками и проверь получение.
+
+</details>
+
+<details>
+<summary><b>10. Под root: включи ночной бэкап</b></summary>
+
+Расписание создаём вручную. Оно запускает существующую задачу бэкапа, которая на время снимка останавливает почту.
+
+```bash
+nano /etc/systemd/system/data-backup.service
+```
+
+```ini
+[Unit]
+Description=Server backup
+Requires=docker.service
+After=docker.service
+OnFailure=data-backup-failure.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/server
+ExecStart=/opt/server/scripts/run-backup.sh
+TimeoutStartSec=6h
+```
+
+```bash
+nano /etc/systemd/system/data-backup-failure.service
+```
+
+```ini
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/server
+ExecStart=/opt/server/scripts/backup-failure.py
+```
+
+```bash
+nano /etc/systemd/system/data-backup.timer
+```
+
+```ini
+[Unit]
+Description=Daily Server backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+Unit=data-backup.service
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl daemon-reload
+systemctl enable --now data-backup.timer
+systemctl start data-backup.service
+systemctl status data-backup.service --no-pager
+journalctl -u data-backup.service -n 30 --no-pager
+```
+
+Нужен результат `Backup OK` и полный набор во внешнем хранилище. Без внешнего назначения будет `DEGRADED`. Пропущенный запуск выполнится после включения VPS.
+
+В Dokploy отдельно настрой **Web Server → Backups**. Для важных данных пройди [пробное восстановление](OPERATIONS.md#восстановление). Настройка сервера на этом закончена; перенос рабочих проектов выполняется отдельно.
+
+</details>
+
+Обслуживание, подключение проектов и восстановление: [OPERATIONS.md](OPERATIONS.md).
+
+Источники команд: [Docker Ubuntu](https://docs.docker.com/engine/install/ubuntu/), [Docker Debian](https://docs.docker.com/engine/install/debian/), [Dokploy](https://docs.dokploy.com/docs/core/manual-installation).

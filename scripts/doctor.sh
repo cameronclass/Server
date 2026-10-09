@@ -1,194 +1,101 @@
 #!/usr/bin/env bash
+set -uo pipefail
 
-# ==============================================================================
-# Диагностика состояния сервера, Dokploy и стека данных (doctor.sh)
-# ==============================================================================
-
-echo "================================================================================"
-echo "🩺 СЕРВЕРНАЯ ДИАГНОСТИКА: GameBis / Server"
-echo "================================================================================"
-
-# 1. Системные ресурсы
-echo ""
-echo "📊 [1/5] Системные ресурсы:"
-echo "--------------------------------------------------------------------------------"
-echo "ОС:       $(uname -s) $(uname -r) ($(uname -m))"
-echo "Uptime:   $(uptime -p 2>/dev/null || uptime)"
-echo "Память:   $(free -h 2>/dev/null | grep Mem | awk '{print "Всего: " $2 ", Использовано: " $3 ", Свободно: " $4}' || echo 'N/A')"
-echo "Swap:     $(free -h 2>/dev/null | grep Swap | awk '{print "Всего: " $2 ", Использовано: " $3 ", Свободно: " $4}' || echo 'N/A')"
-echo "Диск:     $(df -h / | tail -n 1 | awk '{print "Всего: " $2 ", Использовано: " $3 " (" $5 "), Свободно: " $4}')"
-
-# 2. Файрвол UFW и Fail2Ban
-echo ""
-echo "🛡️ [2/5] Безопасность (UFW и Fail2Ban):"
-echo "--------------------------------------------------------------------------------"
-if command -v ufw >/dev/null 2>&1; then
-  sudo ufw status | head -n 10
-else
-  echo "UFW не установлен."
+if [ "$(id -u)" -ne 0 ]; then
+  echo 'Run sudo ./scripts/doctor.sh to inspect firewall, Docker and private backup state.' >&2
+  exit 1
 fi
-
-if command -v fail2ban-client >/dev/null 2>&1; then
-  echo ""
-  echo "Статус Fail2Ban (SSH jail):"
-  sudo fail2ban-client status sshd 2>/dev/null || echo "Fail2Ban sshd jail не активен."
+if ! command -v timeout >/dev/null 2>&1; then
+  echo 'GNU timeout is required (coreutils on the supported Linux hosts).' >&2
+  exit 1
 fi
-
-# 3. Docker и Сеть
-echo ""
-echo "🐳 [3/5] Docker и сети:"
-echo "--------------------------------------------------------------------------------"
-if command -v docker >/dev/null 2>&1; then
-  echo "Docker версия: $(docker --version)"
-  if docker network ls | grep -q "dokploy-network"; then
-    echo "Сеть 'dokploy-network': ✅ Создана"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FAILURES=0
+run() { timeout --signal=TERM --kill-after=2s 15s "$@"; }
+pass() { printf 'PASS %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
+check() {
+  local label="$1"
+  shift
+  if run "$@" >/dev/null 2>&1; then pass "$label"; else fail "$label"; fi
+}
+http_check() {
+  local label="$1" allowed="$2" status
+  shift 2
+  if status=$(run "$@" 2>/dev/null) && [[ " $allowed " == *" $status "* ]]; then
+    pass "$label (HTTP $status)"
   else
-    echo "Сеть 'dokploy-network': ⚠️ Не найдена (запустите ./setup.sh)"
+    fail "$label (HTTP ${status:-unavailable}; expected $allowed)"
   fi
-  if docker network inspect data-app >/dev/null 2>&1; then
-    echo "Сеть 'data-app': ✅ Создана; проверьте членство приложения через docker network inspect"
+}
+fresh_backup() {
+  local pattern="$1" label="$2" file newest=0 modified now
+  now=$(date +%s)
+  for file in "$ROOT_DIR"/backups/backup_*"$pattern"; do
+    [ -f "$file" ] || continue
+    modified=$(stat -c %Y "$file") || continue
+    [ "$modified" -le "$now" ] || continue
+    if [ "$modified" -gt "$newest" ]; then newest="$modified"; fi
+  done
+  if [ "$newest" -gt 0 ] && [ "$((now - newest))" -le 93600 ]; then
+    pass "$label (less than 26 hours old)"
   else
-    echo "Сеть 'data-app': ❌ Не найдена"
+    fail "$label (no completed copy in the last 26 hours)"
   fi
+}
+
+echo 'Server diagnostics (read-only; each external probe is bounded to 15 seconds)'
+uname -srm
+run uptime || fail 'System uptime unavailable'
+run free -h || fail 'Memory statistics unavailable'
+run df -h / || fail 'Disk statistics unavailable'
+
+if UFW_STATUS=$(run ufw status 2>/dev/null) && [[ "$UFW_STATUS" == *'Status: active'* ]]; then
+  pass 'UFW active'
 else
-  echo "❌ Docker не установлен!"
+  fail 'UFW inactive or unreadable'
 fi
+check 'Fail2Ban sshd jail' fail2ban-client status sshd
+check 'Docker daemon' docker info
+check 'Dokploy network' docker network inspect dokploy-network
+check 'Application data network' docker network inspect data-app
+run docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' || fail 'Container inventory'
+run docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' || fail 'Container metrics'
 
-# 4. Состояние контейнеров
-echo ""
-echo "📦 [4/5] Статус контейнеров:"
-echo "--------------------------------------------------------------------------------"
-docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || echo "Docker не запущен."
-
-echo ""
-echo "Потребление оперативной памяти контейнерами:"
-docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}\t{{.MemPerc}}" 2>/dev/null || true
-
-# 5. Проверка доступности сервисов
-echo ""
-echo "🔌 [5/5] Проверка ключевых сервисов:"
-echo "--------------------------------------------------------------------------------"
-
-# PostgreSQL
-if docker exec data-postgres pg_isready -U postgres >/dev/null 2>&1; then
-  echo "🐘 PostgreSQL:   ✅ Работает и принимает соединения"
+check 'PostgreSQL authenticated query' docker exec data-postgres sh -ec \
+  'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -h 127.0.0.1 -U "$POSTGRES_USER" -d "${POSTGRES_DB:-postgres}" -v ON_ERROR_STOP=1 -At -c "SELECT 1"'
+if REDIS_PONG=$(run docker exec data-redis sh -ec 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping' 2>/dev/null) && [ "$REDIS_PONG" = PONG ]; then
+  pass 'Redis authenticated PONG'
 else
-  echo "🐘 PostgreSQL:   ❌ Не отвечает"
+  fail 'Redis authentication or availability'
+fi
+http_check 'RustFS readiness' '200' docker exec data-rustfs curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/health/ready
+http_check 'WhoDB HTTP' '200 301 302 303 307 308' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/
+http_check 'Stalwart liveness' '200' docker exec data-stalwart curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/live
+check 'Bulwark health endpoint' docker exec data-bulwark wget --no-verbose --timeout=8 --tries=1 --spider http://127.0.0.1:3000/api/health
+http_check 'Dokploy HTTP' '200 301 302 303 307 308' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/
+check 'GOST SOCKS5 listener (not an authentication test)' docker exec data-proxy nc -z -w 5 127.0.0.1 1080
+check 'GOST HTTP listener (not an authentication test)' docker exec data-proxy nc -z -w 5 127.0.0.1 1081
+
+check 'Backup timer active' systemctl is-active --quiet data-backup.timer
+fresh_backup .bytes 'Local backup'
+fresh_backup .offsite-ok 'Verified offsite backup'
+if BACKUP_RESULT=$(run systemctl show -p Result --value data-backup.service 2>/dev/null) && [ "$BACKUP_RESULT" = success ]; then
+  pass 'Last backup service result'
+else
+  fail "Last backup service result: ${BACKUP_RESULT:-unavailable}"
+fi
+if grep -qE '^BACKUP_REMOTE_HOST=.+$|^BACKUP_EXTERNAL_S3_BUCKET=.+$' "$ROOT_DIR/.env" 2>/dev/null; then
+  pass 'Offsite destination configured (delivery checked separately)'
+else
+  fail 'Offsite destination missing'
 fi
 
-# Redis (пароль остаётся внутри переменных контейнера)
-REDIS_PONG=$(docker exec data-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping' 2>/dev/null || true)
-
-if [ "$REDIS_PONG" = "PONG" ]; then
-  echo "⚡ Redis:        ✅ Работает и авторизован (PONG)"
-elif docker exec data-redis redis-cli ping 2>&1 | grep -q "NOAUTH"; then
-  echo "⚡ Redis:        ✅ Работает (требует пароль, защищен)"
-else
-  echo "⚡ Redis:        ❌ Не отвечает"
-fi
-
-# S3 (RustFS)
-if docker exec data-rustfs curl -fsS http://127.0.0.1:9000/health/ready >/dev/null 2>&1; then
-  echo "🪣 RustFS S3:    ✅ S3 API отвечает"
-else
-  echo "🪣 RustFS S3:    ⚠️ Проверьте статус контейнера data-rustfs"
-fi
-
-# WhoDB
-if curl -s -I http://127.0.0.1:8080/ 2>/dev/null | grep -qi "HTTP"; then
-  echo "🔍 WhoDB:        ✅ Панель доступна на порту 8080"
-else
-  echo "🔍 WhoDB:        ⚠️ Порт 8080 не отвечает (проверьте 'docker ps | grep whodb')"
-fi
-
-# Stalwart Mail Server
-if docker exec data-stalwart curl -fsS http://127.0.0.1:8080/healthz/live >/dev/null 2>&1; then
-  echo "✉️ Stalwart:      ✅ Почтовый сервер активен и здоров (/healthz/live)"
-elif docker ps --format '{{.Names}}' | grep -q "data-stalwart"; then
-  echo "✉️ Stalwart:      ⚠️ Контейнер запущен, статус инициализации проверяется"
-else
-  echo "✉️ Stalwart:      ❌ Контейнер не запущен"
-fi
-
-# Bulwark Webmail
-if docker exec data-bulwark wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
-  echo "🌐 Bulwark Web:   ✅ Веб-почта активна и отвечает (/api/health)"
-elif docker ps --format '{{.Names}}' | grep -q "data-bulwark"; then
-  echo "🌐 Bulwark Web:   ⚠️ Контейнер запущен, статус инициализации проверяется"
-else
-  echo "🌐 Bulwark Web:   ❌ Контейнер не запущен"
-fi
-
-# Backup Service
-BACKUP_DIR="$(cd "$(dirname "$0")/.." && pwd)/backups"
-LATEST_BACKUP=$(ls -t "$BACKUP_DIR"/backup_*.bytes 2>/dev/null | head -n 1)
-LATEST_OFFSITE=$(ls -t "$BACKUP_DIR"/backup_*.offsite-ok 2>/dev/null | head -n 1)
-NOW=$(date +%s)
-if ! systemctl is-active --quiet data-backup.timer; then
-  echo "💾 Backup:       ❌ Таймер data-backup.timer не активен"
-else
-  echo "💾 Backup:       ✅ Таймер data-backup.timer активен"
-fi
-if [ -z "$LATEST_BACKUP" ] || [ "$(( NOW - $(stat -c %Y "$LATEST_BACKUP") ))" -gt 93600 ]; then
-  echo "💾 Backup:       ⚠️ Нет полного локального набора за последние 26 часов"
-else
-  echo "💾 Backup:       ✅ Локальный набор моложе 26 часов"
-fi
-if [ -z "$LATEST_OFFSITE" ] || [ "$(( NOW - $(stat -c %Y "$LATEST_OFFSITE") ))" -gt 93600 ]; then
-  echo "💾 Backup:       ⚠️ Нет подтверждённой внешней копии за последние 26 часов"
-else
-  echo "💾 Backup:       ✅ Внешняя копия проверена за последние 26 часов"
-fi
-if systemctl is-failed --quiet data-backup.service; then
-  echo "💾 Backup:       ⚠️ Последний запуск data-backup.service завершился с ошибкой"
-fi
-if ! grep -qE '^BACKUP_REMOTE_HOST=.+$|^BACKUP_EXTERNAL_S3_BUCKET=.+$' "$(dirname "$BACKUP_DIR")/.env" 2>/dev/null; then
-  echo "💾 Backup:       ⚠️ Внешнее хранилище не настроено"
-fi
-
-# Dokploy
-if curl -s -I http://127.0.0.1:3000/ 2>/dev/null | grep -q "HTTP"; then
-  echo "🚀 Dokploy:      ✅ Панель доступна на порту 3000"
-else
-  echo "🚀 Dokploy:      ℹ️ Порт 3000 не отвечает локально (проверьте 'docker ps | grep dokploy')"
-fi
-
-# GOST Forward Proxy
-if docker exec data-proxy nc -z 127.0.0.1 1080 >/dev/null 2>&1; then
-  echo "🛡️ GOST Proxy:    ✅ Прокси активен (порты 1080/auto, 1081/http)"
-elif docker ps --format '{{.Names}}' | grep -q "data-proxy"; then
-  echo "🛡️ GOST Proxy:    ⚠️ Контейнер запущен, проверяется статус"
-else
-  echo "🛡️ GOST Proxy:    ❌ Контейнер не запущен"
-fi
-
-# Почтовые порты
-echo ""
-echo "📬 Почтовые порты (Stalwart):"
-for PORT_INFO in "25:SMTP" "465:SMTPS" "587:Submission" "993:IMAPS" "4190:ManageSieve"; do
-  PORT=$(echo "$PORT_INFO" | cut -d: -f1)
-  DESC=$(echo "$PORT_INFO" | cut -d: -f2)
-  if docker port data-stalwart "$PORT" >/dev/null 2>&1; then
-    echo "  • Порт ${PORT} (${DESC}): ✅ Привязан ($(docker port data-stalwart "$PORT" | tr '\n' ' '))"
-  else
-    echo "  • Порт ${PORT} (${DESC}): ⚠️ Не привязан к контейнеру data-stalwart"
-  fi
+for PORT in 25 465 587 993 4190; do
+  check "Stalwart port $PORT published (not an external reachability test)" docker port data-stalwart "$PORT"
 done
-
-# Прокси порты
-echo ""
-echo "🛡️ Порты форвард-прокси (GOST):"
-for PORT_INFO in "1080:Auto SOCKS5/HTTP" "1081:HTTP CONNECT"; do
-  PORT=$(echo "$PORT_INFO" | cut -d: -f1)
-  DESC=$(echo "$PORT_INFO" | cut -d: -f2)
-  if docker port data-proxy "$PORT" >/dev/null 2>&1; then
-    echo "  • Порт ${PORT} (${DESC}): ✅ Привязан ($(docker port data-proxy "$PORT" | tr '\n' ' '))"
-  else
-    echo "  • Порт ${PORT} (${DESC}): ⚠️ Не привязан к контейнеру data-proxy"
-  fi
+for PORT in 1080 1081; do
+  check "GOST port $PORT published" docker port data-proxy "$PORT"
 done
-
-echo ""
-echo "================================================================================"
-echo "Диагностика завершена."
-echo "================================================================================"
+printf 'Diagnostics finished: %s failed check(s).\n' "$FAILURES"
+[ "$FAILURES" -eq 0 ]

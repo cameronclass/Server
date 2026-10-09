@@ -2,8 +2,12 @@
 set -euo pipefail
 
 BUCKET_NAME="${1:-}"
-if [ "$#" -ne 1 ] || [ "${#BUCKET_NAME}" -lt 3 ] || [ "${#BUCKET_NAME}" -gt 63 ] || ! [[ "$BUCKET_NAME" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ ]]; then
+if [ "$#" -ne 1 ] || [ "${#BUCKET_NAME}" -lt 3 ] || [ "${#BUCKET_NAME}" -gt 63 ] || ! [[ "$BUCKET_NAME" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ ]] || [[ "$BUCKET_NAME" == *..* ]] || [[ "$BUCKET_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Usage: $0 <lowercase-bucket-name>" >&2
+  exit 1
+fi
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run with sudo: this helper needs access to Docker." >&2
   exit 1
 fi
 if ! docker ps --format '{{.Names}}' | grep -qx 'data-backup'; then

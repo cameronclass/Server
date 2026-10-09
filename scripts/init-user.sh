@@ -1,116 +1,108 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-# ==============================================================================
-# Создание администратора и хард-настройка SSH (init-user.sh)
-# ==============================================================================
-
+# Provision access first. Harden only from the verified administrator's session.
 if [ "$EUID" -ne 0 ]; then
-  echo "❌ Этот скрипт должен быть запущен с правами root!"
+  echo 'Run with sudo/root.' >&2
   exit 1
 fi
+for dependency in sshd ssh-keygen sudo visudo python3; do
+  command -v "$dependency" >/dev/null || { echo "Missing prerequisite: $dependency" >&2; exit 1; }
+done
 
-USERNAME="${1:-}"
-SSH_PUB_KEY="${2:-}"
-
+MODE=provision
+if [ "${1:-}" = --harden ]; then MODE=harden; shift; fi
+USERNAME=${1:-}
 if [ -z "$USERNAME" ]; then
-  read -r -p "Введите имя нового администратора [по умолчанию: admin]: " USERNAME
-  USERNAME="${USERNAME:-admin}"
+  read -r -p 'Administrator username [admin]: ' USERNAME
+  USERNAME=${USERNAME:-admin}
+fi
+[[ "$USERNAME" != root && "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo 'Invalid administrator username.' >&2; exit 1; }
+
+workdir=$(mktemp -d)
+trap 'rm -rf "$workdir"' EXIT
+if [ "$MODE" = provision ]; then
+  SSH_PUB_KEY=${2:-}
+  if [ -z "$SSH_PUB_KEY" ]; then read -r -p 'Public SSH key: ' SSH_PUB_KEY; fi
+  [[ "$SSH_PUB_KEY" != *$'\n'* && "$SSH_PUB_KEY" != *$'\r'* ]] || { echo 'Provide exactly one SSH key.' >&2; exit 1; }
+  [[ "$SSH_PUB_KEY" =~ ^(ssh-|ecdsa-|sk-)[^[:space:]]+[[:space:]] ]] || { echo 'Provide a plain public key without authorized_keys options.' >&2; exit 1; }
+  printf '%s\n' "$SSH_PUB_KEY" > "$workdir/key.pub"
+  ssh-keygen -l -f "$workdir/key.pub" >/dev/null || { echo 'Invalid SSH public key; nothing changed.' >&2; exit 1; }
+  printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$USERNAME" > "$workdir/sudoers"
+  visudo -cf "$workdir/sudoers" >/dev/null
+  if ! id "$USERNAME" >/dev/null 2>&1; then adduser --disabled-password --gecos '' "$USERNAME"; fi
+  USER_HOME=$(getent passwd "$USERNAME" | cut -d: -f6)
+  USER_GROUP=$(id -gn "$USERNAME")
+  [[ "$USER_HOME" = /* && "$USER_HOME" != / && ! -L "$USER_HOME/.ssh" && ! -L "$USER_HOME/.ssh/authorized_keys" ]] || { echo 'Unsafe administrator home or SSH path.' >&2; exit 1; }
+  usermod -aG sudo "$USERNAME"
+  install -m 440 "$workdir/sudoers" "/etc/sudoers.d/90-${USERNAME}"
+  install -d -m 700 -o "$USERNAME" -g "$USER_GROUP" "$USER_HOME/.ssh"
+  touch "$USER_HOME/.ssh/authorized_keys"
+  grep -Fqx -- "$SSH_PUB_KEY" "$USER_HOME/.ssh/authorized_keys" || printf '%s\n' "$SSH_PUB_KEY" >> "$USER_HOME/.ssh/authorized_keys"
+  chmod 600 "$USER_HOME/.ssh/authorized_keys"
+  chown "$USERNAME:$USER_GROUP" "$USER_HOME/.ssh/authorized_keys"
+  printf 'Keep this session open. Log in as %s with the new key in a second terminal.\n' "$USERNAME"
+  printf 'From that verified session run: sudo %q --harden %q\n' "$0" "$USERNAME"
+  exit 0
 fi
 
-if [ -z "$SSH_PUB_KEY" ]; then
-  echo ""
-  echo "Вставьте ваш публичный ключ SSH (начинается с ssh-ed25519 или ssh-rsa):"
-  read -r SSH_PUB_KEY
+# SUDO_USER ties the destructive stage to the administrator who tested access.
+[[ "${SUDO_USER:-}" = "$USERNAME" ]] || { echo "Run --harden via sudo from the verified $USERNAME login, keeping the original session open." >&2; exit 1; }
+SSHD_CONFIG=/etc/ssh/sshd_config
+sshd -t
+# Do not flatten connection-specific policy. Includes are resolved like sshd,
+# including nested files and paths outside sshd_config.d.
+python3 - "$SSHD_CONFIG" <<'PY'
+import glob, pathlib, shlex, sys
+
+def inspect(path, depth=0):
+    if depth > 16:
+        raise SystemExit('SSH Include depth exceeded; review manually.')
+    for line in pathlib.Path(path).read_text().splitlines():
+        parts = shlex.split(line, comments=True)
+        if not parts:
+            continue
+        parts = parts[0].split('=', 1) + parts[1:]
+        directive = parts[0].lower()
+        if directive == 'match':
+            raise SystemExit(f'SSH Match policy in {path}; manual hardening required, nothing changed.')
+        if directive == 'include':
+            for pattern in parts[1:]:
+                if not pathlib.Path(pattern).is_absolute():
+                    pattern = '/etc/ssh/' + pattern
+                for child in sorted(glob.glob(pattern)):
+                    inspect(child, depth + 1)
+inspect(sys.argv[1])
+PY
+
+cat > "$workdir/sshd_config" <<'CONFIG'
+# BEGIN server-template hardening
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+X11Forwarding no
+MaxAuthTries 4
+# END server-template hardening
+CONFIG
+sed '/^# BEGIN server-template hardening$/,/^# END server-template hardening$/d' "$SSHD_CONFIG" >> "$workdir/sshd_config"
+sshd -t -f "$workdir/sshd_config"
+effective=$(sshd -T -f "$workdir/sshd_config")
+for expected in 'permitrootlogin no' 'passwordauthentication no' 'kbdinteractiveauthentication no' 'authenticationmethods publickey' 'pubkeyauthentication yes' 'x11forwarding no' 'maxauthtries 4'; do
+  grep -Fxq "$expected" <<< "$effective" || { echo "Effective SSH setting failed: $expected" >&2; exit 1; }
+done
+if systemctl is-active --quiet ssh; then SSH_SERVICE=ssh
+elif systemctl is-active --quiet sshd; then SSH_SERVICE=sshd
+else echo 'No active SSH service; nothing changed.' >&2; exit 1
 fi
-if [ "$USERNAME" = root ] || ! [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]*$ ]] || ! [[ "$SSH_PUB_KEY" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256)[[:space:]]+[A-Za-z0-9+/=]+([[:space:]].*)?$ ]]; then
-  echo "❌ Неверное имя пользователя или формат публичного SSH-ключа."
+cp -p "$SSHD_CONFIG" "$workdir/original"
+cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.backup_$(date +%Y%m%d%H%M%S)"
+install -m 600 "$workdir/sshd_config" "$SSHD_CONFIG"
+if ! systemctl reload "$SSH_SERVICE"; then
+  cp -p "$workdir/original" "$SSHD_CONFIG"
+  systemctl reload "$SSH_SERVICE" || true
+  echo 'SSH reload failed; original configuration restored.' >&2
   exit 1
 fi
-
-echo ""
-echo "🚀 Создание пользователя '${USERNAME}'..."
-
-# 1. Создание пользователя
-if id "$USERNAME" >/dev/null 2>&1; then
-  echo "ℹ️ Пользователь '${USERNAME}' уже существует, обновляю права..."
-else
-  adduser --disabled-password --gecos "" "$USERNAME"
-  echo "✅ Пользователь '${USERNAME}' создан."
-fi
-
-# 2. Добавление в группу sudo
-usermod -aG sudo "$USERNAME"
-
-# Настройка sudo без постоянного ввода пароля (для удобства деплоя и автоматизации)
-echo "$USERNAME ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-${USERNAME}"
-chmod 440 "/etc/sudoers.d/90-${USERNAME}"
-
-# 3. Установка SSH ключа
-USER_HOME=$(getent passwd "$USERNAME" | cut -d: -f6)
-USER_SSH_DIR="${USER_HOME}/.ssh"
-mkdir -p "$USER_SSH_DIR"
-touch "${USER_SSH_DIR}/authorized_keys"
-grep -Fqx -- "$SSH_PUB_KEY" "${USER_SSH_DIR}/authorized_keys" || printf '%s\n' "$SSH_PUB_KEY" >> "${USER_SSH_DIR}/authorized_keys"
-chmod 700 "$USER_SSH_DIR"
-chmod 600 "${USER_SSH_DIR}/authorized_keys"
-chown -R "${USERNAME}:${USERNAME}" "$USER_SSH_DIR"
-
-echo "✅ SSH-ключ успешно установлен для '${USERNAME}'."
-
-# 4. Харденинг SSH конфигурации
-echo ""
-echo "🔒 Защита SSH-сервера (отключение входа по паролям и root)..."
-
-SSHD_CONFIG="/etc/ssh/sshd_config"
-# Бэкап конфига
-cp "$SSHD_CONFIG" "${SSHD_CONFIG}.backup_$(date +%Y%m%d%H%M%S)"
-
-# Настройка параметров
-ensure_sshd_param() {
-  local param="$1"
-  local val="$2"
-  if grep -qE "^[#]*\s*${param}\s+" "$SSHD_CONFIG"; then
-    sed -i -E "s/^[#]*\s*${param}\s+.*/${param} ${val}/" "$SSHD_CONFIG"
-  else
-    echo "${param} ${val}" >> "$SSHD_CONFIG"
-  fi
-}
-
-ensure_sshd_param "PermitRootLogin" "no"
-ensure_sshd_param "PasswordAuthentication" "no"
-ensure_sshd_param "KbdInteractiveAuthentication" "no"
-ensure_sshd_param "PubkeyAuthentication" "yes"
-ensure_sshd_param "X11Forwarding" "no"
-ensure_sshd_param "MaxAuthTries" "4"
-
-# sshd_config.d загружается до основных правил на Ubuntu. Проверяем итоговую конфигурацию.
-if ! sshd -t || [ "$(sshd -T | awk '$1 == "passwordauthentication" {print $2; exit}')" != "no" ] || [ "$(sshd -T | awk '$1 == "permitrootlogin" {print $2; exit}')" != "no" ]; then
-  echo "❌ SSH-конфигурация не прошла проверку; служба не перезапущена."
-  exit 1
-fi
-
-# 5. Перезапуск SSH
-if systemctl is-active --quiet ssh; then
-  systemctl restart ssh
-elif systemctl is-active --quiet sshd; then
-  systemctl restart sshd
-else
-  service ssh restart || service sshd restart
-fi
-
-SERVER_IP=$(curl -s --connect-timeout 3 https://api.ipify.org || hostname -I | awk '{print $1}')
-
-echo ""
-echo "================================================================================"
-echo "🎉 ПОЛЬЗОВАТЕЛЬ '${USERNAME}' НАСТРОЕН, SSH ЗАЩИЩЕН!"
-echo "================================================================================"
-echo ""
-echo "⚠️  КРИТИЧЕСКИ ВАЖНО: НЕ ЗАКРЫВАЙТЕ ЭТО ОКНО ТЕРМИНАЛА!"
-echo ""
-echo "Откройте НОВУЮ вкладку на вашем компьютере и проверьте вход:"
-echo "👉 ssh ${USERNAME}@${SERVER_IP}"
-echo ""
-echo "Если вход по ключу прошел успешно — сервер защищен, старое окно можно закрыть."
-echo "Все дальнейшие действия выполняйте под пользователем: ${USERNAME}"
-echo "================================================================================"
+echo 'SSH requires public keys; root login is disabled. Keep the original session open until a new login succeeds.'

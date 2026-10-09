@@ -18,3 +18,7 @@ backup/ssh/*
 .DS_Store
 Thumbs.db
 *.log
+
+# Python regression-test cache
+__pycache__/
+*.pyc

@@ -6,12 +6,16 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT_DIR"
 BACKUPS_DIR="$ROOT_DIR/backups"
 TARGET_FILE=${1:-}
-stopped_services=()
-workdir=$(mktemp -d)
+exec 9>"${SERVER_BACKUP_LOCK_FILE:-/run/lock/server-backup.lock}"
+flock -n 9 || { echo 'Backup or restore is already running' >&2; exit 1; }
+restore_container=''
+workdir=$(mktemp -d "${TMPDIR:-/tmp}/server-restore.XXXXXX")
 s3_stage=
 cleanup() {
-  if ((${#stopped_services[@]})); then
-    docker compose -f "$ROOT_DIR/docker-compose.yml" start "${stopped_services[@]}" || true
+  status=$?
+  if [[ "$status" != 0 && -n "$restore_container" ]]; then
+    docker stop "$restore_container" >/dev/null || true
+    echo "Restore failed; isolated target $restore_container retained for inspection." >&2
   fi
   rm -rf "$workdir"
   if [[ -n "$s3_stage" ]]; then rm -rf "$s3_stage"; fi
@@ -50,12 +54,16 @@ case "$name" in
     fi
     ;;
   *.tar.gz)
-    tar -tzf "$source" > "$workdir/members"
-    while IFS= read -r member; do
-      case "$member" in
-        /*|../*|*/../*|*/..) echo "Unsafe archive member: $member" >&2; exit 1 ;;
-      esac
-    done < "$workdir/members"
+    # Config archives are extracted on the host: reject link/device entries as
+    # well as traversal before any extraction or container creation.
+    python3 - "$source" <<'PY_ARCHIVE'
+import pathlib, sys, tarfile
+with tarfile.open(sys.argv[1], "r:gz") as archive:
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            raise SystemExit("Unsafe archive member: " + member.name)
+PY_ARCHIVE
     ;;
   *.rdb)
     [[ "$(head -c 5 "$source")" == REDIS ]] || { echo 'Invalid Redis RDB header' >&2; exit 1; }
@@ -67,91 +75,94 @@ printf 'Verified archive: %s\n' "$name"
 read -r -p "Restore this archive? Type yes: " answer
 [[ "$answer" == yes ]] || exit 0
 
-compose() { docker compose -f "$ROOT_DIR/docker-compose.yml" "$@"; }
-stop_services() {
-  local service id
-  stopped_services=()
-  for service in "$@"; do
-    id=$(compose ps -q "$service")
-    if [[ -n "$id" && $(docker inspect -f '{{.State.Running}}' "$id") == true ]]; then
-      stopped_services+=("$service")
-    fi
-  done
-  if ((${#stopped_services[@]})); then
-    compose stop "${stopped_services[@]}"
-  fi
+# Every data restore uses a new target. Cutover is a separate operator action.
+target=${2:-restore-$(date +%Y%m%d%H%M%S)-$$}
+[[ "$target" =~ ^(restore|audit)-[a-zA-Z0-9_-]+$ && ${#target} -le 60 ]] || {
+  echo 'Target must be a new restore-* or audit-* name (maximum 60 characters)' >&2; exit 1;
 }
-start_services() {
-  if ((${#stopped_services[@]})); then
-    compose start "${stopped_services[@]}"
+new_volume() {
+  if docker volume inspect "$target" >/dev/null 2>&1 || docker container inspect "$target" >/dev/null 2>&1; then
+    echo "Target already exists: $target" >&2; exit 1
   fi
-  stopped_services=()
+  docker volume create --label server.restore=true "$target" >/dev/null
 }
-
+service_image() {
+  docker compose -f "$ROOT_DIR/docker-compose.yml" config --format json | \
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$1"
+}
 restore_volume() {
-  local volume=$1
-  shift
-  stop_services "$@"
-  docker run --rm -v "$volume:/target" -v "$source:/archive:ro" alpine:3.22 sh -eu -c '
-    umask 077
-    [ ! -e /target/.restore-new ] && [ ! -e /target/.restore-old ] || {
-      echo "Previous restore staging exists; inspect volume before retry" >&2; exit 1;
-    }
-    mkdir /target/.restore-new /target/.restore-old
-    trap "rm -rf /target/.restore-new /target/.restore-old" EXIT
-    tar -xzf /archive -C /target/.restore-new
-    swapped=0
-    rollback() {
-      [ "$swapped" -eq 1 ] || return 0
-      for item in /target/* /target/.[!.]* /target/..?*; do
-        [ -e "$item" ] || [ -L "$item" ] || continue
-        case "$item" in /target/.restore-new|/target/.restore-old) continue ;; esac
-        mv "$item" /target/.restore-new/
-      done
-      for item in /target/.restore-old/* /target/.restore-old/.[!.]* /target/.restore-old/..?*; do
-        { [ -e "$item" ] || [ -L "$item" ]; } && mv "$item" /target/ || true
-      done
-    }
-    trap rollback EXIT
-    swapped=1
-    for item in /target/* /target/.[!.]* /target/..?*; do
-      [ -e "$item" ] || [ -L "$item" ] || continue
-      case "$item" in /target/.restore-new|/target/.restore-old) continue ;; esac
-      mv "$item" /target/.restore-old/
-    done
-    for item in /target/.restore-new/* /target/.restore-new/.[!.]* /target/.restore-new/..?*; do
-      { [ -e "$item" ] || [ -L "$item" ]; } && mv "$item" /target/ || true
-    done
-    rmdir /target/.restore-new
-    trap - EXIT
-  '
-  start_services
-  echo "Previous volume data retained in ${volume}:/target/.restore-old for manual rollback."
+  new_volume
+  docker run --rm --network none -v "$target:/target" -v "$source:/archive:ro" alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 \
+    sh -ec 'tar -xzf /archive -C /target'
+  echo "Restored into new volume $target. Existing mail volumes are unchanged."
 }
 
 case "$name" in
-  pg_all_databases_*.sql.gz)
-    echo 'Full-cluster restore requires an empty isolated PostgreSQL cluster. No live data changed.' >&2
-    exit 1
-    ;;
-  db_*.sql.gz)
-    db=${name#db_}
-    db=${db%_????-??-??_??-??-??.sql.gz}
-    [[ "$db" =~ ^[a-z_][a-z0-9_]*$ ]] || { echo 'Unsafe database name' >&2; exit 1; }
-    staging_db="restore_${db:0:30}_$(date +%s)"
-    docker exec data-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE \"$staging_db\""
-    gzip -dc "$source" | docker exec -i data-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d "$staging_db"
-    echo "Restored into staging database $staging_db. Inspect it before manual cutover."
+  pg_all_databases_*.sql.gz|db_*.sql.gz)
+    image=${RESTORE_POSTGRES_IMAGE:-$(service_image postgres)}
+    new_volume
+    admin="restore_admin_$(date +%s)_$$"
+    password=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+    docker run -d --name "$target" --network none \
+      -e POSTGRES_USER="$admin" -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=postgres \
+      -v "$target:/var/lib/postgresql/data" "$image" >/dev/null
+    restore_container=$target
+    ready=0
+    for ((attempt=0; attempt<60; attempt++)); do
+      if docker exec "$target" pg_isready -h 127.0.0.1 -U "$admin" -d postgres >/dev/null 2>&1; then ready=1; break; fi
+      sleep 1
+    done
+    [[ "$ready" == 1 ]] || { echo 'Isolated PostgreSQL did not become ready' >&2; exit 1; }
+    gzip -dc "$source" | docker exec -i "$target" psql -X -v ON_ERROR_STOP=1 -U "$admin" -d postgres
+    docker exec "$target" psql -X -v ON_ERROR_STOP=1 -U "$admin" -d postgres -c '\l'
+    echo "Restored into isolated container/volume $target. Inspect with: docker exec -it $target psql -U $admin -d postgres"
     ;;
   redis_*.rdb)
-    echo 'Redis RDB checksum and header verified. Automatic restore requires a validated RDB-to-AOF procedure for this Redis image; no live data changed.' >&2
-    exit 1
+    image=${RESTORE_REDIS_IMAGE:-$(service_image redis)}
+    new_volume
+    docker run --rm --network none -v "$target:/data" -v "$source:/archive:ro" "$image" sh -ec '
+      redis-check-rdb /archive
+      cp /archive /data/dump.rdb
+      printf "bind 127.0.0.1\ndir /data\nsave \"\"\nappendonly no\n" > /data/redis.conf
+      chown -R redis:redis /data
+    '
+    docker run -d --name "$target" --network none -v "$target:/data" "$image" redis-server /data/redis.conf >/dev/null
+    restore_container=$target
+    ready=0
+    for ((attempt=0; attempt<60; attempt++)); do
+      if docker exec "$target" redis-cli ping 2>/dev/null | grep -qx PONG; then ready=1; break; fi
+      sleep 1
+    done
+    [[ "$ready" == 1 ]] || { echo 'Isolated Redis did not become ready' >&2; exit 1; }
+    docker exec "$target" redis-cli CONFIG SET appendonly yes | grep -qx OK
+    ready=0
+    for ((attempt=0; attempt<60; attempt++)); do
+      info=$(docker exec "$target" redis-cli INFO persistence)
+      if grep -q 'aof_rewrite_in_progress:0' <<< "$info" && grep -q 'aof_last_bgrewrite_status:ok' <<< "$info"; then ready=1; break; fi
+      sleep 1
+    done
+    [[ "$ready" == 1 ]] || { echo 'Redis AOF rewrite did not complete' >&2; exit 1; }
+    # Persist only our AOF switch. CONFIG REWRITE also writes auto-loaded module
+    # directives, which the Redis image adds again on restart.
+    docker exec "$target" sh -ec 'sed -i "s/^appendonly no$/appendonly yes/" /data/redis.conf'
+    docker restart "$target" >/dev/null
+    ready=0
+    for ((attempt=0; attempt<60; attempt++)); do
+      if docker exec "$target" redis-cli ping 2>/dev/null | grep -qx PONG; then ready=1; break; fi
+      sleep 1
+    done
+    [[ "$ready" == 1 ]] || { echo 'Restored Redis did not restart with AOF' >&2; exit 1; }
+    docker exec "$target" redis-cli DBSIZE
+    echo "Restored into isolated container/volume $target with AOF enabled. Existing Redis is unchanged."
     ;;
-  mail_stalwart_etc_*.tar.gz) restore_volume data-stalwart-etc stalwart ;;
-  mail_stalwart_data_*.tar.gz) restore_volume data-stalwart-data stalwart bulwark ;;
-  mail_bulwark_settings_*.tar.gz) restore_volume data-bulwark-settings bulwark ;;
-  mail_bulwark_admin_state_*.tar.gz) restore_volume data-bulwark-admin-state bulwark ;;
-  mail_bulwark_admin_*.tar.gz) restore_volume data-bulwark-admin bulwark ;;
+  mail_*.tar.gz) restore_volume ;;
+  config_*.tar.gz)
+    destination="$BACKUPS_DIR/restored-config/$target"
+    [[ ! -e "$destination" ]] || { echo 'Recovery directory already exists' >&2; exit 1; }
+    mkdir -p "$destination"
+    tar -xzf "$source" -C "$destination"
+    echo "Recovered configuration into $destination; inspect before copying to a server."
+    ;;
   s3_bucket_*.tar.gz)
     bucket=${name#s3_bucket_}
     bucket=${bucket%_????-??-??_??-??-??.tar.gz}

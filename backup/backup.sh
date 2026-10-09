@@ -16,6 +16,7 @@ BACKUP_DIR=/backups
 STEP=preflight
 STAGING="${BACKUP_DIR}/.staging-${DATE}"
 local_complete=0
+keep_count=${KEEP_COUNT:-7}
 mkdir -p "$BACKUP_DIR"
 
 notify() {
@@ -34,7 +35,7 @@ rotate_local() {
 }
 finish() {
   status=$?
-  rm -rf "$STAGING"
+  if [ "$mode" = backup ] || [ "$status" -ne 0 ]; then rm -rf "$STAGING"; fi
   rm -f "$BACKUP_DIR"/*_"$DATE".sql.gz "$BACKUP_DIR"/*_"$DATE".tar.gz "$BACKUP_DIR"/*_"$DATE".rdb
   if [ "$local_complete" -eq 0 ]; then
     rm -f "$BACKUP_DIR"/*_"$DATE".*.age "$BACKUP_DIR"/*_"$DATE".*.age.sha256
@@ -47,30 +48,43 @@ finish() {
   fi
 }
 [ ! -e "${BACKUP_DIR}/backup_${DATE}.bytes" ] || { echo 'Backup run already exists' >&2; exit 1; }
-if [ "$mode" = backup ]; then trap finish EXIT; fi
+trap finish EXIT
 [ -n "${BACKUP_AGE_RECIPIENT:-}" ] || { echo 'BACKUP_AGE_RECIPIENT is required' >&2; exit 1; }
 remote_path=${BACKUP_REMOTE_PATH:-/srv/backups/data-server}
 case "$remote_path" in /*) ;; *) echo 'BACKUP_REMOTE_PATH must be absolute' >&2; exit 1 ;; esac
 case "$remote_path" in *[!a-zA-Z0-9_./-]*|*..*) echo 'Unsafe BACKUP_REMOTE_PATH' >&2; exit 1 ;; esac
 
-# Reserve twice the space used by the last run, with a 2 GiB floor.
-# ponytail: sudden data growth can exceed this estimate; use source-size quotas if needed.
-previous=0
-last_size=$(ls -t "$BACKUP_DIR"/backup_*.bytes 2>/dev/null | head -n 1 || true)
-[ -z "$last_size" ] || previous=$(cat "$last_size")
-case "$previous" in *[!0-9]*|'') previous=0 ;; esac
-minimum=$((2 * 1024 * 1024 * 1024))
-needed=$((previous * 2))
-[ "$needed" -ge "$minimum" ] || needed=$minimum
-free=$(( $(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}') * 1024 ))
-[ "$free" -ge "$needed" ] || { echo "Insufficient backup disk space: ${free} free, ${needed} required" >&2; exit 1; }
+# Reserve uncompressed staging plus archive/encryption overhead, not compressed history.
+# This is a current-size estimate; concurrent growth still needs host disk monitoring.
+export PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+export AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}"
+export AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY:?S3_SECRET_KEY is required}"
+export AWS_DEFAULT_REGION=us-east-1
+pg_port=${POSTGRES_PORT:-5432}
+s3_url=${S3_ENDPOINT:-http://rustfs:9000}
+if [ "$mode" = preflight ]; then
+  source_bytes=$(du -sk /backup-sources/* | awk '{total += $1} END {printf "%.0f", total * 1024}')
+  if [ -d /backup-config ]; then
+    config_bytes=$(du -sk /backup-config | awk '{print $1 * 1024}')
+    source_bytes=$((source_bytes + config_bytes))
+  fi
+  pg_bytes=$(psql -X -At -h "$POSTGRES_HOST" -p "$pg_port" -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    -c 'SELECT COALESCE(sum(pg_database_size(oid)),0) FROM pg_database')
+  bucket_list=$(aws --endpoint-url "$s3_url" s3 ls)
+  s3_bytes=$(printf '%s\n' "$bucket_list" | awk '{print $3}' | while IFS= read -r bucket; do
+    [ -n "$bucket" ] || continue
+    aws --endpoint-url "$s3_url" s3 ls "s3://${bucket}/" --recursive --summarize | awk '/^Total Size:/ {print $3}'
+  done | awk '{total += $1} END {printf "%.0f", total}')
+  needed=$(((source_bytes + pg_bytes + s3_bytes) * 3 + 2 * 1024 * 1024 * 1024))
+  free=$(( $(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}') * 1024 ))
+  [ "$free" -ge "$needed" ] || { echo "Insufficient backup disk space: ${free} free, ${needed} required" >&2; exit 1; }
+fi
 
 if [ "$mode" = preflight ]; then exit 0; fi
 if [ "$mode" = snapshot-mail ]; then
   [ "${STALWART_OFFLINE:-}" = 1 ] || { echo 'Stop Stalwart before mail snapshot' >&2; exit 1; }
   [ ! -e "$STAGING" ] || { echo 'Mail snapshot already exists' >&2; exit 1; }
   mkdir "$STAGING"
-  trap 'rm -rf "$STAGING"' EXIT
   for volume in stalwart_etc stalwart_data bulwark_settings bulwark_admin bulwark_admin_state; do
     source="/backup-sources/${volume}"
     [ -d "$source" ] || { echo "Missing ${source}" >&2; exit 1; }
@@ -132,7 +146,7 @@ export AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY:?S3_SECRET_KEY is required}"
 export AWS_DEFAULT_REGION=us-east-1
 s3_url=${S3_ENDPOINT:-http://rustfs:9000}
 aws --endpoint-url "$s3_url" s3 ls > "$STAGING/buckets"
-awk '$3 != "backups" {print $3}' "$STAGING/buckets" | while IFS= read -r bucket; do
+awk '{print $3}' "$STAGING/buckets" | while IFS= read -r bucket; do
   [ -n "$bucket" ] || continue
   echo "Backing up S3 bucket ${bucket}"
   mkdir -p "$STAGING/s3-${bucket}"
@@ -153,6 +167,11 @@ for volume in stalwart_etc stalwart_data bulwark_settings bulwark_admin bulwark_
   rm -f "$source"
 done
 
+STEP=configuration
+[ -f /backup-config/.env ] || { echo 'Missing /backup-config/.env recovery mount' >&2; exit 1; }
+tar -czf "${BACKUP_DIR}/config_${DATE}.tar.gz" -C /backup-config .
+artifact "${BACKUP_DIR}/config_${DATE}.tar.gz"
+
 STEP=local-complete
 keep_count=${KEEP_COUNT:-7}
 case "$keep_count" in *[!0-9]*|'') echo 'Invalid KEEP_COUNT' >&2; exit 1 ;; esac
@@ -168,7 +187,9 @@ local_complete=1
 
 STEP=offsite
 offsite_ok=0
-if [ -n "${BACKUP_EXTERNAL_S3_BUCKET:-}" ]; then
+offsite_failed=0
+offsite_s3() (
+  set -e
   external_endpoint=${BACKUP_EXTERNAL_S3_ENDPOINT:?BACKUP_EXTERNAL_S3_ENDPOINT is required}
   external_key=${BACKUP_EXTERNAL_S3_ACCESS_KEY:?BACKUP_EXTERNAL_S3_ACCESS_KEY is required}
   external_secret=${BACKUP_EXTERNAL_S3_SECRET_KEY:?BACKUP_EXTERNAL_S3_SECRET_KEY is required}
@@ -187,7 +208,7 @@ if [ -n "${BACKUP_EXTERNAL_S3_BUCKET:-}" ]; then
       aws --endpoint-url "$external_endpoint" s3 cp "${file}.sha256" "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}.sha256" >/dev/null
     remote_size=$(AWS_ACCESS_KEY_ID="$external_key" AWS_SECRET_ACCESS_KEY="$external_secret" \
       AWS_DEFAULT_REGION="${BACKUP_EXTERNAL_S3_REGION:-us-east-1}" \
-      aws --endpoint-url "$external_endpoint" s3 ls "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}" | awk '{print $3}')
+      aws --endpoint-url "$external_endpoint" s3api head-object --bucket "$BACKUP_EXTERNAL_S3_BUCKET" --key "$name" --query ContentLength --output text)
     local_size=$(wc -c < "$file" | tr -d ' ')
     [ "$remote_size" = "$local_size" ] || { echo "External S3 size mismatch: $name" >&2; exit 1; }
     local_hash=$(sha256sum "$file" | awk '{print $1}')
@@ -196,9 +217,9 @@ if [ -n "${BACKUP_EXTERNAL_S3_BUCKET:-}" ]; then
       aws --endpoint-url "$external_endpoint" s3 cp "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}" - | sha256sum | awk '{print $1}')
     [ "$remote_hash" = "$local_hash" ] || { echo "External S3 SHA256 mismatch: $name" >&2; exit 1; }
   done
-  offsite_ok=1
-fi
-if [ -n "${BACKUP_REMOTE_HOST:-}" ]; then
+ )
+offsite_ssh() (
+  set -e
   remote_port=${BACKUP_REMOTE_PORT:-22}
   remote_user=${BACKUP_REMOTE_USER:-backup}
   case "$remote_port" in *[!0-9]*|'') echo 'Invalid remote port' >&2; exit 1 ;; esac
@@ -208,15 +229,23 @@ if [ -n "${BACKUP_REMOTE_HOST:-}" ]; then
   [ -f "$key" ] || key=/root/.ssh/id_rsa
   [ -f "$key" ] || { echo 'No offsite SSH key' >&2; exit 1; }
   remote="${remote_user}@${BACKUP_REMOTE_HOST}"
-  ssh -i "$key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes "$remote" "mkdir -p '${remote_path}'"
+  ssh -i "$key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$remote" "mkdir -p '${remote_path}'"
   for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
-    scp -i "$key" -P "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    scp -i "$key" -P "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
       "$file" "${file}.sha256" "${remote}:${remote_path}/"
     name=$(basename "$file")
-    ssh -i "$key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    ssh -i "$key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
       "$remote" "cd '${remote_path}' && sha256sum -c '${name}.sha256'" >/dev/null
   done
-  offsite_ok=1
+ )
+# Run each destination outside an `if function` condition: preserve errexit in workers.
+if [ -n "${BACKUP_EXTERNAL_S3_BUCKET:-}" ]; then
+  offsite_s3 & destination_pid=$!
+  if wait "$destination_pid"; then offsite_ok=1; else offsite_failed=1; fi
+fi
+if [ -n "${BACKUP_REMOTE_HOST:-}" ]; then
+  offsite_ssh & destination_pid=$!
+  if wait "$destination_pid"; then offsite_ok=1; else offsite_failed=1; fi
 fi
 
 STEP=retention
@@ -227,6 +256,11 @@ rotate_local
 
 trap - EXIT
 rm -rf "$STAGING"
+if [ "$offsite_failed" -eq 1 ]; then
+  notify "Backup DEGRADED on $(hostname): ${DATE}, at least one configured destination failed"
+  echo 'Backup DEGRADED: configured destination failed' >&2
+  exit 2
+fi
 if [ "$offsite_ok" -eq 1 ]; then
   notify "Backup OK on $(hostname): ${DATE}, ${run_bytes} encrypted bytes, local + offsite verified"
   echo "Backup OK: ${DATE}"

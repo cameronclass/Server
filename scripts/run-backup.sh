@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 
-exec 9>/run/lock/server-backup.lock
+exec 9>"${SERVER_BACKUP_LOCK_FILE:-/run/lock/server-backup.lock}"
 flock -n 9 || { echo "Backup is already running" >&2; exit 1; }
 
 docker inspect -f '{{.State.Running}}' data-backup | grep -qx true
