@@ -167,7 +167,8 @@ echo BACKUP_TESTS_OK
             age.write_text('#!/usr/bin/env python3\nimport subprocess,sys\n' +
                            'sys.exit(subprocess.call(' + repr(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'age', '-v', f'{tmp}:{tmp}', IMAGE]) + ' + sys.argv[1:]))\n')
             age.chmod(0o755)
-            run('docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'age-keygen', '-v', f'{tmp}:/fixture', IMAGE, '-o', '/fixture/identity')
+            # CI runs the tests as non-root; --user keeps the written identity readable for restore.sh on the host.
+            run('docker', 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '--network', 'none', '--entrypoint', 'age-keygen', '-v', f'{tmp}:/fixture', IMAGE, '-o', '/fixture/identity')
             recipient = run('docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'age-keygen', '-v', f'{tmp}:/fixture', IMAGE, '-y', '/fixture/identity').stdout.strip()
             env = dict(os.environ, BACKUP_AGE_IDENTITY=str(tmp/'identity'), PATH=str(tmp/'bin')+':'+os.environ['PATH'], SERVER_BACKUP_LOCK_FILE=str(tmp/'lock'),
                        RESTORE_POSTGRES_IMAGE=postgres_image, RESTORE_REDIS_IMAGE=redis_image, TMPDIR=str(tmp))
