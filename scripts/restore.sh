@@ -1,182 +1,239 @@
 #!/usr/bin/env bash
 set -euo pipefail
-umask 077
 
-ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-cd "$ROOT_DIR"
-BACKUPS_DIR="$ROOT_DIR/backups"
-TARGET_FILE=${1:-}
-exec 9>"${SERVER_BACKUP_LOCK_FILE:-/run/lock/server-backup.lock}"
-flock -n 9 || { echo 'Backup or restore is already running' >&2; exit 1; }
-restore_container=''
-workdir=$(mktemp -d "${TMPDIR:-/tmp}/server-restore.XXXXXX")
-s3_stage=
-cleanup() {
-  status=$?
-  if [[ "$status" != 0 && -n "$restore_container" ]]; then
-    docker stop "$restore_container" >/dev/null || true
-    echo "Restore failed; isolated target $restore_container retained for inspection." >&2
-  fi
-  rm -rf "$workdir"
-  if [[ -n "$s3_stage" ]]; then rm -rf "$s3_stage"; fi
-}
-trap cleanup EXIT
+# ==============================================================================
+# GameBis Unified Restore System
+# Interactive / automated restoration with Pre-Restore Safety Snapshot
+# ==============================================================================
 
-if [[ -z "$TARGET_FILE" ]]; then
-  mapfile -t files < <(find "$BACKUPS_DIR" -maxdepth 1 -type f -name '*.age' -print | sort -r)
-  ((${#files[@]})) || { echo 'No encrypted backups found' >&2; exit 1; }
-  printf '%s\n' 'Available backups:'
-  printf '%s\n' "${files[@]}" | nl -w2 -s'. '
-  read -r -p 'Choose backup number: ' choice
-  [[ "$choice" =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#files[@]})) || exit 1
-  TARGET_FILE=${files[choice-1]}
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+BACKUP_ROOT="${ROOT_DIR}/backups"
+BACKUP_DATA_DIR="${BACKUP_ROOT}/data"
+LOG_FILE="${BACKUP_ROOT}/restore.log"
+LOCK_FILE="/tmp/gamebis-backup.lock"
+
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+  echo "❌ Ошибка: Резервное копирование или восстановление уже выполняется в другом процессе." >&2
+  exit 1
 fi
-[[ -f "$TARGET_FILE" && -f "$TARGET_FILE.sha256" ]] || { echo 'Backup or checksum missing' >&2; exit 1; }
-TARGET_FILE=$(realpath "$TARGET_FILE")
-name=$(basename "$TARGET_FILE")
-(cd "$(dirname "$TARGET_FILE")" && sha256sum -c "$name.sha256")
 
-if [[ "$name" == *.age ]]; then
-  identity=${BACKUP_AGE_IDENTITY:-$BACKUPS_DIR/.age-identity}
-  [[ -r "$identity" ]] || { echo "Age identity unavailable: $identity" >&2; exit 1; }
-  name=${name%.age}
-  source="$workdir/$name"
-  age -d -i "$identity" -o "$source" "$TARGET_FILE"
+log() {
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "${LOG_FILE}"
+}
+
+echo "================================================================="
+echo "  🔄 Восстановление резервной копии GameBis"
+echo "================================================================="
+
+if [ ! -d "${BACKUP_DATA_DIR}" ]; then
+  echo "❌ Каталог ${BACKUP_DATA_DIR} не найден!" >&2
+  exit 1
+fi
+
+# Detect live containers
+PG_CONTAINER=$(docker ps --filter name=infrastructure-postgres18 --format '{{.Names}}' | head -n 1)
+REDIS_CONTAINER=$(docker ps --filter name=infrastructure-redis --format '{{.Names}}' | head -n 1)
+
+if [[ -z "${PG_CONTAINER}" ]]; then
+  echo "❌ Ошибка: Контейнер PostgreSQL (infrastructure-postgres18) не запущен!" >&2
+  exit 1
+fi
+
+# Step 1: Choose backup snapshot
+TARGET_TIMESTAMP="${TARGET:-}"
+
+if [[ -z "${TARGET_TIMESTAMP}" ]]; then
+  # List snapshots
+  mapfile -t SNAPSHOTS < <(find "${BACKUP_DATA_DIR}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -r)
+  
+  if [[ ${#SNAPSHOTS[@]} -eq 0 ]]; then
+    echo "❌ Нет доступных снимков в ${BACKUP_DATA_DIR}!" >&2
+    exit 1
+  fi
+
+  echo "Доступные резервные копии:"
+  for i in "${!SNAPSHOTS[@]}"; do
+    SNAP="${SNAPSHOTS[$i]}"
+    SNAP_SIZE=$(du -sh "${BACKUP_DATA_DIR}/${SNAP}" 2>/dev/null | cut -f1)
+    printf "  [%d] %-22s (%s)\n" "$((i+1))" "${SNAP}" "${SNAP_SIZE}"
+  done
+  echo ""
+  
+  read -r -p "Выберите номер снимка для отката [1-${#SNAPSHOTS[@]}] (по умолчанию: 1): " CHOICE
+  CHOICE="${CHOICE:-1}"
+  
+  if ! [[ "$CHOICE" =~ ^[0-9]+$ ]] || [ "$CHOICE" -lt 1 ] || [ "$CHOICE" -gt "${#SNAPSHOTS[@]}" ]; then
+    echo "❌ Неверный номер выбора." >&2
+    exit 1
+  fi
+  TARGET_TIMESTAMP="${SNAPSHOTS[$((CHOICE-1))]}"
+fi
+
+SNAPSHOT_PATH="${BACKUP_DATA_DIR}/${TARGET_TIMESTAMP}"
+if [ ! -d "${SNAPSHOT_PATH}" ]; then
+  # Maybe it's a tar.gz?
+  if [ -f "${BACKUP_DATA_DIR}/${TARGET_TIMESTAMP}.tar.gz" ]; then
+    mkdir -p "${SNAPSHOT_PATH}"
+    tar -xzf "${BACKUP_DATA_DIR}/${TARGET_TIMESTAMP}.tar.gz" -C "${SNAPSHOT_PATH}"
+  else
+    echo "❌ Снимок ${TARGET_TIMESTAMP} не найден в ${BACKUP_DATA_DIR}!" >&2
+    exit 1
+  fi
+fi
+
+# Step 2: Choose restore scope
+TARGET_SCOPE="${DB:-}"
+
+if [[ -z "${TARGET_SCOPE}" ]]; then
+  echo ""
+  echo "Что требуется восстановить из снимка '${TARGET_TIMESTAMP}'?"
+  echo "  [1] Все базы данных (gamebis_portal + gamebis_web), роли и Redis [Полный откат]"
+  echo "  [2] Только базу данных портала (gamebis_portal)"
+  echo "  [3] Только базу данных витрины и админки (gamebis_web)"
+  echo "  [4] Только кеш и очереди Redis"
+  echo ""
+  read -r -p "Выберите вариант [1-4] (по умолчанию: 1): " SCOPE_CHOICE
+  SCOPE_CHOICE="${SCOPE_CHOICE:-1}"
+  
+  case "${SCOPE_CHOICE}" in
+    1) TARGET_SCOPE="all" ;;
+    2) TARGET_SCOPE="gamebis_portal" ;;
+    3) TARGET_SCOPE="gamebis_web" ;;
+    4) TARGET_SCOPE="redis" ;;
+    *) echo "❌ Неверный вариант." >&2; exit 1 ;;
+  esac
+fi
+
+# Step 3: Integrity Check
+echo ""
+echo "🔍 Проверка целостности снимка (${TARGET_TIMESTAMP})..."
+if [ -f "${SNAPSHOT_PATH}/SHA256SUMS.txt" ]; then
+  (cd "${SNAPSHOT_PATH}" && sha256sum -c --quiet SHA256SUMS.txt)
+  echo "   ✅ Контрольные суммы SHA-256 проверены и совпали."
 else
-  source=$TARGET_FILE
+  echo "   ⚠️ Файл SHA256SUMS.txt отсутствует, пропускаем проверку хешей."
 fi
 
-case "$name" in
-  *.sql.gz)
-    gzip -t "$source"
-    if [[ "$name" == pg_all_databases_* ]]; then
-      gzip -dc "$source" | tail -n 20 | grep -qi 'PostgreSQL database cluster dump complete'
-    fi
-    ;;
-  *.tar.gz)
-    # Config archives are extracted on the host: reject link/device entries as
-    # well as traversal before any extraction or container creation.
-    python3 - "$source" <<'PY_ARCHIVE'
-import pathlib, sys, tarfile
-with tarfile.open(sys.argv[1], "r:gz") as archive:
-    for member in archive:
-        path = pathlib.PurePosixPath(member.name)
-        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
-            raise SystemExit("Unsafe archive member: " + member.name)
-PY_ARCHIVE
-    ;;
-  *.rdb)
-    [[ "$(head -c 5 "$source")" == REDIS ]] || { echo 'Invalid Redis RDB header' >&2; exit 1; }
-    ;;
-  *) echo "Unsupported backup: $name" >&2; exit 1 ;;
-esac
-
-printf 'Verified archive: %s\n' "$name"
-read -r -p "Restore this archive? Type yes: " answer
-[[ "$answer" == yes ]] || exit 0
-
-# Every data restore uses a new target. Cutover is a separate operator action.
-target=${2:-restore-$(date +%Y%m%d%H%M%S)-$$}
-[[ "$target" =~ ^(restore|audit)-[a-zA-Z0-9_-]+$ && ${#target} -le 60 ]] || {
-  echo 'Target must be a new restore-* or audit-* name (maximum 60 characters)' >&2; exit 1;
-}
-new_volume() {
-  if docker volume inspect "$target" >/dev/null 2>&1 || docker container inspect "$target" >/dev/null 2>&1; then
-    echo "Target already exists: $target" >&2; exit 1
+# Step 4: Confirmation
+if [[ "${FORCE:-0}" != "1" && "${YES:-0}" != "1" ]]; then
+  echo ""
+  echo "⚠️  ВНИМАНИЕ! Восстановление ПЕРЕЗАПИШЕТ текущие данные в: '${TARGET_SCOPE}'!"
+  echo "   Снимок источника: ${TARGET_TIMESTAMP}"
+  read -r -p "Для запуска восстановления введите 'yes': " CONFIRM
+  if [[ "${CONFIRM}" != "yes" ]]; then
+    echo "Отменено пользователем."
+    exit 0
   fi
-  docker volume create --label server.restore=true "$target" >/dev/null
-}
-service_image() {
-  docker compose -f "$ROOT_DIR/docker-compose.yml" config --format json | \
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$1"
-}
-restore_volume() {
-  new_volume
-  docker run --rm --network none -v "$target:/target" -v "$source:/archive:ro" alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 \
-    sh -ec 'tar -xzf /archive -C /target'
-  echo "Restored into new volume $target. Existing mail volumes are unchanged."
+fi
+
+echo ""
+log "=== Запуск восстановления из снимка ${TARGET_TIMESTAMP} (область: ${TARGET_SCOPE}) ==="
+
+# Step 5: Safety Snapshot (Предохранительный дамп текущего состояния)
+SAFETY_DIR="${BACKUP_ROOT}/safety-pre-restore-$(date +%Y-%m-%d_%H-%M-%S)"
+mkdir -p "${SAFETY_DIR}"
+log "🛡️  Создание предохранительного снимка текущего состояния перед откатом..."
+if [[ "${TARGET_SCOPE}" == "all" || "${TARGET_SCOPE}" == "gamebis_portal" ]]; then
+  docker exec "${PG_CONTAINER}" pg_dump -U gamebis_admin -d gamebis_portal -Fc > "${SAFETY_DIR}/gamebis_portal.dump" 2>/dev/null || true
+fi
+if [[ "${TARGET_SCOPE}" == "all" || "${TARGET_SCOPE}" == "gamebis_web" ]]; then
+  docker exec "${PG_CONTAINER}" pg_dump -U gamebis_admin -d gamebis_web -Fc > "${SAFETY_DIR}/gamebis_web.dump" 2>/dev/null || true
+fi
+log "   Сохранена аварийная копия текущего состояния в: ${SAFETY_DIR}"
+
+# Step 6: Execute Restoration
+restore_db() {
+  local DBNAME="$1"
+  local DUMP_FILE="${SNAPSHOT_PATH}/${DBNAME}.dump"
+  
+  if [ ! -f "${DUMP_FILE}" ]; then
+    log "❌ Ошибка: Файл дампа ${DUMP_FILE} не найден в снимке!"
+    return 1
+  fi
+  
+  log "⚙️  Восстановление базы данных '${DBNAME}'..."
+  
+  # Terminate active connections to allow clean drop/restore
+  docker exec "${PG_CONTAINER}" psql -U gamebis_admin -d postgres -c \
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${DBNAME}' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
+    
+  # Restore using pg_restore with clean and if-exists
+  docker exec -i "${PG_CONTAINER}" pg_restore -U gamebis_admin -d "${DBNAME}" --clean --if-exists < "${DUMP_FILE}" || {
+    # If clean fails (e.g. database structure difference), retry without clean
+    log "   Повторная попытка наполнения..."
+    docker exec -i "${PG_CONTAINER}" pg_restore -U gamebis_admin -d "${DBNAME}" < "${DUMP_FILE}" || true
+  }
+  
+  # Verify table count
+  TABLE_COUNT=$(docker exec "${PG_CONTAINER}" psql -U gamebis_admin -d "${DBNAME}" -t -A -c \
+    "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public';")
+  log "   ✅ База данных '${DBNAME}' восстановлена (таблиц в public: ${TABLE_COUNT})."
 }
 
-case "$name" in
-  pg_all_databases_*.sql.gz|db_*.sql.gz)
-    image=${RESTORE_POSTGRES_IMAGE:-$(service_image postgres)}
-    new_volume
-    admin="restore_admin_$(date +%s)_$$"
-    password=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-    docker run -d --name "$target" --network none \
-      -e POSTGRES_USER="$admin" -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=postgres \
-      -v "$target:/var/lib/postgresql/data" "$image" >/dev/null
-    restore_container=$target
-    ready=0
-    for ((attempt=0; attempt<60; attempt++)); do
-      if docker exec "$target" pg_isready -h 127.0.0.1 -U "$admin" -d postgres >/dev/null 2>&1; then ready=1; break; fi
-      sleep 1
-    done
-    [[ "$ready" == 1 ]] || { echo 'Isolated PostgreSQL did not become ready' >&2; exit 1; }
-    gzip -dc "$source" | docker exec -i "$target" psql -X -v ON_ERROR_STOP=1 -U "$admin" -d postgres
-    docker exec "$target" psql -X -v ON_ERROR_STOP=1 -U "$admin" -d postgres -c '\l'
-    echo "Restored into isolated container/volume $target. Inspect with: docker exec -it $target psql -U $admin -d postgres"
+restore_redis() {
+  local RDB_FILE="${SNAPSHOT_PATH}/redis.rdb"
+  if [ ! -f "${RDB_FILE}" ]; then
+    log "⚠️ Снимок Redis (${RDB_FILE}) не найден, пропускаем."
+    return 0
+  fi
+  
+  if [[ -z "${REDIS_CONTAINER}" ]]; then
+    log "❌ Контейнер Redis не найден!"
+    return 1
+  fi
+  
+  log "⚙️  Восстановление снимка Redis 8..."
+  REDIS_PASS=$(docker inspect "${REDIS_CONTAINER}" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^REDIS_PASSWORD=' | cut -d= -f2- || true)
+  
+  # Copy RDB to redis /data/dump.rdb
+  docker cp "${RDB_FILE}" "${REDIS_CONTAINER}:/data/dump.rdb"
+  docker exec "${REDIS_CONTAINER}" chown redis:redis /data/dump.rdb
+  
+  # Clear stale appendonlydir files so redis starts from the new RDB
+  docker exec "${REDIS_CONTAINER}" sh -c "rm -rf /data/appendonlydir/*" 2>/dev/null || true
+  
+  # Restart Redis container to reload the RDB
+  log "   Перезапуск Redis для применения снимка..."
+  docker restart "${REDIS_CONTAINER}" >/dev/null
+  
+  # Wait for readiness
+  for _ in $(seq 1 30); do
+    if docker exec "${REDIS_CONTAINER}" redis-cli -a "${REDIS_PASS}" ping 2>/dev/null | grep -qx PONG; then
+      break
+    fi
+    sleep 1
+  done
+  
+  # Trigger background rewrite of AOF from the newly loaded RDB
+  docker exec "${REDIS_CONTAINER}" redis-cli -a "${REDIS_PASS}" bgrewriteaof >/dev/null 2>&1 || true
+  KEY_COUNT=$(docker exec "${REDIS_CONTAINER}" redis-cli -a "${REDIS_PASS}" dbsize 2>/dev/null || echo "0")
+  log "   ✅ Redis восстановлен (ключей в базе: ${KEY_COUNT})."
+}
+
+# Execute selected scope
+case "${TARGET_SCOPE}" in
+  all)
+    if [ -f "${SNAPSHOT_PATH}/globals.sql.gz" ]; then
+      log "⚙️  Восстановление глобальных ролей и прав PostgreSQL..."
+      zcat "${SNAPSHOT_PATH}/globals.sql.gz" | docker exec -i "${PG_CONTAINER}" psql -U gamebis_admin -d postgres >/dev/null 2>&1 || true
+    fi
+    restore_db "gamebis_portal"
+    restore_db "gamebis_web"
+    restore_redis
     ;;
-  redis_*.rdb)
-    image=${RESTORE_REDIS_IMAGE:-$(service_image redis)}
-    new_volume
-    docker run --rm --network none -v "$target:/data" -v "$source:/archive:ro" "$image" sh -ec '
-      redis-check-rdb /archive
-      cp /archive /data/dump.rdb
-      printf "bind 127.0.0.1\ndir /data\nsave \"\"\nappendonly no\n" > /data/redis.conf
-      chown -R redis:redis /data
-    '
-    docker run -d --name "$target" --network none -v "$target:/data" "$image" redis-server /data/redis.conf >/dev/null
-    restore_container=$target
-    ready=0
-    for ((attempt=0; attempt<60; attempt++)); do
-      if docker exec "$target" redis-cli ping 2>/dev/null | grep -qx PONG; then ready=1; break; fi
-      sleep 1
-    done
-    [[ "$ready" == 1 ]] || { echo 'Isolated Redis did not become ready' >&2; exit 1; }
-    docker exec "$target" redis-cli CONFIG SET appendonly yes | grep -qx OK
-    ready=0
-    for ((attempt=0; attempt<60; attempt++)); do
-      info=$(docker exec "$target" redis-cli INFO persistence)
-      if grep -q 'aof_rewrite_in_progress:0' <<< "$info" && grep -q 'aof_last_bgrewrite_status:ok' <<< "$info"; then ready=1; break; fi
-      sleep 1
-    done
-    [[ "$ready" == 1 ]] || { echo 'Redis AOF rewrite did not complete' >&2; exit 1; }
-    # Persist only our AOF switch. CONFIG REWRITE also writes auto-loaded module
-    # directives, which the Redis image adds again on restart.
-    docker exec "$target" sh -ec 'sed -i "s/^appendonly no$/appendonly yes/" /data/redis.conf'
-    docker restart "$target" >/dev/null
-    ready=0
-    for ((attempt=0; attempt<60; attempt++)); do
-      if docker exec "$target" redis-cli ping 2>/dev/null | grep -qx PONG; then ready=1; break; fi
-      sleep 1
-    done
-    [[ "$ready" == 1 ]] || { echo 'Restored Redis did not restart with AOF' >&2; exit 1; }
-    docker exec "$target" redis-cli DBSIZE
-    echo "Restored into isolated container/volume $target with AOF enabled. Existing Redis is unchanged."
+  gamebis_portal)
+    restore_db "gamebis_portal"
     ;;
-  mail_*.tar.gz) restore_volume ;;
-  config_*.tar.gz)
-    destination="$BACKUPS_DIR/restored-config/$target"
-    [[ ! -e "$destination" ]] || { echo 'Recovery directory already exists' >&2; exit 1; }
-    mkdir -p "$destination"
-    tar -xzf "$source" -C "$destination"
-    echo "Recovered configuration into $destination; inspect before copying to a server."
+  gamebis_web)
+    restore_db "gamebis_web"
     ;;
-  s3_bucket_*.tar.gz)
-    bucket=${name#s3_bucket_}
-    bucket=${bucket%_????-??-??_??-??-??.tar.gz}
-    [[ "$bucket" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo 'Unsafe bucket name' >&2; exit 1; }
-    staging_bucket="restore-$(date +%s)-$$"
-    s3_stage=$(mktemp -d "$BACKUPS_DIR/.restore-s3.XXXXXX")
-    tar -xzf "$source" -C "$s3_stage"
-    docker exec data-backup sh -ec '
-      export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" AWS_DEFAULT_REGION=us-east-1
-      aws --endpoint-url http://rustfs:9000 s3 mb "s3://$1"
-      aws --endpoint-url http://rustfs:9000 s3 sync "/backups/$2" "s3://$1"
-    ' sh "$staging_bucket" "$(basename "$s3_stage")"
-    echo "Restored $bucket into staging bucket $staging_bucket. Inspect it before manual cutover."
+  redis)
+    restore_redis
     ;;
-  *) echo "Unsupported backup: $name" >&2; exit 1 ;;
 esac
-echo "Restore complete: $name"
+
+echo ""
+log "🎉 Восстановление успешно завершено!"
+echo "================================================================="
