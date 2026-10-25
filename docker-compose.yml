@@ -281,11 +281,11 @@ services:
 
 
   # ==============================================================================
-  # 5. WhoDB (v0.130.0)
+  # 5. WhoDB (v0.136.0)
   # Современная веб-админка для PostgreSQL и Redis
   # ==============================================================================
   whodb:
-    image: clidey/whodb:0.130.0@sha256:d46c3c97f9d5c6cf64c2d41ab3aa92904feb83f76396dcc7f0dee48c42729735
+    image: clidey/whodb:0.136.0@sha256:6d773a55e016c06c20204657ac3f63109d371d7a8b7aa2ab406dd8a0ed6278a4
     container_name: data-whodb
     restart: unless-stopped
 
