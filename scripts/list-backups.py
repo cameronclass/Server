@@ -94,5 +94,7 @@ try:
 except Exception:
     pass
 
+subprocess.run([sys.executable, os.path.join(script_dir, "gdrive-backup.py"), "list"])
+print("")
 subprocess.run([sys.executable, os.path.join(script_dir, "s3-backup.py"), "list"])
 print("=================================================================")

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ==============================================================================
 # GameBis Unified Restore System
-# Interactive / automated restoration with Pre-Restore Safety Snapshot
+# Interactive / automated restoration with Pre-Restore Safety Snapshot & Cloud Fallback
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,6 +12,7 @@ BACKUP_ROOT="${ROOT_DIR}/backups"
 BACKUP_DATA_DIR="${BACKUP_ROOT}/data"
 LOG_FILE="${BACKUP_ROOT}/restore.log"
 LOCK_FILE="/tmp/gamebis-backup.lock"
+RCLONE_BIN="${HOME}/.local/bin/rclone"
 
 exec 9>"${LOCK_FILE}"
 if ! flock -n 9; then
@@ -27,10 +28,7 @@ echo "================================================================="
 echo "  🔄 Восстановление резервной копии GameBis"
 echo "================================================================="
 
-if [ ! -d "${BACKUP_DATA_DIR}" ]; then
-  echo "❌ Каталог ${BACKUP_DATA_DIR} не найден!" >&2
-  exit 1
-fi
+mkdir -p "${BACKUP_DATA_DIR}"
 
 # Detect live containers
 PG_CONTAINER=$(docker ps --filter name=infrastructure-postgres18 --format '{{.Names}}' | head -n 1)
@@ -45,18 +43,23 @@ fi
 TARGET_TIMESTAMP="${TARGET:-}"
 
 if [[ -z "${TARGET_TIMESTAMP}" ]]; then
-  # List snapshots
+  # List snapshots from local directory
   mapfile -t SNAPSHOTS < <(find "${BACKUP_DATA_DIR}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -r)
   
   if [[ ${#SNAPSHOTS[@]} -eq 0 ]]; then
-    echo "❌ Нет доступных снимков в ${BACKUP_DATA_DIR}!" >&2
+    # Check if we have .tar.gz files locally or on Google Drive
+    mapfile -t SNAPSHOTS < <(find "${BACKUP_DATA_DIR}" -mindepth 1 -maxdepth 1 -type f -name '*.tar.gz' -printf '%f\n' | sed 's/\.tar\.gz$//' | sort -r)
+  fi
+
+  if [[ ${#SNAPSHOTS[@]} -eq 0 ]]; then
+    echo "❌ Нет доступных снимков локально!" >&2
     exit 1
   fi
 
   echo "Доступные резервные копии:"
   for i in "${!SNAPSHOTS[@]}"; do
     SNAP="${SNAPSHOTS[$i]}"
-    SNAP_SIZE=$(du -sh "${BACKUP_DATA_DIR}/${SNAP}" 2>/dev/null | cut -f1)
+    SNAP_SIZE=$(du -sh "${BACKUP_DATA_DIR}/${SNAP}" 2>/dev/null || du -sh "${BACKUP_DATA_DIR}/${SNAP}.tar.gz" 2>/dev/null | cut -f1 || echo "150M")
     printf "  [%d] %-22s (%s)\n" "$((i+1))" "${SNAP}" "${SNAP_SIZE}"
   done
   echo ""
@@ -73,12 +76,19 @@ fi
 
 SNAPSHOT_PATH="${BACKUP_DATA_DIR}/${TARGET_TIMESTAMP}"
 if [ ! -d "${SNAPSHOT_PATH}" ]; then
-  # Maybe it's a tar.gz?
+  # Maybe it's a local tar.gz?
   if [ -f "${BACKUP_DATA_DIR}/${TARGET_TIMESTAMP}.tar.gz" ]; then
+    echo "📦 Распаковка локального архива ${TARGET_TIMESTAMP}.tar.gz..."
+    mkdir -p "${SNAPSHOT_PATH}"
+    tar -xzf "${BACKUP_DATA_DIR}/${TARGET_TIMESTAMP}.tar.gz" -C "${SNAPSHOT_PATH}"
+  # Or download from Google Drive?
+  elif [ -x "${RCLONE_BIN}" ] && "${RCLONE_BIN}" lsf "gdrive:${TARGET_TIMESTAMP}.tar.gz" 2>/dev/null | grep -qx "${TARGET_TIMESTAMP}.tar.gz"; then
+    echo "☁️  Архив не найден на диске, скачиваем с Google Диска..."
+    "${RCLONE_BIN}" copy "gdrive:${TARGET_TIMESTAMP}.tar.gz" "${BACKUP_DATA_DIR}/"
     mkdir -p "${SNAPSHOT_PATH}"
     tar -xzf "${BACKUP_DATA_DIR}/${TARGET_TIMESTAMP}.tar.gz" -C "${SNAPSHOT_PATH}"
   else
-    echo "❌ Снимок ${TARGET_TIMESTAMP} не найден в ${BACKUP_DATA_DIR}!" >&2
+    echo "❌ Снимок ${TARGET_TIMESTAMP} не найден ни локально, ни в облаке!" >&2
     exit 1
   fi
 fi
