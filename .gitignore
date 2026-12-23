@@ -3,10 +3,10 @@
 credentials/
 
 # Backups and local persistent data
-backups/
-data/
-projects/
-files/
+/backups/
+/data/
+/projects/
+/files/
 *.sql
 *.sql.gz
 
