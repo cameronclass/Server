@@ -91,7 +91,7 @@ sudo ./setup.sh
   Образ соберётся на вашем компьютере, сожмётся (`zstd`/`gzip`) и напрямую по SSH загрузится в Docker на сервере — без лимитов GitHub Actions и без сторонних registry!
 
 ### B. Beszel (`https://monitor.ВАШ_ДОМЕН`)
-- Создайте аккаунт → **Add System** → в поле Host укажите `/beszel_socket/beszel.sock` → скопируйте `Public Key` и `Token` в `.env` (`BESZEL_AGENT_KEY`, `BESZEL_AGENT_TOKEN`) и выполните `sudo just up`.
+- Создайте аккаунт → **Add System** → в поле Host укажите `/beszel_socket/beszel.sock` → скопируйте `Public Key` и `Token` в `.env` (`BESZEL_AGENT_KEY`, `BESZEL_AGENT_TOKEN`), допишите `,beszel-agent` в `COMPOSE_PROFILES` и выполните `sudo just up`.
 - В настройках Beszel добавьте Telegram-уведомления о нагрузке CPU/RAM/диска.
 
 ### C. Databasus (`https://backup.ВАШ_ДОМЕН`)

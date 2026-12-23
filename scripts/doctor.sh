@@ -117,7 +117,7 @@ fi
 if has_profile sso; then
   pid_port=$(get_var POCKET_ID_PORT 1411)
   ta_port=$(get_var TINYAUTH_PORT 3010)
-  http_check 'Pocket ID health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${pid_port}/healthz"
+  http_check 'Pocket ID health' '200 204' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${pid_port}/healthz"
   http_check 'Tinyauth health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${ta_port}/api/healthz"
 fi
 

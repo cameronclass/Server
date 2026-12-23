@@ -141,15 +141,15 @@ if command -v reaction >/dev/null 2>&1 || install_reaction >/dev/null 2>&1; then
   mkdir -p /etc/reaction
   cat > /etc/reaction/config.yml <<'EOF'
 start:
-  - ['ip46tables', '-N', 'reaction']
-  - ['ip46tables', '-I', 'INPUT', '-j', 'reaction']
+  - ['sh', '-c', 'iptables -w -N reaction 2>/dev/null || iptables -w -F reaction']
+  - ['sh', '-c', 'iptables -w -C INPUT -j reaction 2>/dev/null || iptables -w -I INPUT -j reaction']
 stop:
-  - ['ip46tables', '-D', 'INPUT', '-j', 'reaction']
-  - ['ip46tables', '-F', 'reaction']
-  - ['ip46tables', '-X', 'reaction']
+  - ['sh', '-c', 'iptables -w -D INPUT -j reaction 2>/dev/null || true']
+  - ['sh', '-c', 'iptables -w -F reaction 2>/dev/null || true']
+  - ['sh', '-c', 'iptables -w -X reaction 2>/dev/null || true']
 patterns:
   ip:
-    regex: '(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)|(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}'
+    regex: '(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)'
 streams:
   ssh:
     cmd: ['journalctl', '-n0', '-fu', 'ssh.service']
@@ -163,12 +163,15 @@ streams:
         retryperiod: 10m
         actions:
           ban:
-            cmd: ['ip46tables', '-w', '-A', 'reaction', '-s', '<ip>', '-j', 'DROP']
+            cmd: ['iptables', '-w', '-A', 'reaction', '-s', '<ip>', '-j', 'DROP']
           unban:
             after: 1h
-            cmd: ['ip46tables', '-w', '-D', 'reaction', '-s', '<ip>', '-j', 'DROP']
+            cmd: ['iptables', '-w', '-D', 'reaction', '-s', '<ip>', '-j', 'DROP']
 EOF
-  systemctl enable --now reaction
+  systemctl enable reaction
+  systemctl restart reaction
+  sleep 1
+  systemctl is-active --quiet reaction
   echo "✅ Reaction (Rust IPS, ~6 MiB RAM) active."
 else
   echo "⚠️ Reaction APT mirror unavailable; falling back to Fail2Ban."

@@ -120,7 +120,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 384M
+          memory: 512M
     logging:
       driver: json-file
       options:
@@ -129,6 +129,7 @@ services:
     networks:
       - openship-internal
       - data-app
+      - edge-proxy
 
   openship-dashboard:
     profiles: [openship]
@@ -166,6 +167,7 @@ services:
         max-file: "3"
     networks:
       - openship-internal
+      - edge-proxy
 
   openship-edge:
     profiles: [openship]
@@ -197,6 +199,9 @@ networks:
     internal: true
   data-app:
     name: data-app
+    external: true
+  edge-proxy:
+    name: edge-proxy
     external: true
 
 volumes:
