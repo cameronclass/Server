@@ -14,10 +14,10 @@ def main():
     root = Path(__file__).resolve().parents[1]
     try:
         result = subprocess.run(
-            ['docker', 'compose', '-f', str(root / 'docker-compose.yml'), 'config', '--format', 'json'],
+            ['docker', 'compose', '-f', str(root / 'compose.yml'), '--profile', 'backup-cli', 'config', '--format', 'json'],
             capture_output=True, text=True, timeout=15, check=True,
         )
-        env = json.loads(result.stdout)['services']['backup']['environment']
+        env = json.loads(result.stdout).get('services', {}).get('backup', {}).get('environment', {})
         token = env.get('TELEGRAM_BOT_TOKEN', '')
         chat = env.get('TELEGRAM_CHAT_ID', '')
         if not token or not chat:

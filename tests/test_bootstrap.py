@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SETUP = (ROOT / 'setup.sh').read_text()
+OS_SEC = (ROOT / 'bootstrap/02-os-security.sh').read_text()
 INIT = (ROOT / 'scripts/init-user.sh').read_text()
 
 
@@ -17,32 +17,27 @@ def bash(source):
 
 class BootstrapTests(unittest.TestCase):
     def test_shell_syntax(self):
-        result = subprocess.run(['bash', '-n', *map(str, [ROOT / 'setup.sh', ROOT / 'scripts/init-user.sh', ROOT / 'scripts/setup-git-ssh.sh'])], capture_output=True)
+        scripts = [
+            ROOT / 'setup.sh',
+            *sorted((ROOT / 'bootstrap').glob('*.sh')),
+            *sorted((ROOT / 'scripts').glob('*.sh')),
+        ]
+        result = subprocess.run(['bash', '-n', *map(str, scripts)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_failed_ssh_discovery_cannot_reach_firewall(self):
-        block = SETUP[SETUP.index('sshd -t'):SETUP.index('DOKPLOY_INSTALLED=false')]
+        block = OS_SEC[OS_SEC.index('sshd -t'):OS_SEC.index('# Read active profiles')]
         for mock in ['sshd() { return 1; }', 'sshd() { return 0; }', "sshd() { [ \"$1\" != -T ] || echo 'port 70000'; }"]:
             result = bash(mock + '\n' + block + '\necho MUTATION_REACHED')
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('MUTATION_REACHED', result.stdout)
 
-    def test_nonstandard_ssh_ports_reach_fail2ban(self):
-        block = SETUP[SETUP.index('sshd -t'):SETUP.index('DOKPLOY_INSTALLED=false')]
-        port_line = next(line for line in SETUP.splitlines() if line.startswith('port = $('))
+    def test_nonstandard_ssh_ports_reach_fail2ban_fallback(self):
+        block = OS_SEC[OS_SEC.index('sshd -t'):OS_SEC.index('# Read active profiles')]
+        port_line = next(line for line in OS_SEC.splitlines() if line.startswith('port = $('))
         result = bash("sshd() { [ \"$1\" != -T ] || printf 'port 2222\\nport 2200\\n'; }\n" + block + '\ncat <<EOF\n' + port_line + '\nEOF\n')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'port = 2222,2200')
-
-    def test_existing_swarm_never_reaches_installer(self):
-        block = SETUP[SETUP.index('DOKPLOY_INSTALLED=false'):SETUP.index('if [ "$DOKPLOY_INSTALLED" = false ]; then')]
-        mock = '''docker() {
-case "$1" in info) echo active;; service) return 1;; *) return 0;; esac
-}
-'''
-        result = bash(mock + block + '\necho INSTALL_REACHED')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('INSTALL_REACHED', result.stdout)
 
     def test_invalid_key_fails_before_user_changes(self):
         block = INIT[INIT.index('  [[ "$SSH_PUB_KEY" !='):INIT.index('  printf \'%s ALL=')]

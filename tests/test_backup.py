@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
-"""Isolated Docker backup regressions and real PostgreSQL/Redis recovery drill.
+"""Isolated Docker backup regressions and real PostgreSQL 18 / Valkey 9 recovery drill.
 Run: python3 tests/test_backup.py (Docker required; no production volumes used).
 """
-import json
 import gzip
 import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import tarfile
-import io
+import tempfile
 import time
 import unittest
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = os.environ.get('TEST_BACKUP_IMAGE', 'server-backup:latest')
-
 
 
 def run(*args, **kwargs):
@@ -52,7 +51,7 @@ def mock():
         for name in args[-3:-1]:
             shutil.copy(name, remote / 'ssh')
     elif tool == 'ssh':
-        command = args[-1].replace('/srv/backups/data-server', '/mock-remote/ssh')
+        command = args[-1].replace('/srv/backups/server', '/mock-remote/ssh')
         subprocess.run(['sh', '-c', command], check=True)
     elif tool == 'aws':
         endpoint = args[args.index('--endpoint-url') + 1]
@@ -88,24 +87,25 @@ set -eu
 mkdir -p /mock-bin /mock-remote /backup-config /backups /root/.ssh
 for name in pg_isready psql pg_dumpall redis-cli curl aws ssh scp; do ln -s /audit/audit-test.py /mock-bin/$name; done
 export PATH=/mock-bin:$PATH
-for volume in stalwart_etc stalwart_data bulwark_settings bulwark_admin bulwark_admin_state redis_data; do
+for volume in stalwart_etc stalwart_data valkey_data; do
  mkdir -p /backup-sources/$volume; echo data > /backup-sources/$volume/item
 done
-echo REDIS0011 > /backup-sources/redis_data/dump.rdb
+echo REDIS0011 > /backup-sources/valkey_data/dump.rdb
 echo test=secret > /backup-config/.env
 touch /root/.ssh/id_ed25519
 age-keygen -o /backups/identity >/dev/null 2>&1
 export BACKUP_AGE_RECIPIENT=$(age-keygen -y /backups/identity)
-export BACKUP_RUN_ID=2026-10-06_00-00-01
+export BACKUP_RUN_ID=2026-12-23_00-00-01
 /backup-under-test.sh preflight
 STALWART_OFFLINE=1 /backup-under-test.sh snapshot-mail
 /backup-under-test.sh
 [ -f /backups/s3_bucket_backups_${BACKUP_RUN_ID}.tar.gz.age ]
+[ -f /backups/valkey_${BACKUP_RUN_ID}.rdb.age ]
 [ -f /backups/config_${BACKUP_RUN_ID}.tar.gz.age ]
 [ -f /backups/backup_${BACKUP_RUN_ID}.offsite-ok ]
-[ $(find /mock-remote/s3 -type f | wc -l) -eq 20 ]
-[ $(find /mock-remote/ssh -type f | wc -l) -eq 20 ]
-export BACKUP_RUN_ID=2026-10-06_00-00-02 FAIL_S3=1
+[ $(find /mock-remote/s3 -type f | wc -l) -eq 14 ]
+[ $(find /mock-remote/ssh -type f | wc -l) -eq 14 ]
+export BACKUP_RUN_ID=2026-12-23_00-00-02 FAIL_S3=1
 STALWART_OFFLINE=1 /backup-under-test.sh snapshot-mail
 set +e
 /backup-under-test.sh
@@ -114,7 +114,7 @@ set -e
 [ "$status" -eq 2 ]
 [ -f /backups/backup_${BACKUP_RUN_ID}.offsite-ok ]
 [ -f /mock-remote/ssh/config_${BACKUP_RUN_ID}.tar.gz.age ]
-export BACKUP_RUN_ID=2026-10-06_00-00-03 BACKUP_AGE_RECIPIENT=''
+export BACKUP_RUN_ID=2026-12-23_00-00-03 BACKUP_AGE_RECIPIENT=''
 if /backup-under-test.sh preflight; then exit 1; fi
 grep -q 'Backup FAILED' /mock-remote/notifications
 export BACKUP_AGE_RECIPIENT=$(age-keygen -y /backups/identity)
@@ -126,7 +126,7 @@ echo BACKUP_TESTS_OK
                 '-v', f'{ROOT / "backup/backup.sh"}:/backup-under-test.sh:ro',
                 '-v', f'{Path(__file__).resolve()}:/audit/audit-test.py:ro']
         for key, value in dict(POSTGRES_PASSWORD='dummy', POSTGRES_HOST='postgres', POSTGRES_USER='postgres', POSTGRES_DB='postgres',
-                               REDIS_PASSWORD='dummy', S3_ACCESS_KEY='dummy', S3_SECRET_KEY='dummy',
+                               VALKEY_PASSWORD='dummy', S3_ACCESS_KEY='dummy', S3_SECRET_KEY='dummy',
                                BACKUP_EXTERNAL_S3_BUCKET='external', BACKUP_EXTERNAL_S3_ENDPOINT='https://external.example',
                                BACKUP_EXTERNAL_S3_ACCESS_KEY='dummy', BACKUP_EXTERNAL_S3_SECRET_KEY='dummy',
                                BACKUP_REMOTE_HOST='remote.example', TELEGRAM_BOT_TOKEN='dummy', TELEGRAM_CHAT_ID='dummy').items():
@@ -139,27 +139,30 @@ echo BACKUP_TESTS_OK
             root = Path(folder)
             mock_bin = root / 'bin'; mock_bin.mkdir()
             lock = mock_bin / 'flock'; lock.write_text('#!/bin/sh\nexit 0\n'); lock.chmod(0o755)
-            env = dict(os.environ, PATH=str(mock_bin)+':'+os.environ['PATH'], SERVER_BACKUP_LOCK_FILE=str(root/'lock'))
+            env = dict(os.environ, PATH=str(mock_bin) + ':' + os.environ['PATH'], SERVER_BACKUP_LOCK_FILE=str(root / 'lock'))
             for path, kind in [('../outside', tarfile.REGTYPE), ('/absolute', tarfile.REGTYPE), ('link', tarfile.SYMTYPE)]:
                 archive = root / 'config_test.tar.gz'
                 with tarfile.open(archive, 'w:gz') as tar:
                     member = tarfile.TarInfo(path); member.type = kind
                     if kind == tarfile.SYMTYPE: member.linkname = '/etc'
                     tar.addfile(member, io.BytesIO())
-                Path(str(archive)+'.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest()+'  '+archive.name+'\n')
-                result = subprocess.run(['bash', str(ROOT/'scripts/restore.sh'), str(archive)], input='', env=env, text=True, capture_output=True)
+                Path(str(archive) + '.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
+                result = subprocess.run(['bash', str(ROOT / 'scripts/restore.sh'), str(archive)], input='', env=env, text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('Unsafe archive member', result.stderr)
 
-    def test_postgres_and_redis_restore(self):
-        config = json.loads(subprocess.check_output(['docker', 'compose', '--env-file', str(ROOT / '.env.example'), '-f', str(ROOT / 'docker-compose.yml'), 'config', '--format', 'json']))
+    def test_postgres_and_valkey_restore(self):
+        env_cfg = dict(os.environ, COMPOSE_PROFILES='postgres,valkey')
+        config = json.loads(subprocess.check_output(
+            ['docker', 'compose', '--env-file', str(ROOT / '.env.example'), '-f', str(ROOT / 'compose.yml'), 'config', '--format', 'json'],
+            env=env_cfg,
+        ))
         postgres_image = config['services']['postgres']['image']
-        redis_image = config['services']['redis']['image']
+        valkey_image = config['services']['valkey']['image']
         prefix = 'audit-recovery-' + uuid.uuid4().hex[:8]
-        containers = [prefix + '-pg-source', prefix + '-redis-source', prefix + '-pg', prefix + '-redis']
+        containers = [prefix + '-pg-source', prefix + '-valkey-source', prefix + '-pg', prefix + '-valkey']
         with tempfile.TemporaryDirectory(prefix='server-recovery-') as tmp:
             tmp = Path(tmp).resolve(); (tmp / 'bin').mkdir()
-            # macOS lacks Linux flock/age; use a real POSIX advisory lock and container age.
             flock = tmp / 'bin/flock'
             flock.write_text('#!/usr/bin/env python3\nimport fcntl,sys\nfcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX|fcntl.LOCK_NB)\n')
             flock.chmod(0o755)
@@ -167,53 +170,51 @@ echo BACKUP_TESTS_OK
             age.write_text('#!/usr/bin/env python3\nimport subprocess,sys\n' +
                            'sys.exit(subprocess.call(' + repr(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'age', '-v', f'{tmp}:{tmp}', IMAGE]) + ' + sys.argv[1:]))\n')
             age.chmod(0o755)
-            # CI runs the tests as non-root; --user keeps the written identity readable for restore.sh on the host.
             run('docker', 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '--network', 'none', '--entrypoint', 'age-keygen', '-v', f'{tmp}:/fixture', IMAGE, '-o', '/fixture/identity')
             recipient = run('docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'age-keygen', '-v', f'{tmp}:/fixture', IMAGE, '-y', '/fixture/identity').stdout.strip()
-            env = dict(os.environ, BACKUP_AGE_IDENTITY=str(tmp/'identity'), PATH=str(tmp/'bin')+':'+os.environ['PATH'], SERVER_BACKUP_LOCK_FILE=str(tmp/'lock'),
-                       RESTORE_POSTGRES_IMAGE=postgres_image, RESTORE_REDIS_IMAGE=redis_image, TMPDIR=str(tmp))
+            env = dict(os.environ, BACKUP_AGE_IDENTITY=str(tmp / 'identity'), PATH=str(tmp / 'bin') + ':' + os.environ['PATH'], SERVER_BACKUP_LOCK_FILE=str(tmp / 'lock'),
+                       RESTORE_POSTGRES_IMAGE=postgres_image, RESTORE_VALKEY_IMAGE=valkey_image, TMPDIR=str(tmp))
             try:
                 run('docker', 'run', '-d', '--name', containers[0], '--network', 'none', '-e', 'POSTGRES_PASSWORD=fixture', postgres_image)
-                run('docker', 'run', '-d', '--name', containers[1], '--network', 'none', redis_image)
+                run('docker', 'run', '-d', '--name', containers[1], '--network', 'none', valkey_image)
                 for _ in range(60):
-                    if subprocess.run(['docker','exec',containers[0],'pg_isready','-h','127.0.0.1','-U','postgres'],capture_output=True).returncode == 0:
+                    if subprocess.run(['docker', 'exec', containers[0], 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres'], capture_output=True).returncode == 0:
                         break
                     time.sleep(1)
-                run('docker','exec',containers[0],'psql','-U','postgres','-c','CREATE ROLE fixture LOGIN')
-                run('docker','exec',containers[0],'createdb','-U','postgres','-O','fixture','fixture')
-                run('docker','exec',containers[0],'psql','-U','postgres','-d','fixture','-c',"CREATE TABLE proof (value text); INSERT INTO proof VALUES ('recovered');")
-                dump = run('docker','exec',containers[0],'pg_dumpall','-U','postgres').stdout
-                pg = tmp/'pg_all_databases_2026-10-06_00-00-00.sql.gz'; pg.write_bytes(gzip.compress(dump.encode()))
-                run('docker','exec',containers[1],'redis-cli','SET','proof','recovered')
-                run('docker','exec',containers[1],'redis-cli','SAVE')
-                redis = tmp/'redis_2026-10-06_00-00-00.rdb'
-                run('docker','cp',containers[1]+':/data/dump.rdb',str(redis))
-                for plain,target in [(pg,containers[2]),(redis,containers[3])]:
+                run('docker', 'exec', containers[0], 'psql', '-U', 'postgres', '-c', 'CREATE ROLE fixture LOGIN')
+                run('docker', 'exec', containers[0], 'createdb', '-U', 'postgres', '-O', 'fixture', 'fixture')
+                run('docker', 'exec', containers[0], 'psql', '-U', 'postgres', '-d', 'fixture', '-c', "CREATE TABLE proof (value text); INSERT INTO proof VALUES ('recovered');")
+                dump = run('docker', 'exec', containers[0], 'pg_dumpall', '-U', 'postgres').stdout
+                pg = tmp / 'pg_all_databases_2026-12-23_00-00-00.sql.gz'; pg.write_bytes(gzip.compress(dump.encode()))
+                run('docker', 'exec', containers[1], 'valkey-cli', 'SET', 'proof', 'recovered')
+                run('docker', 'exec', containers[1], 'valkey-cli', 'SAVE')
+                valkey_rdb = tmp / 'valkey_2026-12-23_00-00-00.rdb'
+                run('docker', 'cp', containers[1] + ':/data/dump.rdb', str(valkey_rdb))
+                for plain, target in [(pg, containers[2]), (valkey_rdb, containers[3])]:
                     archive = Path(str(plain) + '.age')
                     run('docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'age', '-v', f'{tmp}:/fixture', IMAGE,
                         '-r', recipient, '-o', '/fixture/' + archive.name, '/fixture/' + plain.name)
-                    Path(str(archive)+'.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest()+'  '+archive.name+'\n')
-                    result = run('bash',str(ROOT/'scripts/restore.sh'),str(archive),target,input='yes\n',env=env)
-                    self.assertIn('Restore complete:',result.stdout)
-                    inspect = run('docker','inspect','-f','{{.HostConfig.NetworkMode}} {{json .HostConfig.PortBindings}}',target).stdout
-                    self.assertEqual(inspect.strip(),'none {}')
-                value=run('docker','exec',containers[2],'psql','-U','postgres','-d','fixture','-Atc','SELECT value FROM proof').stdout.strip()
-                self.assertEqual(value,'recovered')
-                self.assertEqual(run('docker','exec',containers[3],'redis-cli','GET','proof').stdout.strip(),'recovered')
-                self.assertIn('yes',run('docker','exec',containers[3],'redis-cli','CONFIG','GET','appendonly').stdout)
-                # Target reuse must stop before touching an existing restored database.
-                rejected=subprocess.run(['bash',str(ROOT/'scripts/restore.sh'),str(pg)+'.age',containers[2]],input='yes\n',text=True,capture_output=True,env=env)
-                self.assertNotEqual(rejected.returncode,0)
-                self.assertIn('Target already exists',rejected.stderr)
+                    Path(str(archive) + '.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
+                    result = run('bash', str(ROOT / 'scripts/restore.sh'), str(archive), target, input='yes\n', env=env)
+                    self.assertIn('Restore complete:', result.stdout)
+                    inspect = run('docker', 'inspect', '-f', '{{.HostConfig.NetworkMode}} {{json .HostConfig.PortBindings}}', target).stdout
+                    self.assertEqual(inspect.strip(), 'none {}')
+                value = run('docker', 'exec', containers[2], 'psql', '-U', 'postgres', '-d', 'fixture', '-Atc', 'SELECT value FROM proof').stdout.strip()
+                self.assertEqual(value, 'recovered')
+                self.assertEqual(run('docker', 'exec', containers[3], 'valkey-cli', 'GET', 'proof').stdout.strip(), 'recovered')
+                self.assertIn('yes', run('docker', 'exec', containers[3], 'valkey-cli', 'CONFIG', 'GET', 'appendonly').stdout)
+                rejected = subprocess.run(['bash', str(ROOT / 'scripts/restore.sh'), str(pg) + '.age', containers[2]], input='yes\n', text=True, capture_output=True, env=env)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn('Target already exists', rejected.stderr)
             finally:
                 for container in containers:
-                    subprocess.run(['docker','rm','-f','-v',container],capture_output=True)
+                    subprocess.run(['docker', 'rm', '-f', '-v', container], capture_output=True)
                 for volume in containers[2:]:
-                    subprocess.run(['docker','volume','rm',volume],capture_output=True)
+                    subprocess.run(['docker', 'volume', 'rm', volume], capture_output=True)
 
 
 if __name__ == '__main__':
-    if Path(sys.argv[0]).name in ('aws','curl','pg_dumpall','pg_isready','psql','redis-cli','ssh','scp'):
+    if Path(sys.argv[0]).name in ('aws', 'curl', 'pg_dumpall', 'pg_isready', 'psql', 'redis-cli', 'ssh', 'scp'):
         mock()
     else:
         unittest.main()

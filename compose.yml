@@ -1,0 +1,22 @@
+# ==============================================================================
+# Server v2 — Modular VPS Constructor
+# ==============================================================================
+# Active services are selected via COMPOSE_PROFILES in .env (or `just init`).
+# Every module is self-contained under modules/<name>/compose.yml and shares
+# cleanly segmented networks without port collisions.
+# ==============================================================================
+
+name: server
+
+include:
+  - modules/openship/compose.yml
+  - modules/proxy-caddy/compose.yml
+  - modules/deploy-arcane/compose.yml
+  - modules/deploy-komodo/compose.yml
+  - modules/sso/compose.yml
+  - modules/data/compose.yml
+  - modules/storage/compose.yml
+  - modules/backup/compose.yml
+  - modules/monitoring/compose.yml
+  - modules/mail/compose.yml
+  - modules/vpn/compose.yml

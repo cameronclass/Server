@@ -1,8 +1,8 @@
 name: Check server template
 
+# Manual trigger only so pushes do not consume GitHub Actions minutes.
+# Run locally anytime with: just test
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -17,23 +17,22 @@ jobs:
       - name: Install checks
         run: sudo apt-get update && sudo apt-get install -y shellcheck openssh-server age && sudo mkdir -p /run/sshd
       - name: Check shell syntax
-        run: shellcheck --severity=warning setup.sh scripts/*.sh backup/*.sh
-      - name: Check failure paths
+        run: shellcheck --severity=warning setup.sh bootstrap/*.sh scripts/*.sh backup/*.sh
+      - name: Run unit, compose, bootstrap and service tests
         run: |
+          python3 -B -m unittest discover -s tests -p 'test_compose.py' -v
           python3 -B -m unittest discover -s tests -p 'test_services.py' -v
           python3 -B -m unittest discover -s tests -p 'test_bootstrap.py' -v
           python3 -B -m unittest discover -s tests -p 'test_notifications.py' -v
-      - name: Check Compose
+      - name: Build custom runtime images
         run: |
-          docker compose --env-file .env.example config -q
-          docker compose --env-file .env.example --profile pg18 config -q
-      - name: Build runtime images
-        run: docker compose --env-file .env.example -p server-check build --pull --no-cache backup proxy stalwart
-      - name: Verify backup and isolated recovery
+          COMPOSE_PROFILES=backup-cli,proxy,mail \
+            docker compose --env-file .env.example -p server-check build --pull --no-cache backup proxy stalwart
+      - name: Verify backup and isolated PG18/Valkey9 recovery
         env:
           TEST_BACKUP_IMAGE: server-check-backup:latest
         run: python3 -B tests/test_backup.py -v
-      - name: Verify proxy authentication and mail image health
+      - name: Verify proxy authentication and Stalwart v1.3 health
         env:
           TEST_PROXY_IMAGE: server-check-proxy:latest
         run: python3 -B tests/test_runtime.py -v

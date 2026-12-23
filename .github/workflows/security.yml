@@ -1,12 +1,7 @@
 name: Check container vulnerabilities
 
+# Manual trigger only so pushes and schedules do not consume GitHub Actions minutes.
 on:
-  pull_request:
-    paths: ['docker-compose.yml', '**/Dockerfile', '**/.dockerignore', '.github/workflows/security.yml']
-  push:
-    paths: ['docker-compose.yml', '**/Dockerfile', '**/.dockerignore', '.github/workflows/security.yml']
-  schedule:
-    - cron: '17 5 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -18,18 +13,19 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Build runtime images from fresh packages
-        run: docker compose --env-file .env.example -p server-check build --pull --no-cache backup proxy stalwart
-      - name: Check all configured images for fixable high and critical vulnerabilities
+      - name: Build custom runtime images from fresh packages
+        run: |
+          COMPOSE_PROFILES=backup-cli,proxy,mail \
+            docker compose --env-file .env.example -p server-check build --pull --no-cache backup proxy stalwart
+      - name: Scan default stack images for fixable HIGH/CRITICAL vulnerabilities
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/trivy-cache"
-          docker compose --env-file .env.example -p server-check --profile pg18 config --images | sort -u > "$RUNNER_TEMP/images.txt"
+          docker compose --env-file .env.example -p server-check config --images | sort -u > "$RUNNER_TEMP/images.txt"
           status=0
           while IFS= read -r image; do
             extra=()
             if [[ "$image" == postgres:* ]]; then
-              # Upstream gosu recommends function-level analysis, not stdlib version matches.
               docker run --rm --network none --entrypoint cat "$image" /usr/local/bin/gosu > "$RUNNER_TEMP/gosu"
               go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -mode=binary "$RUNNER_TEMP/gosu" || status=1
               extra=(--skip-files /usr/local/bin/gosu)

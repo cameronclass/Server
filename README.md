@@ -1,72 +1,69 @@
-# Шаблон VPS с Dokploy и общими сервисами
+# Server v2 — Модульный конструктор VPS (2 vCPU / 4 GB RAM)
 
-Шаблон для чистой Ubuntu 22.04/24.04 LTS или Debian 12. Настраивает Dokploy/Traefik, PostgreSQL 16, Redis, RustFS, WhoDB, Stalwart, Bulwark, GOST и зашифрованные резервные копии. Все сервисы находятся на одном VPS; внешнее хранилище и проверка восстановления обязательны для важных данных.
+Шаблон для быстрого, красивого и безопасного запуска чистого Linux VPS (Ubuntu 22.04/24.04, Debian 12) с современным минималистичным UI, защитой админок через **Passkeys** и возможностью включать/отключать любой модуль одной командой.
 
-[Пошаговая ручная установка → GUIDE.md](GUIDE.md). В каждом шаге указано, где выполнять команды: на компьютере, под admin или под root. Скрипты установки запускать не нужно.
+## Что включено по умолчанию (рекомендуемый стек)
 
-## Обслуживание
+| Слот | Модуль по умолчанию | Поддомен | Альтернативы в конструкторе |
+|---|---|---|---|
+| **Платформа деплоя** | **Openship `v2.1.2`** (Git, Docker, Compose, OpenResty Auto-SSL) | `https://server.DOMAIN` | `caddy,arcane` (Go + Svelte 5), `caddy,komodo` (Rust), `just install-dokploy` (для 8+ GB) |
+| **Вход по Passkeys (SSO)** | **Pocket ID `v3.3.0`** + **Tinyauth `v5.2.0`** (TouchID/FaceID, без Google OAuth) | `https://auth.DOMAIN`, `https://login.DOMAIN` | Опционально отключается; приватный VPN: `just install-tailscale` или `wg-easy` |
+| **База данных + Кэш** | **PostgreSQL 18** + **Valkey 9** (BSD-3 замена Redis) | *(внутренняя сеть `data-app`)* | Отключаются по отдельности (`postgres`, `valkey`) |
+| **Админка БД (2-в-1)** | **WhoDB `0.144.0`** (PostgreSQL + Valkey в одном UI) | `https://db.DOMAIN` *[Passkey]* | Отключается (`whodb`) |
+| **Бэкапы БД** | **Databasus `v3.84.0`** (S3 / Google Drive / SFTP / Telegram) | `https://backup.DOMAIN` *[Passkey]* | `backrest` (Go + Restic/Rustic), `zerobyte`, `backup-cli` (`age` + SSH/S3) |
+| **S3-хранилище** | **RustFS `1.1.0`** (Rust S3 + встроенная консоль) | `https://s3.DOMAIN`, `https://s3-console.DOMAIN` *[Passkey]* | `garage` (Garage v2.6 + Garage UI), `filebrowser` (FileBrowser Quantum) |
+| **Мониторинг и логи** | **Beszel** (метрики + Telegram) + **Dozzle** (логи) + **Cup** (Rust, обновления) | `monitor.`, `logs.`, `updates.` *[Passkey]* | Отключается профилем `monitoring` |
+| **Почта + Webmail** | **Stalwart `v1.3.2`** (Rust) + **Bulwark Lite** (на `/webmail/`, 0 MB доп. RAM) | `https://mail.DOMAIN` и `/webmail/` | Отключается профилем `mail` |
+| **Защита ОС** | **zram + 2 GB swap**, **UFW + `DOCKER-USER`**, **Reaction** (Rust IPS, ~6 MiB) | *(хост)* | Автоматический fallback на Fail2Ban; опц. прокси `proxy` (GOST v3) |
 
-После установки: [подключение проектов, почта, бэкапы и восстановление](OPERATIONS.md).
+---
 
-Команды обслуживания на сервере:
+## Быстрый старт (3 шага)
+
+### 1. Подготовьте SSH и скачайте шаблон на сервер
+Подробный пошаговый чеклист (DNS, SSH-ключ, Passkeys, почта): **[GUIDE.md](GUIDE.md)**.
 
 ```bash
+git clone https://github.com/cameronclass/Server.git /opt/server
 cd /opt/server
-sudo ./scripts/create-project-db.sh my_shop
-sudo ./scripts/s3-make-bucket.sh my-shop
-sudo ./scripts/run-backup.sh
-sudo ./scripts/restore.sh
-sudo ./scripts/doctor.sh
+sudo ./scripts/init-user.sh admin   # 2-этапный безопасный SSH (опционально)
 ```
 
-`sudo` нужен для Docker, root-owned `.env`, каталога бэкапов и приватного age-ключа. Не меняйте их права на общедоступные. `doctor.sh` возвращает ненулевой код при неуспешных обязательных проверках; отсутствие внешней копии тоже считается проблемой.
+### 2. Запустите интерактивный конструктор
+```bash
+sudo ./setup.sh
+```
+Мастер спросит домен, email для SSL и предложит выбрать **пресет** (по умолчанию — Openship + весь стек) или **свой набор модулей галочками**, сам сгенерирует все секреты в `.env`, настроит файрвол, zram/swap, Docker, запустит контейнеры и выпустит HTTPS-сертификаты.
 
-## Доступ к сервисам
+### 3. Включите вход по Passkeys (за 2 минуты)
+1. Откройте `https://auth.ВАШ_ДОМЕН` → создайте первый Passkey (TouchID / FaceID / ключ браузера).
+2. В Pocket ID создайте **OIDC Client** (`Tinyauth`) с Callback URL:
+   `https://login.ВАШ_ДОМЕН/api/oauth/callback/pocketid`
+3. Вставьте `Client ID` и `Client Secret` в `.env` (`TINYAUTH_POCKETID_CLIENT_ID`, `TINYAUTH_POCKETID_CLIENT_SECRET`; по желанию задайте `TINYAUTH_OAUTH_AUTOREDIRECT=pocketid`).
+4. Активируйте защиту всех админок одной командой:
+   ```bash
+   sudo just up && sudo just routes
+   ```
 
-| Сервис | Адрес | Ограничение |
-|---|---|---|
-| PostgreSQL 16 | `data-postgres:5432` в `data-app`, на хосте `127.0.0.1:5432` | Отдельная роль для каждого проекта |
-| Redis | `data-redis:6379` в `data-app`, на хосте `127.0.0.1:6379` | Один общий пароль, только доверенные приложения |
-| WhoDB | `127.0.0.1:8080` | SSH-туннель |
-| RustFS console | `127.0.0.1:9001/rustfs/console/` | SSH-туннель; доступен также доверенным контейнерам общей сети |
-| RustFS S3 | `http://rustfs:9000` в `dokploy-network`, `https://s3.DOMAIN` | Отдельный IAM-ключ с политикой на бакет |
-| Stalwart/Bulwark | `https://mail.DOMAIN`, `https://webmail.DOMAIN` | Нужны настройки DNS, CORS и почтового TLS |
-| GOST | `127.0.0.1:1080`, `127.0.0.1:1081` | Пароль и SSH-туннель/VPN |
-| Dokploy | Настраиваемый домен; установщик публикует свою панель | Ограничить порт 3000 отдельно, проверить извне |
+---
+
+## Ежедневные команды (`just`)
 
 ```bash
-ssh -L 8080:127.0.0.1:8080 -L 9001:127.0.0.1:9001 admin@SERVER_IP
+just                  # список всех команд
+just modules          # включить/выключить любые модули в мастере
+just urls             # показать все активные поддомены
+just status           # контейнеры и реальное потребление RAM/CPU
+just doctor           # диагностика ТОЛЬКО активных модулей
+just routes           # перегенерировать HTTPS-роуты и сертификаты
+just db my_shop       # создать изолированную БД + роль PostgreSQL 18
+just s3-bucket media  # создать бакет в RustFS или Garage
+just mail-webmail     # подключить Bulwark Lite на https://mail.DOMAIN/webmail/
+just hygiene          # безопасная очистка неиспользуемых слоёв Docker и BuildKit
+just ship ../app app:v1 admin@IP # опционально: собрать тяжёлый проект на ПК и отправить по SSH
+just test             # прогнать все проверки шаблона локально (0 минут GitHub Actions)
+just install-tailscale # опционально: приватный VPN Tailscale
+just install-dokploy   # опционально (для VPS 8+ GB): установить Dokploy v0.31+
 ```
 
-UFW не закрывает порты, опубликованные Docker. Сеть `data-app` тоже не заменяет права внутри БД/Redis. Недоверенные проекты не должны получать общий Redis или доступ к инфраструктурной сети.
-
-PostgreSQL 18 выключен и предназначен только для испытаний: отдельный профиль `pg18`, том и порт `127.0.0.1:5433`. Он не входит в штатный бэкап. Рабочий PostgreSQL 16 автоматически не обновляется до другой major-версии.
-
-## Бэкап и восстановление
-
-Таймер запускает копирование в 03:00 по часовому поясу сервера. Пропущенный запуск выполняется после включения. Почта останавливается на время снимка её томов, поэтому запуск после простоя тоже может временно сделать почту недоступной.
-
-В набор входят PostgreSQL, Redis RDB, текущие объекты всех S3-бакетов, пять почтовых томов, `.env` и `credentials/`. Архивы зашифрованы age. `KEEP_COUNT` ограничивает локальные наборы. Внешние копии идут по SSH и/или в S3; каждое назначение проверяется независимо. Ошибка одного не мешает попытке второго, но итоговый статус сообщает о неполной защите.
-
-`restore.sh` проверяет архив и создаёт новый изолированный контейнер/том PostgreSQL или Redis, новый почтовый том либо временный S3-бакет. Существующие данные не заменяются. Переключение приложений выполняется отдельно после проверки восстановленного состояния. Подробный порядок и ограничения: [OPERATIONS.md](OPERATIONS.md#восстановление).
-
-Резервирование Dokploy, томов приложений, IAM и метаданных S3 настраивается отдельно по OPERATIONS. Ночные снимки разных сервисов не дают общей транзакционной точки и не заменяют PostgreSQL PITR.
-
-## Проверка изменений
-
-```bash
-shellcheck --severity=warning setup.sh scripts/*.sh backup/*.sh
-python3 -B -m unittest discover -s tests -p 'test_services.py'
-python3 -B -m unittest discover -s tests -p 'test_bootstrap.py'
-python3 -B -m unittest discover -s tests -p 'test_notifications.py'
-docker compose --env-file .env.example config -q
-docker compose --env-file .env.example --profile pg18 config -q
-docker compose --env-file .env.example -p server-check build --pull --no-cache backup proxy stalwart
-TEST_BACKUP_IMAGE=server-check-backup:latest TEST_PROXY_IMAGE=server-check-proxy:latest python3 -B -m unittest discover -s tests -v
-```
-
-Последняя проверка использует временные контейнеры и тома `audit-*`, проверяет PostgreSQL/Redis после восстановления и удаляет только собственные тестовые ресурсы. Реальные учётные данные и Telegram для неё не нужны.
-
-GitHub Actions выполняет проверки, сборку и испытание восстановления. Push не развёртывает этот стек на VPS. Проверки зависимостей запускаются отдельным workflow; digest образов обновлять только после проверки выпуска и повторного scan.
-
-[Исходный аудит](AUDIT-2026-10-04.md) описывает состояние коммита `fb06249`, а не последующих исправлений. [MIGRATION.md](MIGRATION.md) содержит условия для подготовки отдельного плана переноса GameBis.
+Подробности по подключению проектов, почте, бэкапам и восстановлению: **[OPERATIONS.md](OPERATIONS.md)**.

@@ -1,0 +1,48 @@
+# ==============================================================================
+# Module: Caddy v2 + caddy-docker-proxy (Alternative Reverse Proxy for Arcane/Komodo)
+# Profile: caddy (mutually exclusive with openship on ports 80/443)
+# ==============================================================================
+
+services:
+  caddy:
+    profiles: [caddy]
+    image: lucaslorentz/caddy-docker-proxy:2.13.1-alpine
+    container_name: server-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443/tcp"
+      - "443:443/udp"
+    environment:
+      CADDY_INGRESS_NETWORKS: edge-proxy
+      CADDY_DOCKER_CADDYFILE_PATH: /etc/caddy/Caddyfile.base
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./Caddyfile.base:/etc/caddy/Caddyfile.base:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - edge-proxy
+
+networks:
+  edge-proxy:
+    name: edge-proxy
+    external: true
+
+volumes:
+  caddy_data:
+    name: server-caddy-data
+  caddy_config:
+    name: server-caddy-config

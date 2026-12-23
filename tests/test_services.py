@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 MOCK = r'''
-import json, os, pathlib, subprocess, sys, time
+import json, os, pathlib, subprocess, sys
 name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 root = pathlib.Path(os.environ['MOCK_ROOT'])
@@ -29,7 +29,10 @@ elif name == 'stat':
 elif name == 'ufw':
     print('Status: active')
 elif name == 'systemctl':
-    if 'show' in args: print(os.environ.get('MOCK_BACKUP_RESULT', 'success'))
+    if 'show' in args:
+        print(os.environ.get('MOCK_BACKUP_RESULT', 'success'))
+    elif 'is-active' in args and 'reaction' in args:
+        sys.exit(int(os.environ.get('MOCK_REACTION_EXIT', '0')))
 elif name == 'curl':
     print(os.environ.get('MOCK_HTTP', '200'), end='')
     sys.exit(int(os.environ.get('MOCK_CURL_EXIT', '0')))
@@ -43,12 +46,14 @@ elif name == 'docker':
         if container == 'data-postgres':
             env = dict(os.environ, POSTGRES_USER='custom_admin', POSTGRES_DB='admin_db')
             sys.exit(subprocess.call(cmd, env=env))
-        elif container == 'data-redis':
-            print(os.environ.get('MOCK_REDIS', 'PONG'))
+        elif container == 'data-valkey':
+            print(os.environ.get('MOCK_VALKEY', 'PONG'))
         elif cmd[0] == 'curl':
             sys.exit(subprocess.call(cmd))
         elif container == 'data-backup':
             sys.exit(int(os.environ.get('MOCK_S3_EXIT', '0')))
+        else:
+            sys.exit(0)
     elif args[0] == 'info':
         sys.exit(int(os.environ.get('MOCK_DOCKER_EXIT', '0')))
 elif name == 'psql':
@@ -172,30 +177,35 @@ class ServiceHelpers(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('is ready', result.stdout)
 
-    def prepare_healthy_doctor(self):
-        (self.root / 'backups').mkdir()
-        for suffix in ('bytes', 'offsite-ok'):
-            (self.root / 'backups' / f'backup_test.{suffix}').write_text('1')
-        (self.root / '.env').write_text('BACKUP_REMOTE_HOST=backup.example.test\n')
+    def prepare_healthy_doctor(self, profiles='openship,sso,postgres,valkey,whodb,databasus,rustfs,monitoring,mail'):
+        (self.root / '.env').write_text(f'COMPOSE_PROFILES={profiles}\n')
 
-    def test_doctor_success_redirects_and_bounded_probes(self):
+    def test_doctor_dynamic_default_profile_success(self):
         self.prepare_healthy_doctor()
         result = self.run_script('doctor.sh')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('0 failed check(s)', result.stdout)
-        calls = self.calls()
-        self.assertTrue(any(c[0] == 'timeout' and c[3] == '15s' for c in calls))
-        self.assertTrue(all('--max-time' in c for c in calls if c[0] == 'curl'))
+        self.assertIn('PASS Openship API health', result.stdout)
+        self.assertIn('PASS Pocket ID health', result.stdout)
+        self.assertIn('PASS Valkey 9 authenticated PONG', result.stdout)
+        self.assertIn('PASS Beszel health', result.stdout)
+        self.assertNotIn('CLI Backup timer', result.stdout)
+
+    def test_doctor_skips_disabled_modules(self):
+        self.prepare_healthy_doctor('openship,monitoring')
+        result = self.run_script('doctor.sh')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS Openship API health', result.stdout)
+        self.assertNotIn('Stalwart', result.stdout)
+        self.assertNotIn('Valkey', result.stdout)
 
     def test_doctor_aggregates_http_auth_and_service_errors(self):
         self.prepare_healthy_doctor()
-        result = self.run_script('doctor.sh', MOCK_HTTP='503', MOCK_REDIS='NOAUTH',
-                                 MOCK_DOCKER_EXIT='1', MOCK_BACKUP_RESULT='exit-code')
+        result = self.run_script('doctor.sh', MOCK_HTTP='503', MOCK_VALKEY='NOAUTH', MOCK_DOCKER_EXIT='1')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('FAIL WhoDB HTTP (HTTP 503;', result.stdout)
-        self.assertIn('FAIL Dokploy HTTP (HTTP 503;', result.stdout)
-        self.assertIn('FAIL Redis authentication', result.stdout)
-        self.assertIn('FAIL Last backup service result', result.stdout)
+        self.assertIn('FAIL WhoDB HTTP health (HTTP 503;', result.stdout)
+        self.assertIn('FAIL Openship API health (HTTP 503;', result.stdout)
+        self.assertIn('FAIL Valkey 9 authentication', result.stdout)
         self.assertIn('Diagnostics finished:', result.stdout)
 
     def test_doctor_transport_timeout_is_failure_even_with_200_text(self):

@@ -1,0 +1,112 @@
+# ==============================================================================
+# Module: Pocket ID v3.3.0 + Tinyauth v5.2.0 (Passkeys SSO for Admin Subdomains)
+# Profile: sso (enabled by default)
+# Subdomains:
+#   https://${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN}   -> Pocket ID (Passkeys IdP)
+#   https://${SUBDOMAIN_LOGIN:-login}.${SERVER_DOMAIN} -> Tinyauth (Login Gate)
+# ==============================================================================
+
+services:
+  pocket-id:
+    profiles: [sso]
+    image: ghcr.io/pocket-id/pocket-id:v3.3.0
+    container_name: server-pocket-id
+    restart: unless-stopped
+    environment:
+      APP_URL: https://${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      TRUST_PROXY: "true"
+      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:?POCKET_ID_ENCRYPTION_KEY is required}
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - pocket_id_data:/app/data
+      - pocket_id_cache:/app/cache
+    ports:
+      - "127.0.0.1:${POCKET_ID_PORT:-1411}:1411"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/app/pocket-id", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      caddy: ${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN}
+      caddy.reverse_proxy: "{{upstreams 1411}}"
+    networks:
+      - edge-proxy
+
+  tinyauth:
+    profiles: [sso]
+    image: ghcr.io/tinyauthapp/tinyauth:v5.2.0
+    container_name: server-tinyauth
+    restart: unless-stopped
+    depends_on:
+      pocket-id:
+        condition: service_healthy
+    environment:
+      TINYAUTH_APPURL: https://${SUBDOMAIN_LOGIN:-login}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      TINYAUTH_AUTH_SECURECOOKIE: "true"
+      TINYAUTH_AUTH_TRUSTEDPROXIES: 127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      TINYAUTH_AUTH_USERS: ${TINYAUTH_USERS:-}
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_NAME: Passkey (Pocket ID)
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_CLIENTID: ${TINYAUTH_POCKETID_CLIENT_ID:-}
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_CLIENTSECRET: ${TINYAUTH_POCKETID_CLIENT_SECRET:-}
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_AUTHURL: https://${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN}/authorize
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_TOKENURL: https://${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN}/api/oidc/token
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_USERINFOURL: https://${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN}/api/oidc/userinfo
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_REDIRECTURL: https://${SUBDOMAIN_LOGIN:-login}.${SERVER_DOMAIN}/api/oauth/callback/pocketid
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_SCOPES: openid email profile groups
+      TINYAUTH_OAUTH_AUTOREDIRECT: ${TINYAUTH_OAUTH_AUTOREDIRECT:-}
+      TINYAUTH_OAUTH_WHITELIST: ${TINYAUTH_OAUTH_WHITELIST:-}
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - tinyauth_data:/data
+    ports:
+      - "127.0.0.1:${TINYAUTH_PORT:-3010}:3000"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "tinyauth", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      caddy: ${SUBDOMAIN_LOGIN:-login}.${SERVER_DOMAIN}
+      caddy.reverse_proxy: "{{upstreams 3000}}"
+    networks:
+      - edge-proxy
+
+networks:
+  edge-proxy:
+    name: edge-proxy
+    external: true
+
+volumes:
+  pocket_id_data:
+    name: server-pocket-id-data
+  pocket_id_cache:
+    name: server-pocket-id-cache
+  tinyauth_data:
+    name: server-tinyauth-data

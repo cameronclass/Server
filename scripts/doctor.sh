@@ -1,16 +1,39 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+# ==============================================================================
+# Server v2 — Dynamic Health Diagnostics (inspects ONLY active COMPOSE_PROFILES)
+# ==============================================================================
+
 if [ "$(id -u)" -ne 0 ]; then
-  echo 'Run sudo ./scripts/doctor.sh to inspect firewall, Docker and private backup state.' >&2
+  echo 'Run sudo ./scripts/doctor.sh to inspect firewall, Docker and private state.' >&2
   exit 1
 fi
 if ! command -v timeout >/dev/null 2>&1; then
-  echo 'GNU timeout is required (coreutils on the supported Linux hosts).' >&2
+  echo 'GNU timeout is required (coreutils on supported Linux hosts).' >&2
   exit 1
 fi
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="${ROOT_DIR}/.env"
 FAILURES=0
+
+get_var() {
+  local val=""
+  if [ -f "$ENV_FILE" ]; then
+    val=$(sed -n "s/^${1}=//p" "$ENV_FILE" 2>/dev/null | tail -n 1 || true)
+  fi
+  printf '%s' "${val:-${2:-}}"
+}
+
+ACTIVE_PROFILES=$(get_var COMPOSE_PROFILES "openship,sso,postgres,valkey,whodb,databasus,rustfs,monitoring,mail")
+has_profile() {
+  case ",${ACTIVE_PROFILES}," in
+    *",$1,"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 run() { timeout --signal=TERM --kill-after=2s 15s "$@"; }
 pass() { printf 'PASS %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
@@ -44,7 +67,7 @@ fresh_backup() {
   fi
 }
 
-echo 'Server diagnostics (read-only; each external probe is bounded to 15 seconds)'
+echo "Server v2 diagnostics (active profiles: ${ACTIVE_PROFILES})"
 uname -srm
 run uptime || fail 'System uptime unavailable'
 run free -h || fail 'Memory statistics unavailable'
@@ -55,47 +78,126 @@ if UFW_STATUS=$(run ufw status 2>/dev/null) && [[ "$UFW_STATUS" == *'Status: act
 else
   fail 'UFW inactive or unreadable'
 fi
-check 'Fail2Ban sshd jail' fail2ban-client status sshd
+
+if run systemctl is-active --quiet reaction 2>/dev/null; then
+  pass 'Reaction IPS active (Rust)'
+elif run fail2ban-client status sshd >/dev/null 2>&1; then
+  pass 'Fail2Ban sshd jail active'
+else
+  fail 'Intrusion prevention (reaction or fail2ban) inactive'
+fi
+
 check 'Docker daemon' docker info
-check 'Dokploy network' docker network inspect dokploy-network
-check 'Application data network' docker network inspect data-app
+check 'Application data network (data-app)' docker network inspect data-app
+check 'Edge proxy network (edge-proxy)' docker network inspect edge-proxy
 run docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' || fail 'Container inventory'
 run docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' || fail 'Container metrics'
 
-check 'PostgreSQL authenticated query' docker exec data-postgres sh -ec \
-  'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -h 127.0.0.1 -U "$POSTGRES_USER" -d "${POSTGRES_DB:-postgres}" -v ON_ERROR_STOP=1 -At -c "SELECT 1"'
-if REDIS_PONG=$(run docker exec data-redis sh -ec 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping' 2>/dev/null) && [ "$REDIS_PONG" = PONG ]; then
-  pass 'Redis authenticated PONG'
-else
-  fail 'Redis authentication or availability'
+# Platform checks
+if has_profile openship; then
+  api_port=$(get_var OPENSHIP_API_PORT 4000)
+  dash_port=$(get_var OPENSHIP_DASHBOARD_PORT 3001)
+  http_check 'Openship API health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${api_port}/api/health"
+  http_check 'Openship Dashboard' '200 301 302 303 307 308' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${dash_port}/login"
+  check 'Openship OpenResty edge config' docker exec openship-edge openresty -t
 fi
-http_check 'RustFS readiness' '200' docker exec data-rustfs curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/health/ready
-http_check 'WhoDB HTTP' '200 301 302 303 307 308' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/
-http_check 'Stalwart liveness' '200' docker exec data-stalwart curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/live
-check 'Bulwark health endpoint' docker exec data-bulwark wget --no-verbose --timeout=8 --tries=1 --spider http://127.0.0.1:3000/api/health
-http_check 'Dokploy HTTP' '200 301 302 303 307 308' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/
-check 'GOST SOCKS5 listener (not an authentication test)' docker exec data-proxy nc -z -w 5 127.0.0.1 1080
-check 'GOST HTTP listener (not an authentication test)' docker exec data-proxy nc -z -w 5 127.0.0.1 1081
-
-check 'Backup timer active' systemctl is-active --quiet data-backup.timer
-fresh_backup .bytes 'Local backup'
-fresh_backup .offsite-ok 'Verified offsite backup'
-if BACKUP_RESULT=$(run systemctl show -p Result --value data-backup.service 2>/dev/null) && [ "$BACKUP_RESULT" = success ]; then
-  pass 'Last backup service result'
-else
-  fail "Last backup service result: ${BACKUP_RESULT:-unavailable}"
+if has_profile caddy; then
+  check 'Caddy reverse proxy running' docker inspect -f '{{.State.Running}}' server-caddy
 fi
-if grep -qE '^BACKUP_REMOTE_HOST=.+$|^BACKUP_EXTERNAL_S3_BUCKET=.+$' "$ROOT_DIR/.env" 2>/dev/null; then
-  pass 'Offsite destination configured (delivery checked separately)'
-else
-  fail 'Offsite destination missing'
+if has_profile arcane; then
+  arcane_port=$(get_var ARCANE_PORT 3552)
+  http_check 'Arcane health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${arcane_port}/api/health"
+fi
+if has_profile komodo; then
+  komodo_port=$(get_var KOMODO_PORT 9120)
+  http_check 'Komodo Core version' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${komodo_port}/version"
 fi
 
-for PORT in 25 465 587 993 4190; do
-  check "Stalwart port $PORT published (not an external reachability test)" docker port data-stalwart "$PORT"
-done
-for PORT in 1080 1081; do
-  check "GOST port $PORT published" docker port data-proxy "$PORT"
-done
+# SSO checks
+if has_profile sso; then
+  pid_port=$(get_var POCKET_ID_PORT 1411)
+  ta_port=$(get_var TINYAUTH_PORT 3010)
+  http_check 'Pocket ID health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${pid_port}/healthz"
+  http_check 'Tinyauth health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${ta_port}/api/healthz"
+fi
+
+# Data checks
+if has_profile postgres; then
+  check 'PostgreSQL 18 authenticated query' docker exec data-postgres sh -ec \
+    'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -h 127.0.0.1 -U "$POSTGRES_USER" -d "${POSTGRES_DB:-postgres}" -v ON_ERROR_STOP=1 -At -c "SELECT 1"'
+fi
+if has_profile valkey; then
+  if VALKEY_PONG=$(run docker exec data-valkey sh -ec 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli ping' 2>/dev/null) && [ "$VALKEY_PONG" = PONG ]; then
+    pass 'Valkey 9 authenticated PONG'
+  else
+    fail 'Valkey 9 authentication or availability'
+  fi
+fi
+if has_profile whodb; then
+  whodb_port=$(get_var WHODB_PORT 8080)
+  http_check 'WhoDB HTTP health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${whodb_port}/health"
+fi
+
+# Storage checks
+if has_profile rustfs; then
+  http_check 'RustFS readiness' '200' docker exec data-rustfs curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/health/ready
+fi
+if has_profile garage; then
+  g_port=$(get_var GARAGE_ADMIN_PORT 3903)
+  http_check 'Garage Admin health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${g_port}/health"
+fi
+if has_profile filebrowser; then
+  fb_port=$(get_var FILEBROWSER_PORT 8085)
+  http_check 'FileBrowser Quantum health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${fb_port}/health"
+fi
+
+# Backup checks
+if has_profile databasus; then
+  db_b_port=$(get_var DATABASUS_PORT 4005)
+  http_check 'Databasus UI' '200 301 302 303 307 308' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${db_b_port}/"
+fi
+if has_profile backrest; then
+  br_port=$(get_var BACKREST_PORT 9898)
+  http_check 'Backrest UI' '200 301 302 303 307 308' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${br_port}/"
+fi
+if has_profile zerobyte; then
+  zb_port=$(get_var ZEROBYTE_PORT 4096)
+  http_check 'Zerobyte UI' '200 301 302 303 307 308' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${zb_port}/"
+fi
+if has_profile backup-cli; then
+  check 'CLI Backup timer active' systemctl is-active --quiet data-backup.timer
+  fresh_backup .bytes 'Local encrypted backup'
+  fresh_backup .offsite-ok 'Verified offsite backup'
+  if BACKUP_RESULT=$(run systemctl show -p Result --value data-backup.service 2>/dev/null) && [ "$BACKUP_RESULT" = success ]; then
+    pass 'Last CLI backup service result'
+  else
+    fail "Last CLI backup service result: ${BACKUP_RESULT:-unavailable}"
+  fi
+fi
+
+# Monitoring checks
+if has_profile monitoring; then
+  beszel_port=$(get_var BESZEL_PORT 8090)
+  dozzle_port=$(get_var DOZZLE_PORT 8082)
+  cup_port=$(get_var CUP_PORT 8000)
+  http_check 'Beszel health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${beszel_port}/api/health"
+  http_check 'Dozzle health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${dozzle_port}/healthcheck"
+  http_check 'Cup HTTP' '200 301 302' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${cup_port}/"
+fi
+
+# Mail checks
+if has_profile mail; then
+  http_check 'Stalwart liveness' '200' docker exec data-stalwart curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/live
+  for PORT in 25 465 587 993 4190; do
+    check "Stalwart port $PORT published" docker port data-stalwart "$PORT"
+  done
+fi
+
+# Proxy checks
+if has_profile proxy; then
+  check 'GOST SOCKS5 listener' docker exec data-proxy nc -z -w 5 127.0.0.1 1080
+  check 'GOST HTTP listener' docker exec data-proxy nc -z -w 5 127.0.0.1 1081
+fi
+
 printf 'Diagnostics finished: %s failed check(s).\n' "$FAILURES"
 [ "$FAILURES" -eq 0 ]

@@ -1,0 +1,55 @@
+# ==============================================================================
+# Module: Arcane v3.4.2 (Ultra-light Docker/Compose GitOps UI — ~65 MB RAM)
+# Profile: arcane (pair with `caddy`)
+# Subdomain: https://${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN}
+# ==============================================================================
+
+services:
+  arcane:
+    profiles: [arcane]
+    image: ghcr.io/getarcaneapp/manager:${ARCANE_VERSION:-v3.4.2}
+    container_name: server-arcane
+    restart: unless-stopped
+    cgroup: host
+    environment:
+      ARCANE_ENCRYPTION_KEY: ${ARCANE_ENCRYPTION_KEY:?ARCANE_ENCRYPTION_KEY is required}
+      ARCANE_APP_URL: https://${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      ARCANE_PROJECTS_DIRECTORY: ${ARCANE_PROJECTS_DIR:-/opt/server/projects}
+      ARCANE_TRUSTED_PROXIES: 127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - arcane_data:/app/data
+      - ${ARCANE_PROJECTS_DIR:-/opt/server/projects}:${ARCANE_PROJECTS_DIR:-/opt/server/projects}
+    ports:
+      - "127.0.0.1:${ARCANE_PORT:-3552}:3552"
+    healthcheck:
+      test: ["CMD", "./arcane", "health", "--timeout", "2s"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      caddy: ${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN}
+      caddy.reverse_proxy: "{{upstreams 3552}}"
+    networks:
+      - edge-proxy
+
+networks:
+  edge-proxy:
+    name: edge-proxy
+    external: true
+
+volumes:
+  arcane_data:
+    name: server-arcane-data

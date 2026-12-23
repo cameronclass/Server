@@ -19,6 +19,15 @@ local_complete=0
 keep_count=${KEEP_COUNT:-7}
 mkdir -p "$BACKUP_DIR"
 
+has_pg=0
+has_valkey=0
+has_s3=0
+has_mail=0
+[ -n "${POSTGRES_PASSWORD:-}" ] && has_pg=1
+[ -n "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" ] && has_valkey=1
+[ -n "${S3_ACCESS_KEY:-}" ] && [ -n "${S3_SECRET_KEY:-}" ] && has_s3=1
+[ -d /backup-sources/stalwart_data ] && [ -n "$(ls -A /backup-sources/stalwart_data 2>/dev/null || true)" ] && has_mail=1
+
 notify() {
   [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] || return 0
   printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" | \
@@ -26,7 +35,8 @@ notify() {
     --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=$1" >/dev/null 2>&1 || true
 }
 rotate_local() {
-  ls -1t "$BACKUP_DIR"/backup_*.bytes | tail -n +$((keep_count + 1)) | while IFS= read -r old_size; do
+  ls -1t "$BACKUP_DIR"/backup_*.bytes 2>/dev/null | tail -n +$((keep_count + 1)) | while IFS= read -r old_size; do
+    [ -n "$old_size" ] || continue
     old_date=$(basename "$old_size" .bytes)
     old_date=${old_date#backup_}
     rm -f "$BACKUP_DIR"/*_"$old_date".*.age "$BACKUP_DIR"/*_"$old_date".*.age.sha256 \
@@ -50,42 +60,53 @@ finish() {
 [ ! -e "${BACKUP_DIR}/backup_${DATE}.bytes" ] || { echo 'Backup run already exists' >&2; exit 1; }
 trap finish EXIT
 [ -n "${BACKUP_AGE_RECIPIENT:-}" ] || { echo 'BACKUP_AGE_RECIPIENT is required' >&2; exit 1; }
-remote_path=${BACKUP_REMOTE_PATH:-/srv/backups/data-server}
+remote_path=${BACKUP_REMOTE_PATH:-/srv/backups/server}
 case "$remote_path" in /*) ;; *) echo 'BACKUP_REMOTE_PATH must be absolute' >&2; exit 1 ;; esac
 case "$remote_path" in *[!a-zA-Z0-9_./-]*|*..*) echo 'Unsafe BACKUP_REMOTE_PATH' >&2; exit 1 ;; esac
 
-# Reserve uncompressed staging plus archive/encryption overhead, not compressed history.
-# This is a current-size estimate; concurrent growth still needs host disk monitoring.
-export PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
-export AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}"
-export AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY:?S3_SECRET_KEY is required}"
-export AWS_DEFAULT_REGION=us-east-1
 pg_port=${POSTGRES_PORT:-5432}
 s3_url=${S3_ENDPOINT:-http://rustfs:9000}
+valkey_host=${VALKEY_HOST:-${REDIS_HOST:-valkey}}
+valkey_pass=${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}
+
 if [ "$mode" = preflight ]; then
-  source_bytes=$(du -sk /backup-sources/* | awk '{total += $1} END {printf "%.0f", total * 1024}')
+  source_bytes=0
+  if [ -d /backup-sources ]; then
+    source_bytes=$(du -sk /backup-sources/* 2>/dev/null | awk '{total += $1} END {printf "%.0f", total * 1024}')
+  fi
   if [ -d /backup-config ]; then
     config_bytes=$(du -sk /backup-config | awk '{print $1 * 1024}')
     source_bytes=$((source_bytes + config_bytes))
   fi
-  pg_bytes=$(psql -X -At -h "$POSTGRES_HOST" -p "$pg_port" -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-    -c 'SELECT COALESCE(sum(pg_database_size(oid)),0) FROM pg_database')
-  bucket_list=$(aws --endpoint-url "$s3_url" s3 ls)
-  s3_bytes=$(printf '%s\n' "$bucket_list" | awk '{print $3}' | while IFS= read -r bucket; do
-    [ -n "$bucket" ] || continue
-    aws --endpoint-url "$s3_url" s3 ls "s3://${bucket}/" --recursive --summarize | awk '/^Total Size:/ {print $3}'
-  done | awk '{total += $1} END {printf "%.0f", total}')
+  pg_bytes=0
+  if [ "$has_pg" -eq 1 ]; then
+    export PGPASSWORD="$POSTGRES_PASSWORD"
+    pg_bytes=$(psql -X -At -h "$POSTGRES_HOST" -p "$pg_port" -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+      -c 'SELECT COALESCE(sum(pg_database_size(oid)),0) FROM pg_database')
+  fi
+  s3_bytes=0
+  if [ "$has_s3" -eq 1 ]; then
+    export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY"
+    export AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY"
+    export AWS_DEFAULT_REGION=us-east-1
+    bucket_list=$(aws --endpoint-url "$s3_url" s3 ls)
+    s3_bytes=$(printf '%s\n' "$bucket_list" | awk '{print $3}' | while IFS= read -r bucket; do
+      [ -n "$bucket" ] || continue
+      aws --endpoint-url "$s3_url" s3 ls "s3://${bucket}/" --recursive --summarize | awk '/^Total Size:/ {print $3}'
+    done | awk '{total += $1} END {printf "%.0f", total}')
+  fi
   needed=$(((source_bytes + pg_bytes + s3_bytes) * 3 + 2 * 1024 * 1024 * 1024))
   free=$(( $(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}') * 1024 ))
   [ "$free" -ge "$needed" ] || { echo "Insufficient backup disk space: ${free} free, ${needed} required" >&2; exit 1; }
+  trap - EXIT
+  exit 0
 fi
 
-if [ "$mode" = preflight ]; then exit 0; fi
 if [ "$mode" = snapshot-mail ]; then
   [ "${STALWART_OFFLINE:-}" = 1 ] || { echo 'Stop Stalwart before mail snapshot' >&2; exit 1; }
   [ ! -e "$STAGING" ] || { echo 'Mail snapshot already exists' >&2; exit 1; }
-  mkdir "$STAGING"
-  for volume in stalwart_etc stalwart_data bulwark_settings bulwark_admin bulwark_admin_state; do
+  mkdir -p "$STAGING"
+  for volume in stalwart_etc stalwart_data; do
     source="/backup-sources/${volume}"
     [ -d "$source" ] || { echo "Missing ${source}" >&2; exit 1; }
     tar -cf "${STAGING}/mail_${volume}.tar" -C "$source" .
@@ -95,7 +116,11 @@ if [ "$mode" = snapshot-mail ]; then
   trap - EXIT
   exit 0
 fi
-[ -f "$STAGING/mail-complete" ] || { echo 'Offline mail snapshot is missing' >&2; exit 1; }
+
+mkdir -p "$STAGING"
+if [ "$has_mail" -eq 1 ]; then
+  [ -f "$STAGING/mail-complete" ] || { echo 'Offline mail snapshot is missing' >&2; exit 1; }
+fi
 
 artifact() {
   source=$1
@@ -107,65 +132,72 @@ artifact() {
   (cd "$BACKUP_DIR" && sha256sum -c "${name}.age.sha256" >/dev/null)
 }
 
-STEP=postgres
-export PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
-pg_port=${POSTGRES_PORT:-5432}
-pg_isready -h "$POSTGRES_HOST" -p "$pg_port" -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null
-pg_file="${BACKUP_DIR}/pg_all_databases_${DATE}.sql.gz"
-pg_dumpall -h "$POSTGRES_HOST" -p "$pg_port" -U "$POSTGRES_USER" | gzip -6 > "$pg_file"
-gzip -t "$pg_file"
-gzip -dc "$pg_file" | tail -n 20 | grep -qi 'PostgreSQL database cluster dump complete'
-artifact "$pg_file"
+if [ "$has_pg" -eq 1 ]; then
+  STEP=postgres
+  export PGPASSWORD="$POSTGRES_PASSWORD"
+  pg_isready -h "$POSTGRES_HOST" -p "$pg_port" -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null
+  pg_file="${BACKUP_DIR}/pg_all_databases_${DATE}.sql.gz"
+  pg_dumpall -h "$POSTGRES_HOST" -p "$pg_port" -U "$POSTGRES_USER" | gzip -6 > "$pg_file"
+  gzip -t "$pg_file"
+  gzip -dc "$pg_file" | tail -n 20 | grep -qi 'PostgreSQL database cluster dump complete'
+  artifact "$pg_file"
+fi
 
-STEP=redis
-export REDISCLI_AUTH="${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
-redis_host=${REDIS_HOST:-redis}
-started=$(date +%s)
-sleep 1
-response=$(redis-cli --raw -h "$redis_host" BGSAVE)
-case "$response" in 'Background saving started'|'Background saving scheduled') ;; *) echo "Redis BGSAVE failed: $response" >&2; exit 1 ;; esac
-attempt=0
-while [ "$attempt" -lt 120 ]; do
-  info=$(redis-cli -h "$redis_host" INFO persistence)
-  if printf '%s\n' "$info" | grep -q '^rdb_bgsave_in_progress:0' &&
-     printf '%s\n' "$info" | grep -q '^rdb_last_bgsave_status:ok' &&
-     [ "$(printf '%s\n' "$info" | awk -F: '/^rdb_last_save_time:/ {gsub(/\r/, "", $2); print $2}')" -ge "$started" ]; then
-    break
-  fi
+if [ "$has_valkey" -eq 1 ]; then
+  STEP=valkey
+  export REDISCLI_AUTH="$valkey_pass"
+  valkey_rdb=/backup-sources/valkey_data/dump.rdb
+  [ -f "$valkey_rdb" ] || valkey_rdb=/backup-sources/redis_data/dump.rdb
+  started=$(date +%s)
   sleep 1
-  attempt=$((attempt + 1))
-done
-[ "$attempt" -lt 120 ] && [ -s /backup-sources/redis_data/dump.rdb ] || { echo 'Redis RDB snapshot failed' >&2; exit 1; }
-redis_file="${BACKUP_DIR}/redis_${DATE}.rdb"
-cp /backup-sources/redis_data/dump.rdb "$redis_file"
-artifact "$redis_file"
+  response=$(redis-cli --raw -h "$valkey_host" BGSAVE)
+  case "$response" in 'Background saving started'|'Background saving scheduled') ;; *) echo "Valkey BGSAVE failed: $response" >&2; exit 1 ;; esac
+  attempt=0
+  while [ "$attempt" -lt 120 ]; do
+    info=$(redis-cli -h "$valkey_host" INFO persistence)
+    if printf '%s\n' "$info" | grep -q '^rdb_bgsave_in_progress:0' &&
+       printf '%s\n' "$info" | grep -q '^rdb_last_bgsave_status:ok' &&
+       [ "$(printf '%s\n' "$info" | awk -F: '/^rdb_last_save_time:/ {gsub(/\r/, "", $2); print $2}')" -ge "$started" ]; then
+      break
+    fi
+    sleep 1
+    attempt=$((attempt + 1))
+  done
+  [ "$attempt" -lt 120 ] && [ -s "$valkey_rdb" ] || { echo 'Valkey RDB snapshot failed' >&2; exit 1; }
+  rdb_file="${BACKUP_DIR}/valkey_${DATE}.rdb"
+  cp "$valkey_rdb" "$rdb_file"
+  artifact "$rdb_file"
+fi
 
-STEP=s3-list
-export AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}"
-export AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY:?S3_SECRET_KEY is required}"
-export AWS_DEFAULT_REGION=us-east-1
-s3_url=${S3_ENDPOINT:-http://rustfs:9000}
-aws --endpoint-url "$s3_url" s3 ls > "$STAGING/buckets"
-awk '{print $3}' "$STAGING/buckets" | while IFS= read -r bucket; do
-  [ -n "$bucket" ] || continue
-  echo "Backing up S3 bucket ${bucket}"
-  mkdir -p "$STAGING/s3-${bucket}"
-  aws --endpoint-url "$s3_url" s3 sync "s3://${bucket}" "$STAGING/s3-${bucket}" >/dev/null
-  tar -czf "${BACKUP_DIR}/s3_bucket_${bucket}_${DATE}.tar.gz" -C "$STAGING/s3-${bucket}" .
-  artifact "${BACKUP_DIR}/s3_bucket_${bucket}_${DATE}.tar.gz"
-  rm -rf "$STAGING/s3-${bucket}"
-done
+if [ "$has_s3" -eq 1 ]; then
+  STEP=s3-list
+  export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY"
+  export AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY"
+  export AWS_DEFAULT_REGION=us-east-1
+  aws --endpoint-url "$s3_url" s3 ls > "$STAGING/buckets"
+  awk '{print $3}' "$STAGING/buckets" | while IFS= read -r bucket; do
+    [ -n "$bucket" ] || continue
+    echo "Backing up S3 bucket ${bucket}"
+    mkdir -p "$STAGING/s3-${bucket}"
+    aws --endpoint-url "$s3_url" s3 sync "s3://${bucket}" "$STAGING/s3-${bucket}" >/dev/null
+    tar -czf "${BACKUP_DIR}/s3_bucket_${bucket}_${DATE}.tar.gz" -C "$STAGING/s3-${bucket}" .
+    artifact "${BACKUP_DIR}/s3_bucket_${bucket}_${DATE}.tar.gz"
+    rm -rf "$STAGING/s3-${bucket}"
+  done
+fi
 
-STEP=mail
-for volume in stalwart_etc stalwart_data bulwark_settings bulwark_admin bulwark_admin_state; do
-  source="${STAGING}/mail_${volume}.tar"
-  [ -s "$source" ] || { echo "Missing mail snapshot: ${source}" >&2; exit 1; }
-  mail_file="${BACKUP_DIR}/mail_${volume}_${DATE}.tar.gz"
-  gzip -6 < "$source" > "$mail_file"
-  tar -tzf "$mail_file" >/dev/null
-  artifact "$mail_file"
-  rm -f "$source"
-done
+if [ -f "$STAGING/mail-complete" ]; then
+  STEP=mail
+  for volume in stalwart_etc stalwart_data; do
+    source="${STAGING}/mail_${volume}.tar"
+    [ -s "$source" ] || { echo "Missing mail snapshot: ${source}" >&2; exit 1; }
+    mail_file="${BACKUP_DIR}/mail_${volume}_${DATE}.tar.gz"
+    gzip -6 < "$source" > "$mail_file"
+    tar -tzf "$mail_file" >/dev/null
+    artifact "$mail_file"
+    rm -f "$source"
+  done
+fi
 
 STEP=configuration
 [ -f /backup-config/.env ] || { echo 'Missing /backup-config/.env recovery mount' >&2; exit 1; }
@@ -217,7 +249,7 @@ offsite_s3() (
       aws --endpoint-url "$external_endpoint" s3 cp "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}" - | sha256sum | awk '{print $1}')
     [ "$remote_hash" = "$local_hash" ] || { echo "External S3 SHA256 mismatch: $name" >&2; exit 1; }
   done
- )
+)
 offsite_ssh() (
   set -e
   remote_port=${BACKUP_REMOTE_PORT:-22}
@@ -237,8 +269,8 @@ offsite_ssh() (
     ssh -i "$key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
       "$remote" "cd '${remote_path}' && sha256sum -c '${name}.sha256'" >/dev/null
   done
- )
-# Run each destination outside an `if function` condition: preserve errexit in workers.
+)
+
 if [ -n "${BACKUP_EXTERNAL_S3_BUCKET:-}" ]; then
   offsite_s3 & destination_pid=$!
   if wait "$destination_pid"; then offsite_ok=1; else offsite_failed=1; fi

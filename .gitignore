@@ -2,9 +2,11 @@
 .env
 credentials/
 
-# Backups and local persistent dumps
+# Backups and local persistent data
 backups/
 data/
+projects/
+files/
 *.sql
 *.sql.gz
 
