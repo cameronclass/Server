@@ -69,6 +69,14 @@ class ComposeConstructorTests(unittest.TestCase):
             self.assertIn('zz-infra-db.conf', dry.stdout)
             self.assertIn('auth=1/1', dry.stdout)
 
+            # Verify DISABLE_PUBLIC_SUBDOMAINS keeps selected services internal-only
+            env_file.write_text(env_file.read_text() + 'DISABLE_PUBLIC_SUBDOMAINS=s3,s3-console,db\n')
+            filtered = subprocess.run(['bash', str(ROOT / 'scripts/sync-routes.sh'), '--print-urls'], env=env, text=True, capture_output=True, check=True)
+            self.assertNotIn('s3.demo.example', filtered.stdout)
+            self.assertNotIn('s3-console.demo.example', filtered.stdout)
+            self.assertNotIn('db.demo.example', filtered.stdout)
+            self.assertIn('server.demo.example', filtered.stdout)
+
     def test_wizard_generates_secrets_and_rejects_conflicts(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)

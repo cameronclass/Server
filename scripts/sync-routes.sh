@@ -59,6 +59,7 @@ SUB_VPN=$(get_var SUBDOMAIN_VPN vpn)
 TINYAUTH_PORT=$(get_var TINYAUTH_PORT 3010)
 TINYAUTH_CLIENT_ID=$(get_var TINYAUTH_POCKETID_CLIENT_ID "")
 TINYAUTH_USERS=$(get_var TINYAUTH_USERS "")
+DISABLED_SUBS=$(get_var DISABLE_PUBLIC_SUBDOMAINS "")
 
 has_profile() {
   case ",${ACTIVE_PROFILES}," in
@@ -67,51 +68,65 @@ has_profile() {
   esac
 }
 
+is_route_disabled() {
+  case ",${DISABLED_SUBS}," in
+    *",$1,"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+add_route() {
+  local id="$1"
+  if ! is_route_disabled "$id"; then
+    ROUTES+=("$1|$2|$3|$4|$5|$6")
+  fi
+}
+
 # Build active route table: "id|fqdn|port|protect|large_upload|label"
 ROUTES=()
 if has_profile openship; then
-  ROUTES+=("server|${SUB_SERVER}.${SERVER_DOMAIN}|$(get_var OPENSHIP_DASHBOARD_PORT 3001)|0|1|Openship PaaS")
+  add_route "server" "${SUB_SERVER}.${SERVER_DOMAIN}" "$(get_var OPENSHIP_DASHBOARD_PORT 3001)" 0 1 "Openship PaaS"
 elif has_profile arcane; then
-  ROUTES+=("server|${SUB_SERVER}.${SERVER_DOMAIN}|$(get_var ARCANE_PORT 3552)|0|1|Arcane Docker UI")
+  add_route "server" "${SUB_SERVER}.${SERVER_DOMAIN}" "$(get_var ARCANE_PORT 3552)" 0 1 "Arcane Docker UI"
 elif has_profile komodo; then
-  ROUTES+=("server|${SUB_SERVER}.${SERVER_DOMAIN}|$(get_var KOMODO_PORT 9120)|0|1|Komodo Rust GitOps")
+  add_route "server" "${SUB_SERVER}.${SERVER_DOMAIN}" "$(get_var KOMODO_PORT 9120)" 0 1 "Komodo Rust GitOps"
 fi
 
 if has_profile sso; then
-  ROUTES+=("auth|${SUB_AUTH}.${SERVER_DOMAIN}|$(get_var POCKET_ID_PORT 1411)|0|0|Pocket ID (Passkeys)")
-  ROUTES+=("login|${SUB_LOGIN}.${SERVER_DOMAIN}|${TINYAUTH_PORT}|0|0|Tinyauth Login Gate")
+  add_route "auth" "${SUB_AUTH}.${SERVER_DOMAIN}" "$(get_var POCKET_ID_PORT 1411)" 0 0 "Pocket ID (Passkeys)"
+  add_route "login" "${SUB_LOGIN}.${SERVER_DOMAIN}" "${TINYAUTH_PORT}" 0 0 "Tinyauth Login Gate"
 fi
 if has_profile whodb; then
-  ROUTES+=("db|${SUB_DB}.${SERVER_DOMAIN}|$(get_var WHODB_PORT 8080)|1|0|WhoDB (PG18 + Valkey)")
+  add_route "db" "${SUB_DB}.${SERVER_DOMAIN}" "$(get_var WHODB_PORT 8080)" 1 0 "WhoDB (PG18 + Valkey)"
 fi
 if has_profile databasus; then
-  ROUTES+=("backup|${SUB_BACKUP}.${SERVER_DOMAIN}|$(get_var DATABASUS_PORT 4005)|1|1|Databasus DB Backups")
+  add_route "backup" "${SUB_BACKUP}.${SERVER_DOMAIN}" "$(get_var DATABASUS_PORT 4005)" 1 1 "Databasus DB Backups"
 fi
 if has_profile backrest; then
-  ROUTES+=("files-backup|${SUB_FILES_BACKUP}.${SERVER_DOMAIN}|$(get_var BACKREST_PORT 9898)|1|1|Backrest Volume Backups")
+  add_route "files-backup" "${SUB_FILES_BACKUP}.${SERVER_DOMAIN}" "$(get_var BACKREST_PORT 9898)" 1 1 "Backrest Volume Backups"
 elif has_profile zerobyte; then
-  ROUTES+=("files-backup|${SUB_FILES_BACKUP}.${SERVER_DOMAIN}|$(get_var ZEROBYTE_PORT 4096)|1|1|Zerobyte Backups")
+  add_route "files-backup" "${SUB_FILES_BACKUP}.${SERVER_DOMAIN}" "$(get_var ZEROBYTE_PORT 4096)" 1 1 "Zerobyte Backups"
 fi
 if has_profile rustfs; then
-  ROUTES+=("s3|${SUB_S3}.${SERVER_DOMAIN}|$(get_var RUSTFS_S3_PORT 9000)|0|1|RustFS S3 API")
-  ROUTES+=("s3-console|${SUB_S3_CONSOLE}.${SERVER_DOMAIN}|$(get_var RUSTFS_CONSOLE_PORT 9001)|1|1|RustFS Web Console")
+  add_route "s3" "${SUB_S3}.${SERVER_DOMAIN}" "$(get_var RUSTFS_S3_PORT 9000)" 0 1 "RustFS S3 API"
+  add_route "s3-console" "${SUB_S3_CONSOLE}.${SERVER_DOMAIN}" "$(get_var RUSTFS_CONSOLE_PORT 9001)" 1 1 "RustFS Web Console"
 elif has_profile garage; then
-  ROUTES+=("s3|${SUB_S3}.${SERVER_DOMAIN}|$(get_var GARAGE_S3_PORT 3900)|0|1|Garage S3 API")
-  ROUTES+=("s3-console|${SUB_S3_CONSOLE}.${SERVER_DOMAIN}|$(get_var GARAGE_UI_PORT 3908)|1|1|Garage Web UI")
+  add_route "s3" "${SUB_S3}.${SERVER_DOMAIN}" "$(get_var GARAGE_S3_PORT 3900)" 0 1 "Garage S3 API"
+  add_route "s3-console" "${SUB_S3_CONSOLE}.${SERVER_DOMAIN}" "$(get_var GARAGE_UI_PORT 3908)" 1 1 "Garage Web UI"
 fi
 if has_profile filebrowser; then
-  ROUTES+=("files|${SUB_FILES}.${SERVER_DOMAIN}|$(get_var FILEBROWSER_PORT 8085)|1|1|FileBrowser Quantum")
+  add_route "files" "${SUB_FILES}.${SERVER_DOMAIN}" "$(get_var FILEBROWSER_PORT 8085)" 1 1 "FileBrowser Quantum"
 fi
 if has_profile monitoring; then
-  ROUTES+=("monitor|${SUB_MONITOR}.${SERVER_DOMAIN}|$(get_var BESZEL_PORT 8090)|1|0|Beszel Metrics")
-  ROUTES+=("logs|${SUB_LOGS}.${SERVER_DOMAIN}|$(get_var DOZZLE_PORT 8082)|1|0|Dozzle Live Logs")
-  ROUTES+=("updates|${SUB_UPDATES}.${SERVER_DOMAIN}|$(get_var CUP_PORT 8000)|1|0|Cup Container Updates")
+  add_route "monitor" "${SUB_MONITOR}.${SERVER_DOMAIN}" "$(get_var BESZEL_PORT 8090)" 1 0 "Beszel Metrics"
+  add_route "logs" "${SUB_LOGS}.${SERVER_DOMAIN}" "$(get_var DOZZLE_PORT 8082)" 1 0 "Dozzle Live Logs"
+  add_route "updates" "${SUB_UPDATES}.${SERVER_DOMAIN}" "$(get_var CUP_PORT 8000)" 1 0 "Cup Container Updates"
 fi
 if has_profile mail; then
-  ROUTES+=("mail|${SUB_MAIL}.${SERVER_DOMAIN}|$(get_var MAIL_HTTP_PORT 8088)|0|1|Stalwart Mail + Bulwark Lite (/webmail/)")
+  add_route "mail" "${SUB_MAIL}.${SERVER_DOMAIN}" "$(get_var MAIL_HTTP_PORT 8088)" 0 1 "Stalwart Mail + Bulwark Lite (/webmail/)"
 fi
 if has_profile wg-easy; then
-  ROUTES+=("vpn|${SUB_VPN}.${SERVER_DOMAIN}|$(get_var WG_EASY_PORT 51821)|1|0|WireGuard VPN (wg-easy)")
+  add_route "vpn" "${SUB_VPN}.${SERVER_DOMAIN}" "$(get_var WG_EASY_PORT 51821)" 1 0 "WireGuard VPN (wg-easy)"
 fi
 
 SSO_READY=0
