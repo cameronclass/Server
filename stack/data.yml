@@ -1,0 +1,167 @@
+# ==============================================================================
+# Stack: PostgreSQL 18 + Valkey 9 + WhoDB 0.144.0
+# Profiles: postgres, valkey, whodb
+# ==============================================================================
+
+services:
+  postgres:
+    profiles: [postgres]
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    container_name: data-postgres
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=50
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_compression=on
+      - -c
+      - io_method=worker
+      - -c
+      - log_min_duration_statement=1000
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    shm_size: 128mb
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: ${POSTGRES_MEMORY_LIMIT:-512M}
+        reservations:
+          memory: 128M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - data-internal
+      - data-app
+
+  valkey:
+    profiles: [valkey]
+    image: valkey/valkey:9-alpine
+    container_name: data-valkey
+    restart: unless-stopped
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - "60 1"
+      - --maxmemory
+      - ${VALKEY_MAXMEMORY:-192mb}
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - ${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}
+    environment:
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - valkey_data:/data
+    ports:
+      - "127.0.0.1:${VALKEY_PORT:-6379}:6379"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${VALKEY_PASSWORD}\" valkey-cli ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: ${VALKEY_MEMORY_LIMIT:-384M}
+        reservations:
+          memory: 48M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - data-internal
+      - data-app
+
+  whodb:
+    profiles: [whodb]
+    image: clidey/whodb:0.144.0
+    container_name: data-whodb
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      WHODB_LOG_LEVEL: info
+      WHODB_ENCRYPTION_KEY: ${WHODB_ENCRYPTION_KEY:?WHODB_ENCRYPTION_KEY is required}
+      WHODB_DISABLE_UPDATE_CHECK: "true"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - whodb_data:/data
+    ports:
+      - "127.0.0.1:${WHODB_PORT:-8080}:8080"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+        reservations:
+          memory: 48M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - data-internal
+      - edge-proxy
+
+networks:
+  data-internal:
+    name: data-internal
+    external: true
+  data-app:
+    name: data-app
+    external: true
+  edge-proxy:
+    name: edge-proxy
+    external: true
+
+volumes:
+  postgres_data:
+    name: data-postgres18
+  valkey_data:
+    name: data-valkey
+  whodb_data:
+    name: data-whodb

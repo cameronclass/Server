@@ -1,7 +1,6 @@
-name: Check server template
+name: Check serverup
 
 # Manual trigger only so pushes do not consume GitHub Actions minutes.
-# Run locally anytime with: just test
 on:
   workflow_dispatch:
 
@@ -15,14 +14,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install checks
-        run: sudo apt-get update && sudo apt-get install -y shellcheck openssh-server age && sudo mkdir -p /run/sshd
-      - name: Check shell syntax
-        run: shellcheck --severity=warning setup.sh bootstrap/*.sh scripts/*.sh backup/*.sh
-      - name: Run unit, compose, bootstrap and service tests
+        run: sudo apt-get update && sudo apt-get install -y shellcheck openssh-server age apache2-utils && sudo mkdir -p /run/sshd
+      - name: Check shell and Python syntax
         run: |
+          shellcheck --severity=warning install.sh system/*.sh stack/backup/*.sh
+          python3 -m py_compile cli/*.py stack/backup/backup-failure.py tests/*.py
+      - name: Run CLI, compose, bootstrap, service and notification tests
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_cli.py' -v
           python3 -B -m unittest discover -s tests -p 'test_compose.py' -v
-          python3 -B -m unittest discover -s tests -p 'test_services.py' -v
           python3 -B -m unittest discover -s tests -p 'test_bootstrap.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_services.py' -v
           python3 -B -m unittest discover -s tests -p 'test_notifications.py' -v
       - name: Build custom runtime images
         run: |

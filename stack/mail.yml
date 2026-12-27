@@ -1,0 +1,69 @@
+# ==============================================================================
+# Stack: Stalwart Mail Server v1.3.2 (Rust) + Bulwark Lite (/webmail/)
+# Profile: mail (requires a custom domain)
+# ==============================================================================
+
+services:
+  stalwart:
+    profiles: [mail]
+    image: server-stalwart:1.3.2-patched
+    build:
+      context: ./mail
+    container_name: data-stalwart
+    restart: unless-stopped
+    environment:
+      STALWART_PUBLIC_URL: https://${SUBDOMAIN_MAIL:-mail}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      STALWART_RECOVERY_ADMIN: ${STALWART_RECOVERY_ADMIN:-}
+      MALLOC_CONF: background_thread:true,dirty_decay_ms:1000
+      TZ: ${TZ:-UTC}
+    volumes:
+      - stalwart_etc:/etc/stalwart
+      - stalwart_data:/var/lib/stalwart
+    ports:
+      - "127.0.0.1:${MAIL_HTTP_PORT:-8088}:8080"
+      - "${MAIL_SMTP_PORT:-25}:25"
+      - "${MAIL_SMTPS_PORT:-465}:465"
+      - "${MAIL_SUBMISSION_PORT:-587}:587"
+      - "${MAIL_IMAPS_PORT:-993}:993"
+      - "${MAIL_SIEVE_PORT:-4190}:4190"
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz/live || curl -fsSk https://127.0.0.1:443/healthz/live || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+    deploy:
+      resources:
+        limits:
+          memory: ${STALWART_MEMORY_LIMIT:-512M}
+        reservations:
+          memory: 96M
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    networks:
+      - mail-internal
+      - mail-egress
+      - edge-proxy
+
+networks:
+  mail-internal:
+    name: data-mail-internal
+    external: true
+  mail-egress:
+    name: data-mail-egress
+    external: true
+  edge-proxy:
+    name: edge-proxy
+    external: true
+
+volumes:
+  stalwart_etc:
+    name: data-stalwart-etc
+  stalwart_data:
+    name: data-stalwart-data

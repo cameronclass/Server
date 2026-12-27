@@ -1,4 +1,4 @@
-# Environment variables
+# Secrets and runtime state
 .env
 .age-identity
 credentials/
@@ -7,24 +7,14 @@ credentials/
 /backups/
 /data/
 /projects/
-/komodo/
 /files/
-modules/proxy-caddy/caddy.d/*.caddy
-!modules/proxy-caddy/caddy.d/.gitkeep
+/reports/
 *.sql
 *.sql.gz
 
-# Remote backup SSH keys
-backup/ssh/*
-!backup/ssh/.gitkeep
-!backup/ssh/README.md
-!backup/ssh/*.pub
-
-# System files
+# OS & Python cache
 .DS_Store
 Thumbs.db
 *.log
-
-# Python regression-test cache
 __pycache__/
 *.pyc

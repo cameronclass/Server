@@ -1,131 +1,112 @@
-# Пошаговый запуск нового VPS (Server v2)
+# serverup — Complete Guide
 
-Руководство для чистого **Ubuntu 22.04/24.04 LTS** или **Debian 12** (KVM, от 2 vCPU / 4 GB RAM).
+> [Русская версия (GUIDE.ru.md)](GUIDE.ru.md)
 
----
-
-## Шаг 1. Настройте DNS-записи у регистратора (до запуска `setup.sh`)
-
-Создайте A-записи, указывающие на IP вашего VPS (либо одну wildcard-запись `* → IP_СЕРВЕРА` + `@ → IP_СЕРВЕРА`):
-
-| Поддомен | Сервис |
-|---|---|
-| `server` | Openship (главная панель деплоя сайтов и проектов) |
-| `auth`, `login` | Pocket ID + Tinyauth (вход по Passkeys во все админки) |
-| `db` | WhoDB (PostgreSQL 18 + Valkey 9) |
-| `backup` | Databasus (автобэкапы БД в S3 / Google Drive / SFTP / Telegram) |
-| `s3`, `s3-console` | RustFS S3 API и веб-консоль |
-| `monitor`, `logs`, `updates` | Beszel, Dozzle, Cup |
-| `mail` | Stalwart Mail + Bulwark Lite (`/webmail/`) |
-
-*(Создавайте только те поддомены, модули которых планируете включать; wildcard `*` закрывает сразу все.)*
+Step-by-step reference for fresh Ubuntu 22.04/24.04 or Debian 12/13 VPS hosts (KVM, 2 vCPU / 4 GB RAM+).
 
 ---
 
-## Шаг 2. Безопасный вход по SSH и скачивание приватного шаблона (2 этапа)
+## 1. One-Time Preparation (Your Computer)
 
-На чистом сервере под `root` установите базовые пакеты (на минимальном Debian 12 `sudo` и `python3` могут отсутствовать из коробки):
-```bash
-apt-get update && apt-get install -y git sudo curl ca-certificates python3
-```
-
-Так как репозиторий `cameronclass/Server` приватный, скачайте его одним из двух способов:
-- **Через проброс SSH-ключа с вашего компьютера (`ssh -A root@IP_СЕРВЕРА`):**
-  ```bash
-  ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts
-  git clone git@github.com:cameronclass/Server.git /opt/server
-  ```
-- **Или по Read-Only Deploy Key / Fine-Grained Token (только чтение `cameronclass/Server`):**
-  ```bash
-  git clone https://github.com/cameronclass/Server.git /opt/server
-  ```
-
-Перейдите в `/opt/server` и создайте пользователя `admin` со своим публичным SSH-ключом:
-```bash
-cd /opt/server
-./scripts/init-user.sh admin "ssh-ed25519 AAAA...ваш_ключ"
-```
-
-Откройте **вторую вкладку терминала** на компьютере и проверьте вход `ssh admin@IP_СЕРВЕРА`. Только убедившись, что вход работает, выполните во второй вкладке:
-```bash
-cd /opt/server
-sudo ./scripts/init-user.sh --harden admin
-```
-Теперь парольный вход и вход под `root` отключены безопасно.
-
----
-
-## Шаг 3. Запуск конструктора `setup.sh`
-
-```bash
-cd /opt/server
-sudo ./setup.sh
-```
-
-Мастер установит `just` и `gum`, спросит ваш домен/email, даст выбрать пресет (`default` рекомендуется) или отдельные модули, сгенерирует все секреты в `.env`, включит **zram (35% zstd) + 2 GB swap**, **Reaction** (Rust IPS, IPv4 + IPv6), **UFW + `DOCKER-USER`**, Docker, поднимет контейнеры и выпустит SSL-сертификаты Let's Encrypt.
-
-> До привязки Passkeys на Шаге 4 все защищённые админки (`db.`, `backup.`, `s3-console.`, `monitor.`, `logs.`, `updates.`) безопасно закрыты статусом **HTTP 503** (fail-closed), а `auth.`, `login.` и `server.` уже открыты.
->
-> Если DNS-записи ещё не успели обновиться во время первого запуска, подождите 5 минут и выполните:
-> ```bash
-> sudo just routes
-> ```
-
----
-
-## Шаг 4. Настройка Passkeys за 2 минуты (Pocket ID + Tinyauth)
-
-1. Откройте `https://auth.ВАШ_ДОМЕН/setup` и зарегистрируйте свой **Passkey** (TouchID / FaceID / пароль-менеджер).
-2. В меню **OIDC Clients → Add OIDC Client**:
-   - **Name:** `Tinyauth`
-   - **Callback URLs:** `https://login.ВАШ_ДОМЕН/api/oauth/callback/pocketid`
-3. Скопируйте выданные **Client ID** и **Client Secret** в `/opt/server/.env`:
-   ```env
-   TINYAUTH_POCKETID_CLIENT_ID=...
-   TINYAUTH_POCKETID_CLIENT_SECRET=...
-   TINYAUTH_OAUTH_AUTOREDIRECT=pocketid
-   ```
-4. Примените настройки:
+1. Generate an SSH key if you do not have one yet:
    ```bash
-   sudo just up && sudo just routes
+   ssh-keygen -t ed25519
    ```
-Готово! Статус `503` снимается, и `db.`, `backup.`, `s3-console.`, `monitor.`, `logs.`, `updates.` открываются по единому Passkey без паролей и без VPN.
-
----
-
-## Шаг 5. Быстрая донастройка сервисов (по 1 минуте)
-
-### A. Openship (`https://server.ВАШ_ДОМЕН`)
-- Создайте администратора и включите 2FA.
-- Подключите GitHub/GitLab — **по умолчанию проекты собираются прямо на сервере** (благодаря zram + 2 GB swap обычные сайты и API собираются без GitHub Actions).
-- **Опционально (для тяжёлых Next.js/Rust монорепозиториев — сборка мощностями вашего ПК/Mac):** выполните со своего компьютера:
-  ```bash
-  just ship ../мой-проект my-site:latest admin@IP_СЕРВЕРА
-  ```
-  Образ соберётся на вашем компьютере, сожмётся (`zstd`/`gzip`) и напрямую по SSH загрузится в Docker на сервере — без лимитов GitHub Actions и без сторонних registry!
-
-### B. Beszel (`https://monitor.ВАШ_ДОМЕН`)
-- Создайте аккаунт → **Add System** → в поле Host укажите `/beszel_socket/beszel.sock` → скопируйте `Public Key` и `Token` в `.env` (`BESZEL_AGENT_KEY`, `BESZEL_AGENT_TOKEN`), допишите `,beszel-agent` в `COMPOSE_PROFILES` (или отметьте `beszel-agent` в `sudo just modules`) и выполните `sudo just up`.
-- В настройках Beszel добавьте Telegram-уведомления о нагрузке CPU/RAM/диска.
-
-### C. Databasus (`https://backup.ВАШ_ДОМЕН`)
-- Добавьте подключение к PostgreSQL 18: хост `postgres`, порт `5432`, логин/пароль из `.env`.
-- Добавьте **внешнее** облачное хранилище (внешний S3 / Timeweb S3 / Cloudflare R2 / Google Drive / SFTP — **не** указывайте локальный `s3.ВАШ_ДОМЕН` на том же диске) и Telegram-бота для отчётов.
-
-### D. Почта Stalwart + Bulwark Lite (`https://mail.ВАШ_ДОМЕН`)
-1. Откройте `https://mail.ВАШ_ДОМЕН`, пройдите стартовый мастер и создайте почтовый домен + ящики.
-2. Включите встроенный вебмейл **Bulwark Lite** (0 MB доп. RAM, без CORS):
+2. Add the **public** key (`~/.ssh/id_ed25519.pub` — never the private file!) to [GitHub SSH keys](https://github.com/settings/keys). GitHub publishes your public keys at `https://github.com/<username>.keys`.
+3. Clone this repository and install the `serverup` CLI globally:
    ```bash
-   sudo just mail-webmail
+   git clone https://github.com/<your-org>/serverup.git
+   cd serverup
+   ./install.sh
    ```
-   После этого веб-почта откроется на `https://mail.ВАШ_ДОМЕН/webmail/`.
-3. Для доставки писем добавьте DNS-записи `MX`, `SPF`, `DKIM`, `DMARC` (значения покажет сам Stalwart), задайте `PTR` (rDNS) у хостинга и настройте в Stalwart TLS-сертификат для SMTP/IMAP через ACME DNS-01.
 
 ---
 
-## Шаг 6. Проверка здоровья сервера
+## 2. Setting Up a New VPS
 
-```bash
-sudo just doctor
-```
-Команда проверит только те модули, которые вы реально включили, и покажет `0 failed check(s)`.
+Run `serverup` from any directory on your computer and choose **`+ Set up a new server`**.
+
+What happens step by step:
+1. You enter the VPS IP, a short name for your list, admin username (`admin`), SSH port (`22`), and your GitHub username.
+2. `serverup` opens one temporary OpenSSH `ControlMaster` connection to `root` (so the hoster password is asked once and never stored), uploads `/opt/serverup`, installs the CLI, creates `admin`, and imports your verified GitHub public keys.
+3. Before disabling `root` or passwords, `serverup` opens a fresh key-only SSH login as `admin` and verifies the exact `Accepted publickey` entry in the server's journal/auth log.
+4. Once SSH is hardened, `serverup` launches the interactive onboarding menu on the VPS:
+   - Pick **App Server**, **Base VPS (no domain)**, **Full Server**, or **Custom** checkboxes.
+   - Pick optional add-ons (Tailscale, WireGuard, GOST proxy, encrypted backups, mail, Beszel agent).
+   - Pick browser access: **instant free `1-2-3-4.sslip.io`** (auto-falls back to `nip.io` if Let's Encrypt rate-limits `sslip.io`) or **your own domain / DuckDNS**.
+5. At completion, save the generated Tinyauth admin gate password from the summary card into your password manager.
+
+---
+
+## 3. Switching From Temporary `sslip.io` to Your Own Domain
+
+Whenever you are ready to attach a real domain (e.g. `vps1.yourdomain.com` or `yourdomain.com`):
+1. At your registrar or Cloudflare, add a wildcard DNS A-record: `*  →  <VPS_IP>` (and `@  →  <VPS_IP>` if using a root domain).
+2. Run `serverup` → select your server → **Domain** → enter the new domain.
+3. `serverup` updates `.env`, restarts services with the new URLs, and issues one clean SAN SSL certificate for all active subdomains.
+
+---
+
+## 4. Upgrading Admin Login to Passkeys (FaceID / TouchID)
+
+By default, all admin panels (`db.`, `backup.`, `s3-console.`, `monitor.`, `logs.`, `updates.`, `vpn.`) work immediately with the auto-generated Tinyauth password, and Pocket ID stays off to save RAM.
+
+To upgrade to Passkeys:
+1. Run `serverup` → select your server → **Passkeys / FaceID & TouchID (Pocket ID)**.
+2. `serverup` starts Pocket ID and issues SSL for `https://auth.<domain>`.
+3. Open `https://auth.<domain>/setup`, register your Passkey, and create an OIDC Client (`Tinyauth`) with the Callback URL printed by the CLI (`https://login.<domain>/api/oauth/callback/pocketid`).
+4. Paste `Client ID` and `Client Secret` back into the CLI prompt and confirm disabling the temporary password.
+
+---
+
+## 5. Connecting Your Apps to Shared PostgreSQL, Valkey & S3
+
+1. Create an isolated PostgreSQL 18 database and role:
+   - Run `serverup` → **Create isolated PostgreSQL database** → enter a name (e.g. `my_shop`).
+   - Connection string is saved in `/opt/serverup/credentials/my_shop.env` (`chmod 600`).
+2. Create an S3 bucket in RustFS:
+   - Run `serverup` → **Create RustFS S3 bucket** → enter a bucket name (e.g. `media`).
+   - Open `https://s3-console.<domain>` to create a bucket-scoped IAM key for your app.
+3. Attach your application container to the external Docker network **`data-app`**:
+   ```yaml
+   services:
+     app:
+       image: your-app:latest
+       networks: [default, data-app]
+   networks:
+     data-app:
+       external: true
+   ```
+   Inside `data-app`, your app reaches PostgreSQL at `data-postgres:5432`, Valkey at `data-valkey:6379`, and RustFS at `http://rustfs:9000`.
+
+---
+
+## 6. Backups & Non-Destructive Recovery
+
+- **Database UI (`https://backup.<domain>` — Databasus):** Connect PostgreSQL (`host: postgres`, `port: 5432`, credentials from `.env`) and add an **external** destination (Cloudflare R2, Backblaze B2, S3, Google Drive, SFTP). Never store backups on local `s3.<domain>` on the same disk.
+- **Full Encrypted DR (`backup-cli`):**
+  - Open `serverup` → **Backups & restore** → configure an external S3 bucket or remote SSH server (+ optional Telegram alerts).
+  - Copy `/opt/serverup/.age-identity` to a safe place off the VPS — archives cannot be decrypted without it.
+  - Restore tests unpack into a brand-new isolated container with `--network none`, leaving live databases untouched.
+
+---
+
+## 7. Mail (Stalwart + Bulwark Lite)
+
+Mail requires a custom domain and open outbound port 25:
+1. Enable `mail` via `serverup` → **Modules**.
+2. Open `https://mail.<domain>`, finish the initial setup, and add the DNS records (`MX`, `SPF`, `DKIM`, `DMARC`) shown by Stalwart plus `PTR` (rDNS) at your VPS hoster.
+3. Run `serverup` → **Mail: enable Bulwark Lite webmail** to activate webmail at `https://mail.<domain>/webmail/` (0 MB extra RAM).
+
+---
+
+## 8. Building Heavy Projects on Your PC (Optional)
+
+By default, Openship builds directly on the VPS (supported by `zram` + 2 GB swap). For heavy Rust/Next.js monorepos, run `serverup` on your PC → **Build & ship local Docker image over SSH** — builds on your computer's CPU/RAM and streams the compressed image directly to the VPS over SSH without GitHub Actions or external registries.
+
+---
+
+## 9. Diagnostics & Redacted Support Reports
+
+- **Live health check:** `serverup` → **Health check** (or `sudo serverup doctor`) checks UFW, boot persistence, kernel `DOCKER-USER` rules, IPS, Docker, and every active module.
+- **Redacted report:** `serverup` → **Health check → Generate redacted report** (or `sudo serverup report`) writes a `chmod 600` summary to `reports/` with **zero IPs, domains, usernames, keys, or raw logs** — safe to share in issues or chats.

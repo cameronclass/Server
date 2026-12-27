@@ -8,7 +8,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('notify', Path(__file__).resolve().parents[1] / 'scripts/backup-failure.py')
+spec = importlib.util.spec_from_file_location('notify', Path(__file__).resolve().parents[1] / 'stack/backup/backup-failure.py')
 notify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notify)
 

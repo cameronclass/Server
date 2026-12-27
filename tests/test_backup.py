@@ -123,7 +123,7 @@ if /backup-under-test.sh snapshot-mail; then exit 1; fi
 echo BACKUP_TESTS_OK
 '''
         args = ['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'sh',
-                '-v', f'{ROOT / "backup/backup.sh"}:/backup-under-test.sh:ro',
+                '-v', f'{ROOT / "stack/backup/backup.sh"}:/backup-under-test.sh:ro',
                 '-v', f'{Path(__file__).resolve()}:/audit/audit-test.py:ro']
         for key, value in dict(POSTGRES_PASSWORD='dummy', POSTGRES_HOST='postgres', POSTGRES_USER='postgres', POSTGRES_DB='postgres',
                                VALKEY_PASSWORD='dummy', S3_ACCESS_KEY='dummy', S3_SECRET_KEY='dummy',
@@ -147,7 +147,7 @@ echo BACKUP_TESTS_OK
                     if kind == tarfile.SYMTYPE: member.linkname = '/etc'
                     tar.addfile(member, io.BytesIO())
                 Path(str(archive) + '.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
-                result = subprocess.run(['bash', str(ROOT / 'scripts/restore.sh'), str(archive)], input='', env=env, text=True, capture_output=True)
+                result = subprocess.run(['bash', str(ROOT / 'stack/backup/restore.sh'), str(archive)], input='', env=env, text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('Unsafe archive member', result.stderr)
 
@@ -195,7 +195,7 @@ echo BACKUP_TESTS_OK
                     run('docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'age', '-v', f'{tmp}:/fixture', IMAGE,
                         '-r', recipient, '-o', '/fixture/' + archive.name, '/fixture/' + plain.name)
                     Path(str(archive) + '.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
-                    result = run('bash', str(ROOT / 'scripts/restore.sh'), str(archive), target, input='yes\n', env=env)
+                    result = run('bash', str(ROOT / 'stack/backup/restore.sh'), str(archive), target, input='yes\n', env=env)
                     self.assertIn('Restore complete:', result.stdout)
                     inspect = run('docker', 'inspect', '-f', '{{.HostConfig.NetworkMode}} {{json .HostConfig.PortBindings}}', target).stdout
                     self.assertEqual(inspect.strip(), 'none {}')
@@ -203,7 +203,7 @@ echo BACKUP_TESTS_OK
                 self.assertEqual(value, 'recovered')
                 self.assertEqual(run('docker', 'exec', containers[3], 'valkey-cli', 'GET', 'proof').stdout.strip(), 'recovered')
                 self.assertIn('yes', run('docker', 'exec', containers[3], 'valkey-cli', 'CONFIG', 'GET', 'appendonly').stdout)
-                rejected = subprocess.run(['bash', str(ROOT / 'scripts/restore.sh'), str(pg) + '.age', containers[2]], input='yes\n', text=True, capture_output=True, env=env)
+                rejected = subprocess.run(['bash', str(ROOT / 'stack/backup/restore.sh'), str(pg) + '.age', containers[2]], input='yes\n', text=True, capture_output=True, env=env)
                 self.assertNotEqual(rejected.returncode, 0)
                 self.assertIn('Target already exists', rejected.stderr)
             finally:

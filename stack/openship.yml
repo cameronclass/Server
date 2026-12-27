@@ -1,0 +1,217 @@
+# ==============================================================================
+# Stack: Openship v2.1.2 (Deploy Platform + OpenResty Edge)
+# Profile: openship
+# ==============================================================================
+
+services:
+  openship-postgres:
+    profiles: [openship]
+    image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+    container_name: openship-postgres
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=40
+      - -c
+      - wal_compression=on
+    environment:
+      POSTGRES_USER: ${OPENSHIP_POSTGRES_USER:-openship}
+      POSTGRES_PASSWORD: ${OPENSHIP_POSTGRES_PASSWORD:?OPENSHIP_POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${OPENSHIP_POSTGRES_DB:-openship}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - openship_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - openship-internal
+
+  openship-redis:
+    profiles: [openship]
+    image: valkey/valkey:9-alpine
+    container_name: openship-redis
+    restart: unless-stopped
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - openship_redis_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - openship-internal
+
+  openship-api:
+    profiles: [openship]
+    image: ghcr.io/oblien/openship-api:${OPENSHIP_VERSION:-2.1.2}
+    container_name: openship-api
+    restart: unless-stopped
+    depends_on:
+      openship-postgres:
+        condition: service_healthy
+      openship-redis:
+        condition: service_healthy
+    ports:
+      - "${OPENSHIP_BIND_ADDR:-127.0.0.1}:${OPENSHIP_API_PORT:-4000}:4000"
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      TZ: ${TZ:-UTC}
+      DATABASE_URL: postgresql://${OPENSHIP_POSTGRES_USER:-openship}:${OPENSHIP_POSTGRES_PASSWORD:?OPENSHIP_POSTGRES_PASSWORD is required}@openship-postgres:5432/${OPENSHIP_POSTGRES_DB:-openship}
+      REDIS_URL: redis://openship-redis:6379
+      BETTER_AUTH_SECRET: ${OPENSHIP_BETTER_AUTH_SECRET:?OPENSHIP_BETTER_AUTH_SECRET is required}
+      INTERNAL_TOKEN: ${OPENSHIP_INTERNAL_TOKEN:?OPENSHIP_INTERNAL_TOKEN is required}
+      OPENSHIP_PUBLIC_URL: https://${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      TRUST_PROXY: "true"
+      OPENSHIP_EDGE_MODE: docker
+      OPENSHIP_EDGE_CONTAINER: openship-edge
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/openship/edge/sites-enabled:/usr/local/openresty/nginx/conf/sites-enabled:z
+      - /etc/letsencrypt:/etc/letsencrypt:z
+      - /var/lib/openship/edge/acme:/var/www/acme:z
+      - /opt/openship/static:/opt/openship/static:z
+      - ${OPENSHIP_HOST_KEY_PATH:-/dev/null}:/run/secrets/openship_host_key:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - openship-internal
+      - data-app
+      - edge-proxy
+
+  openship-dashboard:
+    profiles: [openship]
+    image: ghcr.io/oblien/openship-dashboard:${OPENSHIP_VERSION:-2.1.2}
+    container_name: openship-dashboard
+    restart: unless-stopped
+    depends_on:
+      openship-api:
+        condition: service_healthy
+    ports:
+      - "${OPENSHIP_BIND_ADDR:-127.0.0.1}:${OPENSHIP_DASHBOARD_PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      HOSTNAME: "0.0.0.0"
+      TZ: ${TZ:-UTC}
+      INTERNAL_API_URL: http://openship-api:4000
+      OPENSHIP_PUBLIC_URL: https://${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      TRUST_PROXY: "true"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/login',{redirect:'manual'}).then(async r=>{await r.arrayBuffer();process.exit(r.status===200?0:1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 320M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - openship-internal
+      - edge-proxy
+
+  openship-edge:
+    profiles: [openship]
+    image: ghcr.io/oblien/openship-edge:${OPENSHIP_VERSION:-2.1.2}
+    # MUST remain `openship-edge` — openship-api executes `docker exec openship-edge`
+    container_name: openship-edge
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - /var/lib/openship/edge/sites-enabled:/usr/local/openresty/nginx/conf/sites-enabled:z
+      - /etc/letsencrypt:/etc/letsencrypt:z
+      - /var/lib/openship/edge/acme:/var/www/acme:z
+      - /opt/openship/static:/opt/openship/static:z
+    healthcheck:
+      test: ["CMD", "openresty", "-t"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 640M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  openship-internal:
+    name: openship-internal
+    driver: bridge
+    internal: true
+  data-app:
+    name: data-app
+    external: true
+  edge-proxy:
+    name: edge-proxy
+    external: true
+
+volumes:
+  openship_postgres_data:
+    name: openship-postgres
+  openship_redis_data:
+    name: openship-redis
