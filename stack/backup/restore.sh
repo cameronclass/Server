@@ -77,7 +77,8 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
 PY_ARCHIVE
     ;;
   *.rdb)
-    [[ "$(head -c 5 "$source")" == REDIS ]] || { echo 'Invalid Valkey/Redis RDB header' >&2; exit 1; }
+    rdb_head=$(head -c 6 "$source")
+    [[ "$rdb_head" == VALKEY || "${rdb_head:0:5}" == REDIS ]] || { echo 'Invalid Valkey/Redis RDB header' >&2; exit 1; }
     ;;
   *) echo "Unsupported backup: $name" >&2; exit 1 ;;
 esac
