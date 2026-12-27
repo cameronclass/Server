@@ -9,7 +9,7 @@ Sets up a fresh Ubuntu 22.04/24.04 or Debian 12/13 VPS in 5 minutes from one int
 Log in as `root` and run one command:
 
 ```bash
-apt-get update && apt-get install -y git python3 curl ca-certificates && git clone https://github.com/<your-org>/serverup.git /opt/serverup && /opt/serverup/install.sh && serverup
+apt-get update && apt-get install -y git python3 curl ca-certificates && git clone https://github.com/cameronclass/Server.git /opt/serverup && /opt/serverup/install.sh && serverup
 ```
 
 Follow the wizard screens:
@@ -32,7 +32,7 @@ sudo serverup
 Install `serverup` once on macOS or Linux:
 
 ```bash
-git clone https://github.com/<your-org>/serverup.git && cd serverup && ./install.sh
+git clone https://github.com/cameronclass/Server.git serverup && cd serverup && ./install.sh
 serverup
 ```
 
