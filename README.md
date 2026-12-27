@@ -15,7 +15,8 @@ apt-get update && apt-get install -y git python3 curl ca-certificates && git clo
 Follow the wizard screens:
 1. Pick a language (`English` / `Русский`).
 2. Pick a preset or toggle modules with checkboxes:
-   - `App Server` — Openship deploy UI, PostgreSQL 18, Valkey 9, WhoDB, RustFS S3, Databasus backups, Beszel/Dozzle/Cup monitoring (~1 GB RAM).
+   - `App Server` (4 GB+ RAM) — Openship deploy UI, PostgreSQL 18, Valkey 9, WhoDB, RustFS S3, Databasus backups, Beszel/Dozzle/Cup monitoring (~1 GB RAM).
+   - `Lite Server` (2 GB RAM) — Openship, PostgreSQL 18, Valkey 9, WhoDB, and monitoring (~650 MB RAM, auto-suggested on 2 GB hosts).
    - `Base VPS` — OS hardening and Docker only, no domain needed (~300 MB RAM).
    - `Full` — App Server plus Stalwart Mail and nightly `age`-encrypted backups.
 3. Pick browser access: instant free IP domain (`1-2-3-4.sslip.io`, zero DNS setup) or your own domain.

@@ -8,6 +8,7 @@ set -euo pipefail
 #   sudo system/ssh.sh provision <user> --github <gh_user>
 #   sudo system/ssh.sh provision <user> --key "<ssh-ed25519 ...>"
 #   sudo system/ssh.sh verify-session <user> <client_ip> <client_port> [since_epoch]
+#   sudo system/ssh.sh verify-recent <user> <since_epoch>
 #   sudo system/ssh.sh harden <user> [--verified]
 # ==============================================================================
 
@@ -190,6 +191,31 @@ cmd_verify_session() {
   return 1
 }
 
+cmd_verify_recent() {
+  local username="${1:-}" since_ts="${2:-0}"
+  validate_username "$username"
+  [[ "$since_ts" =~ ^[0-9]+$ ]] || {
+    echo "Usage: verify-recent <user> <since_epoch>" >&2
+    exit 1
+  }
+
+  local needle="Accepted publickey for ${username} from "
+  if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    local jargs=(--no-pager -t sshd)
+    [ "$since_ts" -gt 0 ] && jargs+=(--since "@${since_ts}")
+    if journalctl "${jargs[@]}" 2>/dev/null | grep -Fq -- "$needle"; then
+      echo "VERIFIED_PUBLICKEY journal"
+      return 0
+    fi
+  fi
+  if [ -r /var/log/auth.log ] && tail -n 200 /var/log/auth.log | grep -Fq -- "$needle"; then
+    echo "VERIFIED_PUBLICKEY auth.log"
+    return 0
+  fi
+  echo "No recent Accepted publickey login found for ${username}." >&2
+  return 1
+}
+
 cmd_harden() {
   ensure_prereqs
   local username="${1:-}"
@@ -323,9 +349,10 @@ CONFIG
 case "${1:-}" in
   provision)      shift; cmd_provision "$@" ;;
   verify-session) shift; cmd_verify_session "$@" ;;
+  verify-recent)  shift; cmd_verify_recent "$@" ;;
   harden)         shift; cmd_harden "$@" ;;
   *)
-    echo "Usage: $0 {provision|verify-session|harden} ..." >&2
+    echo "Usage: $0 {provision|verify-session|verify-recent|harden} ..." >&2
     exit 64
     ;;
 esac

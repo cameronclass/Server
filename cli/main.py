@@ -178,7 +178,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--server", action="store_true", help="Force VPS server dashboard mode")
     p.add_argument("--pc", action="store_true", help="Force PC server manager mode")
     p.add_argument("--onboard", action="store_true", help="Launch interactive VPS setup wizard")
-    p.add_argument("--preset", choices=("base", "app", "full"), help="Preset for --onboard")
+    p.add_argument("--preset", choices=("base", "lite", "app", "full"), help="Preset for --onboard")
     p.add_argument("--non-interactive", action="store_true", help="Apply preset without prompts")
     p.add_argument("--internal", choices=("hygiene",), help=argparse.SUPPRESS)
     p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status"), help="Optional direct command")

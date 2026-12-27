@@ -74,6 +74,15 @@ class CliUnitTests(unittest.TestCase):
     def test_normalize_profiles_auto_includes_sso_for_passkeys(self):
         self.assertEqual(state.normalize_profiles(["openship", "passkeys", "unknown"]), ["openship", "passkeys", "sso"])
 
+    def test_detect_ram_mb_and_lite_preset(self):
+        self.assertIn("openship", state.PRESETS["lite"])
+        self.assertNotIn("rustfs", state.PRESETS["lite"])
+        self.assertNotIn("databasus", state.PRESETS["lite"])
+        with tempfile.TemporaryDirectory() as tmp:
+            meminfo = Path(tmp) / "meminfo"
+            meminfo.write_text("MemTotal:        2015232 kB\nMemFree: 500000 kB\n", encoding="utf-8")
+            self.assertEqual(state.detect_ram_mb(meminfo), 1968)
+
     def test_redacted_report_contains_zero_secrets_or_domains(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)

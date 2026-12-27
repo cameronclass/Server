@@ -5,11 +5,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import time
 
 from cli import ui
 from cli.actions import (
     compose_up,
     detect_public_ipv4,
+    fetch_github_keys,
     install_tailscale,
     require_root,
     run_cmd,
@@ -21,6 +23,7 @@ from cli.state import (
     ALL_MODULES,
     PRESETS,
     REPO_ROOT,
+    detect_ram_mb,
     ensure_env_file,
     ensure_secrets,
     ensure_tinyauth_password,
@@ -52,17 +55,107 @@ def _ssh_is_hardened() -> bool:
     return "# BEGIN serverup hardening" in text or "# BEGIN server-template hardening" in text
 
 
-def _optional_local_ssh_setup(repo_root: Path) -> None:
+def _detect_ssh_port() -> str:
+    conn = os.environ.get("SSH_CONNECTION", "").split()
+    if len(conn) >= 4 and conn[3].isdigit():
+        return conn[3]
+    try:
+        out = subprocess.check_output(["sshd", "-T"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0].lower() == "port" and parts[1].isdigit():
+                return parts[1]
+    except Exception:
+        pass
+    return "22"
+
+
+def _local_ssh_setup(repo_root: Path) -> None:
     if _ssh_is_hardened():
         return
-    if not ui.confirm(t("ob_ssh_check"), default=False):
+    if not ui.confirm(t("ob_ssh_check"), default=True):
         return
-    user = ui.prompt_text(t("rem_user_prompt"), default="admin", validator=lambda v: None if is_valid_linux_user(v) else "Invalid username.")
-    gh = ui.prompt_text(t("rem_gh_prompt"), validator=lambda v: None if is_valid_github_user(v) else t("rem_gh_err"))
+
+    user = ui.prompt_text(
+        t("rem_user_prompt"),
+        default="admin",
+        validator=lambda v: None if is_valid_linux_user(v) else "Invalid username.",
+    )
+    gh = ui.prompt_text(
+        t("rem_gh_prompt"),
+        validator=lambda v: None if is_valid_github_user(v) else t("rem_gh_err"),
+    )
+
+    try:
+        with ui.Spinner(t("rem_fetching_keys", gh=gh)):
+            keys = fetch_github_keys(gh)
+        if not keys:
+            ui.err(t("rem_no_keys", gh=gh))
+            return
+        ui.ok(t("rem_keys_found", count=len(keys), gh=gh))
+    except Exception as exc:
+        ui.err(str(exc))
+        return
+
     with ui.Spinner(t("rem_provisioning", user=user)):
-        run_cmd(["bash", str(repo_root / "system/ssh.sh"), "provision", user, "--github", gh], cwd=repo_root, capture=True)
-    ui.warn(f"Keep this window open! Test 'ssh {user}@<VPS_IP>' in a second terminal, then run:")
-    ui.info(f"  sudo {repo_root / 'system/ssh.sh'} harden {user}")
+        run_cmd(
+            ["bash", str(repo_root / "system/ssh.sh"), "provision", user, "--github", gh],
+            cwd=repo_root,
+            capture=True,
+        )
+
+    since_ts = max(0, int(time.time()) - 2)
+    pub_ip = detect_public_ipv4() or "<VPS_IP>"
+    ssh_port = _detect_ssh_port()
+    ssh_cmd = f"ssh -p {ssh_port} {user}@{pub_ip}" if ssh_port != "22" else f"ssh {user}@{pub_ip}"
+
+    ui.note_box(
+        t("ob_ssh_test_title"),
+        [
+            t("ob_ssh_test_line1"),
+            f"  {ssh_cmd}",
+            t("ob_ssh_test_line2"),
+        ],
+    )
+
+    while True:
+        ui.pause()
+        verified = False
+        try:
+            with ui.Spinner(t("ob_ssh_checking_log")):
+                res = run_cmd(
+                    ["bash", str(repo_root / "system/ssh.sh"), "verify-recent", user, str(since_ts)],
+                    cwd=repo_root,
+                    check=False,
+                    capture=True,
+                )
+                verified = res.returncode == 0
+                if not verified:
+                    raise RuntimeError("not seen")
+        except Exception:
+            verified = False
+
+        if verified:
+            with ui.Spinner(t("rem_hardening_ssh")):
+                run_cmd(
+                    ["bash", str(repo_root / "system/ssh.sh"), "harden", user, "--verified"],
+                    cwd=repo_root,
+                    capture=True,
+                )
+            ui.ok(t("ob_ssh_locked_ok"))
+            return
+
+        ui.warn(t("ob_ssh_not_seen", user=user))
+        next_step = ui.select(
+            t("ob_ssh_not_seen", user=user),
+            [
+                ("retry", t("ob_ssh_retry")),
+                ("skip", t("ob_ssh_skip")),
+            ],
+            default=0,
+        )
+        if next_step != "retry":
+            return
 
 
 def run_onboard(repo_root: Path = REPO_ROOT, preset: str | None = None, non_interactive: bool = False) -> int:
@@ -74,24 +167,40 @@ def run_onboard(repo_root: Path = REPO_ROOT, preset: str | None = None, non_inte
     want_tailscale = False
 
     if not non_interactive:
-        ui.intro(t("ob_title"))
-        _optional_local_ssh_setup(repo_root)
+        ram_mb = detect_ram_mb()
+        subtitle = f"{ram_mb} MB RAM" if ram_mb > 0 else ""
+        ui.intro(t("ob_title"), subtitle)
+        _local_ssh_setup(repo_root)
+
+        low_ram = 0 < ram_mb < 3000
+        if low_ram:
+            ui.warn(t("ob_low_ram", ram=ram_mb))
 
         # Step 1: Preset or custom modules
-        chosen_preset = preset or ui.select(
-            t("ob_step_preset"),
+        preset_options = (
             [
+                ("lite", t("preset_lite")),
+                ("base", t("preset_base")),
                 ("app", t("preset_app")),
+                ("full", t("preset_full")),
+                ("custom", t("preset_custom")),
+            ]
+            if low_ram
+            else [
+                ("app", t("preset_app")),
+                ("lite", t("preset_lite")),
                 ("base", t("preset_base")),
                 ("full", t("preset_full")),
                 ("custom", t("preset_custom")),
-            ],
-            default=0,
+            ]
         )
+        chosen_preset = preset or ui.select(t("ob_step_preset"), preset_options, default=0)
+
         if chosen_preset == "custom":
             lang = get_lang()
             opts = [(k, ru if lang == "ru" else en) for k, en, ru in ALL_MODULES]
-            profiles = normalize_profiles(ui.multiselect(t("preset_custom"), opts, selected=PRESETS["app"]))
+            default_sel = PRESETS["lite"] if low_ram else PRESETS["app"]
+            profiles = normalize_profiles(ui.multiselect(t("preset_custom"), opts, selected=default_sel))
         else:
             profiles = list(PRESETS.get(chosen_preset or "app", PRESETS["app"]))
 
@@ -187,13 +296,11 @@ def run_onboard(repo_root: Path = REPO_ROOT, preset: str | None = None, non_inte
         with ui.Spinner(t("ob_step_compose")):
             compose_up(repo_root, wait=True)
 
-    routes_ok = True
     if "openship" in profiles and domain:
         try:
             with ui.Spinner(t("ob_step_routes")):
                 run_cmd(["bash", str(repo_root / "system/routes.sh")], cwd=repo_root, capture=True)
         except subprocess.CalledProcessError:
-            routes_ok = False
             ui.warn(t("ob_routes_warn"))
 
     if want_tailscale:
@@ -211,4 +318,4 @@ def run_onboard(repo_root: Path = REPO_ROOT, preset: str | None = None, non_inte
         ui.warn(t("ob_age_warn", path=age_key))
 
     ui.outro(t("ob_done"))
-    return 0 if routes_ok else 0
+    return 0

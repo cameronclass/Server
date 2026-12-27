@@ -15,7 +15,8 @@ apt-get update && apt-get install -y git python3 curl ca-certificates && git clo
 Дальше иди по экранам мастера:
 1. Выбери язык (`Русский` / `English`).
 2. Выбери пресет или отметь нужные модули галочками:
-   - `Сервер под сайты` — деплой Openship, базы PostgreSQL 18 и Valkey 9, админка WhoDB, S3 RustFS, бэкапы Databasus, мониторинг Beszel/Dozzle/Cup (~1 ГБ RAM).
+   - `Сервер под сайты` (4+ ГБ RAM) — деплой Openship, базы PostgreSQL 18 и Valkey 9, админка WhoDB, S3 RustFS, бэкапы Databasus, мониторинг Beszel/Dozzle/Cup (~1 ГБ RAM).
+   - `Лёгкий` (2 ГБ RAM) — Openship, PostgreSQL 18, Valkey 9, WhoDB и мониторинг (~650 МБ RAM, мастер сам предложит его на 2 ГБ VPS).
    - `Базовый VPS` — только защита системы и Docker, домен не нужен (~300 МБ RAM).
    - `Полный` — всё для сайтов, почта Stalwart и ночные шифрованные бэкапы.
 3. Выбери адрес в браузере: временный бесплатный домен по IP (`1-2-3-4.sslip.io`, работает сразу без DNS) или свой домен.

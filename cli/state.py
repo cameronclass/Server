@@ -18,6 +18,7 @@ USER_CONFIG_FILE = USER_CONFIG_DIR / "config.json"
 
 PRESETS: dict[str, list[str]] = {
     "base": [],
+    "lite": ["openship", "sso", "postgres", "valkey", "whodb", "monitoring"],
     "app": ["openship", "sso", "postgres", "valkey", "whodb", "databasus", "rustfs", "monitoring"],
     "full": ["openship", "sso", "postgres", "valkey", "whodb", "databasus", "rustfs", "monitoring", "mail", "backup-cli"],
 }
@@ -100,6 +101,17 @@ def is_valid_bucket(value: str) -> bool:
 
 def ip_to_sslip(ip: str, suffix: str = "sslip.io") -> str:
     return f"{ip.strip().replace('.', '-')}.{suffix}"
+
+
+def detect_ram_mb(meminfo_path: Path = Path("/proc/meminfo")) -> int:
+    if not meminfo_path.is_file():
+        return 0
+    for line in meminfo_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if line.startswith("MemTotal:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1]) // 1024
+    return 0
 
 
 # ------------------------------------------------------------------------------

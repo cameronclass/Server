@@ -12,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 PRESETS = {
+    'lite': 'openship,sso,postgres,valkey,whodb,monitoring',
     'app': 'openship,sso,postgres,valkey,whodb,databasus,rustfs,monitoring',
     'full': 'openship,sso,postgres,valkey,whodb,databasus,rustfs,monitoring,mail,backup-cli',
     'extras': 'openship,sso,passkeys,beszel-agent,wg-easy,proxy',
