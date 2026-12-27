@@ -8,9 +8,14 @@ umask 077
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT_DIR"
-BACKUPS_DIR="$ROOT_DIR/backups"
+DATA_DIR="${SERVERUP_DATA_DIR:-$(python3 "${ROOT_DIR}/cli/state.py" --resolve-data-dir "$ROOT_DIR" 2>/dev/null || printf '%s' "$ROOT_DIR")}"
+export SERVERUP_DATA_DIR="$DATA_DIR"
+BACKUPS_DIR="$DATA_DIR/backups"
+[[ ! -L "$DATA_DIR" && ! -L "$BACKUPS_DIR" ]] || { echo 'Refusing symlinked backup directory' >&2; exit 1; }
 TARGET_FILE=${1:-}
-exec 9>"${SERVER_BACKUP_LOCK_FILE:-/run/lock/server-backup.lock}"
+LOCK_FILE="${SERVER_BACKUP_LOCK_FILE:-/run/serverup/backup.lock}"
+install -d -m 700 "$(dirname "$LOCK_FILE")" 2>/dev/null || mkdir -p "$(dirname "$LOCK_FILE")"
+exec 9>"$LOCK_FILE"
 flock -n 9 || { echo 'Backup or restore is already running' >&2; exit 1; }
 mkdir -p "$BACKUPS_DIR"
 restore_container=''
@@ -42,7 +47,8 @@ name=$(basename "$TARGET_FILE")
 (cd "$(dirname "$TARGET_FILE")" && sha256sum -c "$name.sha256")
 
 if [[ "$name" == *.age ]]; then
-  default_identity="$ROOT_DIR/.age-identity"
+  default_identity="$DATA_DIR/.age-identity"
+  [[ -r "$default_identity" ]] || default_identity="$ROOT_DIR/.age-identity"
   [[ -r "$default_identity" ]] || default_identity="$BACKUPS_DIR/.age-identity"
   identity=${BACKUP_AGE_IDENTITY:-$default_identity}
   [[ -r "$identity" ]] || { echo "Age identity unavailable: $identity" >&2; exit 1; }
@@ -98,7 +104,8 @@ new_volume() {
   docker volume create --label server.restore=true "$target" >/dev/null
 }
 service_image() {
-  local svc="$1" profile="$2" env_file="$ROOT_DIR/.env"
+  local svc="$1" profile="$2" env_file="${DATA_DIR:-$ROOT_DIR}/.env"
+  [[ -f "$env_file" ]] || env_file="$ROOT_DIR/.env"
   [[ -f "$env_file" ]] || env_file="$ROOT_DIR/.env.example"
   COMPOSE_PROFILES="$profile" docker compose --env-file "$env_file" -f "$ROOT_DIR/compose.yml" config --format json | \
     python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$svc"
@@ -181,6 +188,7 @@ case "$name" in
     ;;
   mail_*.tar.gz|sso_pocket_id_*.tar.gz) restore_volume ;;
   config_*.tar.gz)
+    [[ ! -L "$BACKUPS_DIR/restored-config" ]] || { echo 'Refusing symlinked restored-config directory' >&2; exit 1; }
     destination="$BACKUPS_DIR/restored-config/$target"
     [[ ! -e "$destination" ]] || { echo 'Recovery directory already exists' >&2; exit 1; }
     mkdir -p "$destination"

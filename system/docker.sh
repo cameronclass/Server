@@ -75,21 +75,48 @@ ensure_network data-mail-internal true
 ensure_network data-mail-egress false
 ensure_network data-proxy-egress false
 
+DATA_DIR="${SERVERUP_DATA_DIR:-$(python3 "${ROOT_DIR}/cli/state.py" --resolve-data-dir "$ROOT_DIR" 2>/dev/null || printf '%s' "$ROOT_DIR")}"
+SERVER_USER="${SERVERUP_USER:-}"
+if [ -z "$SERVER_USER" ] && [ -f /etc/serverup/server.conf ] && [ ! -L /etc/serverup/server.conf ]; then
+  SERVER_USER=$(sed -n 's/^SERVERUP_USER=//p' /etc/serverup/server.conf | tail -n 1 | tr -d "\"'" || true)
+fi
+
+chown_if_user() {
+  if [ -n "$SERVER_USER" ] && id "$SERVER_USER" >/dev/null 2>&1; then
+    local grp p
+    grp=$(id -gn "$SERVER_USER")
+    for p in "$@"; do
+      [ ! -L "$p" ] || { echo "Refusing symlink: ${p}" >&2; exit 1; }
+    done
+    chown -h "${SERVER_USER}:${grp}" "$@" 2>/dev/null || true
+  fi
+}
+
+for _dp in "${DATA_DIR}" "${DATA_DIR}/backups" "${DATA_DIR}/credentials" "${DATA_DIR}/credentials/backup-ssh" "${DATA_DIR}/reports" "${DATA_DIR}/files" "${DATA_DIR}/projects"; do
+  [ ! -L "$_dp" ] || { echo "Refusing symlinked data path: ${_dp}" >&2; exit 1; }
+done
+
 mkdir -p \
-  "${ROOT_DIR}/backups" \
-  "${ROOT_DIR}/credentials" \
-  "${ROOT_DIR}/credentials/backup-ssh" \
-  "${ROOT_DIR}/reports" \
+  "${DATA_DIR}" \
+  "${DATA_DIR}/backups" \
+  "${DATA_DIR}/credentials" \
+  "${DATA_DIR}/credentials/backup-ssh" \
+  "${DATA_DIR}/reports" \
+  "${DATA_DIR}/files" \
+  "${DATA_DIR}/projects" \
   /var/lib/openship/edge/sites-enabled \
   /var/lib/openship/edge/acme \
   /etc/letsencrypt/renewal-hooks/deploy \
   /opt/openship/static
 
-chmod 700 "${ROOT_DIR}/backups" "${ROOT_DIR}/credentials" "${ROOT_DIR}/credentials/backup-ssh" "${ROOT_DIR}/reports"
+chmod 700 "${DATA_DIR}" "${DATA_DIR}/backups" "${DATA_DIR}/credentials" "${DATA_DIR}/credentials/backup-ssh" "${DATA_DIR}/reports"
+chown_if_user "${DATA_DIR}" "${DATA_DIR}/backups" "${DATA_DIR}/credentials" "${DATA_DIR}/credentials/backup-ssh" "${DATA_DIR}/reports" "${DATA_DIR}/files" "${DATA_DIR}/projects"
 rm -f /etc/profile.d/ssh-telegram-alert.sh
 
 # Reconcile age key (always stored outside ./backups) & systemd timers
-ENV_FILE="${ROOT_DIR}/.env"
+ENV_FILE="${DATA_DIR}/.env"
+[ -f "$ENV_FILE" ] || ENV_FILE="${ROOT_DIR}/.env"
+[ ! -L "$ENV_FILE" ] || { echo "Refusing symlinked env file: ${ENV_FILE}" >&2; exit 1; }
 ACTIVE_PROFILES=""
 if [ -f "$ENV_FILE" ]; then
   ACTIVE_PROFILES=$(sed -n 's/^COMPOSE_PROFILES=//p' "$ENV_FILE" | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)
@@ -102,12 +129,15 @@ has_profile() {
   esac
 }
 
-AGE_KEY_FILE="${ROOT_DIR}/.age-identity"
-LEGACY_AGE_KEY="${ROOT_DIR}/backups/.age-identity"
+AGE_KEY_FILE="${DATA_DIR}/.age-identity"
+LEGACY_AGE_KEY="${DATA_DIR}/backups/.age-identity"
+[ ! -L "$AGE_KEY_FILE" ] || { echo "Refusing symlinked age identity: ${AGE_KEY_FILE}" >&2; exit 1; }
+[ ! -L "$LEGACY_AGE_KEY" ] || { echo "Refusing symlinked legacy age identity: ${LEGACY_AGE_KEY}" >&2; exit 1; }
 if [ -f "$LEGACY_AGE_KEY" ] && [ ! -f "$AGE_KEY_FILE" ]; then
   umask 077
   mv "$LEGACY_AGE_KEY" "$AGE_KEY_FILE"
   chmod 600 "$AGE_KEY_FILE"
+  chown_if_user "$AGE_KEY_FILE"
 fi
 
 if has_profile backup-cli && [ -f "$ENV_FILE" ]; then
@@ -120,6 +150,7 @@ if has_profile backup-cli && [ -f "$ENV_FILE" ]; then
     umask 077
     [ -f "$AGE_KEY_FILE" ] || age-keygen -o "$AGE_KEY_FILE" >/dev/null 2>&1
     chmod 600 "$AGE_KEY_FILE"
+    chown_if_user "$AGE_KEY_FILE"
     BACKUP_AGE_RECIPIENT=$(age-keygen -y "$AGE_KEY_FILE")
     python3 - "$ENV_FILE" "BACKUP_AGE_RECIPIENT" "$BACKUP_AGE_RECIPIENT" <<'PY'
 import pathlib, sys
@@ -138,13 +169,11 @@ if not replaced:
 p.write_text("\n".join(out) + "\n")
 PY
     chmod 600 "$ENV_FILE"
+    chown_if_user "$ENV_FILE"
   fi
 fi
 
 # Weekly rollback-safe Docker hygiene timer
-SERVERUP_BIN="/usr/local/bin/serverup"
-[ -x "$SERVERUP_BIN" ] || SERVERUP_BIN="${ROOT_DIR}/cli/main.py"
-
 cat > /etc/systemd/system/server-hygiene.service <<EOF
 [Unit]
 Description=Rollback-safe Docker image and BuildKit cache hygiene
@@ -153,6 +182,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/serverup/server.conf
 WorkingDirectory=${ROOT_DIR}
 ExecStart=/usr/bin/env python3 ${ROOT_DIR}/cli/main.py --internal hygiene
 EOF
@@ -181,6 +211,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/serverup/server.conf
 WorkingDirectory=${ROOT_DIR}
 ExecStart=${ROOT_DIR}/stack/backup/run-backup.sh
 TimeoutStartSec=6h
@@ -192,6 +223,7 @@ Description=Report failed serverup backup
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/serverup/server.conf
 WorkingDirectory=${ROOT_DIR}
 ExecStart=/usr/bin/env python3 ${ROOT_DIR}/stack/backup/backup-failure.py
 EOF

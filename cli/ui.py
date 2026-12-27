@@ -1,4 +1,4 @@
-"""Polished OpenClaw / Clack-inspired terminal UI (pure Python 3 stdlib)."""
+"""Crisp, zero-emoji geometric terminal UI (pure Python 3 stdlib)."""
 
 from __future__ import annotations
 
@@ -83,7 +83,8 @@ def intro(title: str, subtitle: str = "", *, clear: bool = False) -> None:
         print()
     print(f"{paint('┌', C.GRAY)}  {badge(title)}")
     if subtitle:
-        print(f"{bar()}  {paint(subtitle, C.DIM)}")
+        for line in subtitle.splitlines():
+            print(f"{bar()}  {paint(line, C.DIM)}")
     print(bar())
 
 
@@ -94,7 +95,7 @@ def outro(message: str) -> None:
 
 
 def progress_trail(steps: Sequence[str], current_idx: int) -> None:
-    """Render a compact step progress trail: ● SSH ── ● Type ── ○ Domain ── ○ Deploy."""
+    """Render a compact step progress trail: ● Security ── ◆ Shell ── ○ Done."""
     parts: list[str] = []
     for i, label in enumerate(steps):
         if i < current_idx:
@@ -125,11 +126,11 @@ def ok(message: str) -> None:
 
 
 def warn(message: str) -> None:
-    print(f"{bar()}  {paint('!', C.YELLOW, C.BOLD)} {paint(message, C.YELLOW)}")
+    print(f"{bar()}  {paint('▲', C.YELLOW, C.BOLD)} {paint(message, C.YELLOW)}")
 
 
 def err(message: str) -> None:
-    print(f"{bar()}  {paint('✗', C.RED, C.BOLD)} {paint(message, C.RED)}", file=sys.stderr)
+    print(f"{bar()}  {paint('✕', C.RED, C.BOLD)} {paint(message, C.RED)}", file=sys.stderr)
 
 
 def _render_box(title: str, lines: Sequence[str], border_color: str, title_color: str, stream=None) -> None:
@@ -145,7 +146,12 @@ def _render_box(title: str, lines: Sequence[str], border_color: str, title_color
         else:
             leading = len(raw) - len(raw.lstrip(" "))
             prefix = " " * leading
-            for chunk in textwrap.wrap(raw.strip(), width=max(20, max_inner - leading), break_long_words=False, break_on_hyphens=False):
+            for chunk in textwrap.wrap(
+                raw.strip(),
+                width=max(20, max_inner - leading),
+                break_long_words=False,
+                break_on_hyphens=False,
+            ):
                 wrapped.append(prefix + chunk)
 
     inner_w = max([_visible_len(title) + 2, *(_visible_len(l) for l in wrapped), 42])
@@ -188,24 +194,8 @@ def _read_key() -> str:
             return "QUIT"
         if ch == "\x1b":
             seq = sys.stdin.read(2)
-            if seq == "[A":
-                return "UP"
-            if seq == "[B":
-                return "DOWN"
-            if seq == "[C":
-                return "RIGHT"
-            if seq == "[D":
-                return "LEFT"
-            return "ESC"
-        if ch == "k":
-            return "UP"
-        if ch == "j":
-            return "DOWN"
-        if ch == "h":
-            return "LEFT"
-        if ch == "l":
-            return "RIGHT"
-        return ch
+            return {"[A": "UP", "[B": "DOWN", "[C": "RIGHT", "[D": "LEFT"}.get(seq, "ESC")
+        return {"k": "UP", "j": "DOWN", "h": "LEFT", "l": "RIGHT"}.get(ch, ch)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
@@ -218,6 +208,27 @@ def _unpack_option(opt: tuple) -> tuple[str, str, str]:
     if len(opt) >= 3:
         return str(opt[0]), str(opt[1]), str(opt[2])
     return str(opt[0]), str(opt[1]), ""
+
+
+def _write_block(out_lines: list[str], prev_lines: int) -> int:
+    if prev_lines > 0:
+        sys.stdout.write(f"\033[{prev_lines}A")
+    for line in out_lines:
+        sys.stdout.write(f"\r\033[2K{line}\n")
+    for _ in range(max(0, prev_lines - len(out_lines))):
+        sys.stdout.write("\r\033[2K\n")
+    if prev_lines > len(out_lines):
+        sys.stdout.write(f"\033[{prev_lines - len(out_lines)}A")
+    sys.stdout.flush()
+    return len(out_lines)
+
+
+def _clear_block(lines: int) -> None:
+    if lines > 0:
+        sys.stdout.write(f"\033[{lines}A")
+        for _ in range(lines):
+            sys.stdout.write("\r\033[2K\n")
+        sys.stdout.write(f"\033[{lines}A")
 
 
 def select(
@@ -248,46 +259,27 @@ def select(
                 return items[int(raw) - 1][0]
             warn(t("invalid_choice"))
 
-    rendered_lines = 0
+    rendered = 0
 
-    def render(first: bool = False) -> None:
-        nonlocal rendered_lines
-        if not first and rendered_lines > 0:
-            sys.stdout.write(f"\033[{rendered_lines}A")
-        out_lines = [f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}"]
+    def render() -> None:
+        nonlocal rendered
+        out = [f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}"]
         for i, (_, label, hint) in enumerate(items):
-            num = paint(f"{i + 1}.", C.GRAY) if len(items) <= 9 else ""
-            prefix = f"{num} " if num else ""
+            prefix = f"{paint(f'{i + 1}.', C.GRAY)} " if len(items) <= 9 else ""
             if i == idx:
-                out_lines.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {prefix}{paint(label, C.BOLD, C.WHITE)}")
+                out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {prefix}{paint(label, C.BOLD, C.WHITE)}")
                 if hint:
-                    out_lines.append(f"{bar()}      {paint(hint, C.DIM)}")
+                    out.append(f"{bar()}      {paint(hint, C.DIM)}")
             else:
-                out_lines.append(f"{bar()}    {prefix}{paint(label, C.DIM)}")
+                out.append(f"{bar()}    {prefix}{paint(label, C.DIM)}")
                 if hint:
-                    out_lines.append(f"{bar()}      {paint(hint, C.GRAY)}")
-        out_lines.append(f"{bar()}  {paint(t('nav_hint'), C.GRAY)}")
-
-        prev = rendered_lines
-        rendered_lines = len(out_lines)
-        for line in out_lines:
-            sys.stdout.write(f"\r\033[2K{line}\n")
-        for _ in range(max(0, prev - rendered_lines)):
-            sys.stdout.write("\r\033[2K\n")
-        if prev > rendered_lines:
-            sys.stdout.write(f"\033[{prev - rendered_lines}A")
-        sys.stdout.flush()
-
-    def clear_rendered() -> None:
-        if rendered_lines > 0:
-            sys.stdout.write(f"\033[{rendered_lines}A")
-            for _ in range(rendered_lines):
-                sys.stdout.write("\r\033[2K\n")
-            sys.stdout.write(f"\033[{rendered_lines}A")
+                    out.append(f"{bar()}      {paint(hint, C.GRAY)}")
+        out.append(f"{bar()}  {paint(t('nav_hint'), C.GRAY)}")
+        rendered = _write_block(out, rendered)
 
     sys.stdout.write("\033[?25l")
     try:
-        render(first=True)
+        render()
         while True:
             key = _read_key()
             if key == "UP":
@@ -300,13 +292,13 @@ def select(
                 idx = int(key) - 1
                 render()
             elif key == "ENTER":
-                clear_rendered()
+                _clear_block(rendered)
                 sys.stdout.write(f"{paint('◆', C.GREEN)}  {paint(title, C.BOLD)}\n")
                 sys.stdout.write(f"{bar()}  {paint(items[idx][1], C.DIM)}\n")
                 sys.stdout.flush()
                 return items[idx][0]
             elif key in ("QUIT", "ESC") and allow_cancel:
-                clear_rendered()
+                _clear_block(rendered)
                 sys.stdout.flush()
                 return None
     finally:
@@ -319,49 +311,47 @@ def multiselect(
     options: Sequence[tuple],
     selected: Sequence[str] = (),
 ) -> list[str]:
-    """Interactive checkbox list (Space to toggle, Enter to confirm)."""
+    """Interactive checkbox list with optional 2-line dim hints (Space to toggle, Enter to confirm)."""
     items = [_unpack_option(o) for o in options]
     chosen = set(selected)
     idx = 0
 
     if not _interactive_tty():
         print(f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}")
-        for i, (val, label, _) in enumerate(items, 1):
+        for i, (val, label, hint) in enumerate(items, 1):
             mark = "x" if val in chosen else " "
-            print(f"{bar()}  [{mark}] {i}) {label}")
+            suffix = f" — {hint}" if hint else ""
+            print(f"{bar()}  [{mark}] {i}) {label}{suffix}")
         default_nums = ",".join(str(i) for i, (v, _, _) in enumerate(items, 1) if v in chosen)
         raw = input(f"{bar()}  Numbers comma-separated [{default_nums}]: ").strip()
         if not raw:
             return [v for v, _, _ in items if v in chosen]
         if raw.lower() == "none":
             return []
-        picked = set()
-        for part in raw.split(","):
-            part = part.strip()
-            if part.isdigit() and 1 <= int(part) <= len(items):
-                picked.add(items[int(part) - 1][0])
+        picked = {items[int(p.strip()) - 1][0] for p in raw.split(",") if p.strip().isdigit() and 1 <= int(p.strip()) <= len(items)}
         return [v for v, _, _ in items if v in picked]
 
-    total_lines = len(items) + 2
+    rendered = 0
 
-    def render(first: bool = False) -> None:
-        if not first:
-            sys.stdout.write(f"\033[{total_lines}A")
-        sys.stdout.write(f"\r\033[2K{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}\n")
+    def render() -> None:
+        nonlocal rendered
+        out = [f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}"]
         for i, (val, label, hint) in enumerate(items):
             dot = paint("●", C.GREEN) if val in chosen else paint("○", C.GRAY)
-            extra = f"  {paint(hint, C.GRAY)}" if hint else ""
             if i == idx:
-                line = f"{bar()}  {paint('❯', C.CYAN)} {dot} {paint(label, C.BOLD, C.WHITE)}{extra}"
+                out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {dot} {paint(label, C.BOLD, C.WHITE)}")
+                if hint:
+                    out.append(f"{bar()}        {paint(hint, C.DIM)}")
             else:
-                line = f"{bar()}    {dot} {paint(label, C.DIM)}{extra}"
-            sys.stdout.write(f"\r\033[2K{line}\n")
-        sys.stdout.write(f"\r\033[2K{bar()}  {paint(t('multi_hint'), C.GRAY)}\n")
-        sys.stdout.flush()
+                out.append(f"{bar()}    {dot} {paint(label, C.DIM)}")
+                if hint:
+                    out.append(f"{bar()}        {paint(hint, C.GRAY)}")
+        out.append(f"{bar()}  {paint(t('multi_hint'), C.GRAY)}")
+        rendered = _write_block(out, rendered)
 
     sys.stdout.write("\033[?25l")
     try:
-        render(first=True)
+        render()
         while True:
             key = _read_key()
             if key == "UP":
@@ -372,18 +362,12 @@ def multiselect(
                 render()
             elif key == "SPACE":
                 val = items[idx][0]
-                if val in chosen:
-                    chosen.remove(val)
-                else:
-                    chosen.add(val)
+                chosen.remove(val) if val in chosen else chosen.add(val)
                 render()
             elif key == "ENTER":
                 ordered = [v for v, _, _ in items if v in chosen]
                 summary = ", ".join(ordered) if ordered else "—"
-                sys.stdout.write(f"\033[{total_lines}A")
-                for _ in range(total_lines):
-                    sys.stdout.write("\r\033[2K\n")
-                sys.stdout.write(f"\033[{total_lines}A")
+                _clear_block(rendered)
                 sys.stdout.write(f"{paint('◆', C.GREEN)}  {paint(title, C.BOLD)}\n")
                 sys.stdout.write(f"{bar()}  {paint(summary, C.DIM)}\n")
                 sys.stdout.flush()
@@ -399,22 +383,23 @@ def confirm(title: str, default: bool = True) -> bool:
     if not _interactive_tty():
         hint = "Y/n" if default else "y/N"
         raw = input(f"{paint('◇', C.CYAN)}  {title} [{hint}]: ").strip().lower()
-        if not raw:
-            return default
-        return raw in ("y", "yes", "д", "да", "1")
+        return default if not raw else raw in ("y", "yes", "д", "да", "1")
 
-    def render(first: bool = False) -> None:
-        if not first:
-            sys.stdout.write("\033[2A")
+    rendered = 0
+
+    def render() -> None:
+        nonlocal rendered
         yes_lbl = paint(f"● {t('yes')}", C.GREEN, C.BOLD) if val else paint(f"○ {t('yes')}", C.DIM)
         no_lbl = paint(f"● {t('no')}", C.CYAN, C.BOLD) if not val else paint(f"○ {t('no')}", C.DIM)
-        sys.stdout.write(f"\r\033[2K{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}\n")
-        sys.stdout.write(f"\r\033[2K{bar()}  {yes_lbl}   {paint('/', C.GRAY)}   {no_lbl}\n")
-        sys.stdout.flush()
+        out = [
+            f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}",
+            f"{bar()}  {yes_lbl}   {paint('/', C.GRAY)}   {no_lbl}",
+        ]
+        rendered = _write_block(out, rendered)
 
     sys.stdout.write("\033[?25l")
     try:
-        render(first=True)
+        render()
         while True:
             key = _read_key()
             if key in ("LEFT", "RIGHT", "UP", "DOWN", "SPACE"):
@@ -427,7 +412,7 @@ def confirm(title: str, default: bool = True) -> bool:
                 val = False
                 render()
             elif key == "ENTER":
-                sys.stdout.write("\033[2A\r\033[2K\n\r\033[2K\n\033[2A")
+                _clear_block(rendered)
                 chosen_text = t("yes") if val else t("no")
                 sys.stdout.write(f"{paint('◆', C.GREEN)}  {paint(title, C.BOLD)}\n")
                 sys.stdout.write(f"{bar()}  {paint(chosen_text, C.DIM)}\n")
@@ -447,10 +432,7 @@ def prompt_text(
     while True:
         suffix = f" ({default})" if default and not secret else ""
         print(f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}{paint(suffix, C.DIM)}")
-        if secret:
-            val = getpass.getpass(f"{bar()}  › ").strip()
-        else:
-            val = input(f"{bar()}  › ").strip()
+        val = (getpass.getpass(f"{bar()}  › ") if secret else input(f"{bar()}  › ")).strip()
         if not val and default:
             val = default
         if validator is not None:
@@ -470,7 +452,7 @@ def pause() -> None:
 
 
 class Spinner:
-    """Single-line spinner with elapsed timer that settles cleanly into ✓ or ✗."""
+    """Single-line spinner with elapsed timer that settles cleanly into ✓ or ✕."""
 
     FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 

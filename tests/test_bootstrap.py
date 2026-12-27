@@ -132,6 +132,119 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotEqual(loop.returncode, 0)
         self.assertIn('points to this host', loop.stderr)
 
+    def test_shell_script_is_minimal_zero_emoji_and_uses_nerd_font_preset(self):
+        shell_sh = (ROOT / 'system/shell.sh').read_text(encoding='utf-8')
+        self.assertIn('zsh zsh-autosuggestions zsh-syntax-highlighting', shell_sh)
+        self.assertIn('JetBrainsMono Nerd Font', shell_sh)
+        self.assertIn('[[ -o interactive ]] || return', shell_sh)
+        for bloat in ('oh-my-zsh', 'tmux', 'ncdu', 'zoxide', 'fzf', 'btop', 'eza', 'batcat'):
+            self.assertNotIn(bloat, shell_sh.lower())
+        import re
+        self.assertIsNone(re.search(r'[\U0001F300-\U0001FAFF\u2600-\u26FF]', shell_sh), 'Color emoji found in system/shell.sh')
+
+    def test_agents_script_isolates_user_home_and_uses_single_source_guardrails(self):
+        agents_sh = (ROOT / 'system/agents.sh').read_text(encoding='utf-8')
+        self.assertIn('runuser -u "$TARGET_USER" -- env -i', agents_sh)
+        self.assertIn('HOME="$USER_HOME"', agents_sh)
+        self.assertIn('bash -eo pipefail -c "$script"', agents_sh)
+        self.assertIn('--guardrails-json', agents_sh)
+        self.assertIn('| OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash -s -- --no-onboard', agents_sh)
+        self.assertIn('--skip-setup --skip-browser', agents_sh)
+        self.assertIn('gh repo clone --', agents_sh)
+        self.assertIn('git clone --', agents_sh)
+        self.assertNotIn('herdr', agents_sh.lower())
+        bf_py = (ROOT / 'stack/backup/backup-failure.py').read_text(encoding='utf-8')
+        self.assertIn('from __future__ import annotations', bf_py)
+
+    def test_basic_hardening_skips_web_packages_and_docker_units_load_server_conf(self):
+        self.assertIn('has_profile openship && BASE_PKGS+=(certbot)', HARDEN)
+        self.assertIn('has_profile sso && BASE_PKGS+=(apache2-utils)', HARDEN)
+        self.assertIn('has_profile backup-cli && BASE_PKGS+=(age)', HARDEN)
+        self.assertIn("iptables -w -A reaction -i lo -j RETURN", HARDEN)
+        self.assertIn("'_UID=0', '_COMM=sshd'", HARDEN)
+        self.assertIn("port [0-9]+", HARDEN)
+        self.assertIn("_UID=0 _COMM=sshd", SSH_SH)
+        self.assertIn("^Accepted publickey for", SSH_SH)
+        docker_sh = (ROOT / 'system/docker.sh').read_text(encoding='utf-8')
+        self.assertIn('EnvironmentFile=-/etc/serverup/server.conf', docker_sh)
+        self.assertIn('chown -h', docker_sh)
+
+    def test_shell_upsert_block_is_idempotent_and_refuses_symlinks(self):
+        shell_sh = (ROOT / 'system/shell.sh').read_text(encoding='utf-8')
+        py_code = shell_sh.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / '.zshrc'
+            p.write_text('# custom user line\nalias foo=bar\n', encoding='utf-8')
+            for _ in range(2):
+                res = subprocess.run(
+                    ['python3', '-c', py_code, str(p), '# BEGIN serverup shell', '# END serverup shell', 'eval "$(starship init zsh)"'],
+                    capture_output=True, text=True, check=True,
+                )
+            body = p.read_text(encoding='utf-8')
+            self.assertIn('alias foo=bar', body)
+            self.assertEqual(body.count('# BEGIN serverup shell'), 1)
+
+            sym = Path(tmp) / 'sym.zshrc'
+            sym.symlink_to(p)
+            bad = subprocess.run(
+                ['python3', '-c', py_code, str(sym), '# BEGIN serverup shell', '# END serverup shell', 'x'],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+
+    def test_routes_rejects_nginx_injection_in_ports_and_subdomains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / '.env'
+            env_file.write_text(
+                'SERVER_DOMAIN=demo.example\n'
+                'COMPOSE_PROFILES=openship,monitoring\n'
+                'DOZZLE_PORT="8082; } location /pwn { return 200; }"\n',
+                encoding='utf-8',
+            )
+            res = subprocess.run(
+                ['bash', str(ROOT / 'system/routes.sh'), '--print-urls'],
+                env={**__import__('os').environ, 'SERVER_ENV_FILE': str(env_file)},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('Invalid host port', res.stderr)
+
+            env_file.write_text(
+                'SERVER_DOMAIN=demo.example\n'
+                'COMPOSE_PROFILES=openship\n'
+                'SUBDOMAIN_SERVER="bad;inject"\n',
+                encoding='utf-8',
+            )
+            res2 = subprocess.run(
+                ['bash', str(ROOT / 'system/routes.sh'), '--print-urls'],
+                env={**__import__('os').environ, 'SERVER_ENV_FILE': str(env_file)},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res2.returncode, 0)
+            self.assertIn('Invalid subdomain label', res2.stderr)
+
+    def test_workspace_clone_refuses_symlink_and_non_git_dir(self):
+        agents_sh = (ROOT / 'system/agents.sh').read_text(encoding='utf-8')
+        fn = agents_sh[agents_sh.index('cmd_workspace_clone() {'):agents_sh.index('cmd_workspace_run_installer() {')]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            ws = home / 'Workspace'
+            ws.mkdir()
+            (ws / 'important.txt').write_text('keep me\n')
+            res = bash(f'ROOT_DIR={str(ROOT)!r}\nUSER_HOME={str(home)!r}\nrun_as_user() {{ return 0; }}\n{fn}\ncmd_workspace_clone alice/ws\n')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('not a git repo', res.stderr)
+            self.assertTrue((ws / 'important.txt').is_file())
+
+            (ws / 'important.txt').unlink()
+            ws.rmdir()
+            target = home / 'other'
+            target.mkdir()
+            ws.symlink_to(target)
+            res2 = bash(f'ROOT_DIR={str(ROOT)!r}\nUSER_HOME={str(home)!r}\nrun_as_user() {{ return 0; }}\n{fn}\ncmd_workspace_clone alice/ws\n')
+            self.assertNotEqual(res2.returncode, 0)
+            self.assertIn('symlinked Workspace', res2.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

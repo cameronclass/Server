@@ -2,7 +2,7 @@
 
 # serverup
 
-**Turn a fresh Linux VPS into a hardened, self-hosted server in 5 minutes — from one interactive CLI.**
+**Set up a hardened Linux VPS for websites, AI agents, or both — from one plain-language CLI.**
 
 English · [Русский](README.ru.md)
 
@@ -17,7 +17,7 @@ English · [Русский](README.ru.md)
 
 ## Quick Start
 
-Log in to your fresh VPS as `root` and run:
+Log in to your new VPS as `root` and run one command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | sudo bash
@@ -25,130 +25,121 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 
 > Minimal image without `curl`? Run `apt update && apt install -y curl` first. Everything else (`git`, `python3`, `ca-certificates`) is installed automatically.
 
-Want to manage **multiple servers from your Mac or Linux PC**? Install once locally:
+Manage **multiple servers from your Mac or Linux PC**? Install once locally:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | bash
 ```
 
-After setup, reopen the interactive menu anytime with `sudo serverup` (on the VPS) or `serverup` (on your PC).
+Reopen the menu anytime with `sudo serverup` (on the VPS) or `serverup` (on your PC).
 
 ---
 
 ## How It Works
 
 ```text
-┌  serverup v3.0.0
-│  ● SSH ── ◆ Stack ── ○ Domain ── ○ Apply
+┌  serverup v4.0.0
+│  4096 MB RAM · Ubuntu 24.04
 │
-◇  Choose server type
-│  ❯ 1. App Server  (4 GB+ RAM)
-│         Openship, PG18, Valkey, WhoDB, RustFS S3, Databasus, monitoring (~1 GB)
-│    2. Lite Server  (2 GB RAM)
-│         Openship, PG18, Valkey, WhoDB, monitoring — skips RustFS & Databasus (~650 MB)
-│    3. Base VPS  (no domain)
-│         OS hardening, UFW/DOCKER-USER, BBR, zram, Docker only (~300 MB)
+◇  What are we setting up on this server?
+│  ❯ 1. Basic security only
+│         Safe SSH key login, your user, firewall, swap. Zero extra apps.
+│    2. Websites & projects
+│         Security, clean terminal, ~/Server & ~/Github, ready hosting stack.
+│    3. AI agents server
+│         Security, clean terminal, ~/Github & ~/Workspace, AI tools, phone apps & RAM guard.
+│    4. Everything together (websites + AI agents)
+│         Security, clean terminal, all folders, hosting stack and AI agents.
 ```
 
-1. **Language (`EN` / `RU`)** — picked once and remembered.
-2. **SSH lockdown** — creates `admin`, imports your public SSH keys from `github.com/<user>.keys`, verifies a real `Accepted publickey` login in the server logs, and only then disables `root` and password logins (auto-rollback if `sshd` fails).
-3. **Stack & RAM check** — auto-detects server RAM (recommends `Lite` on 2 GB VPS), lets you pick a preset or toggle modules with checkboxes.
-4. **Instant HTTPS** — pick a free zero-DNS domain (`1-2-3-4.sslip.io`, auto-fallback to `nip.io`), your own domain, or domainless `Base` mode. Issues one shared SAN Let's Encrypt certificate and prints a clean card with all URLs and the generated admin gate password.
+1. **Language (`English` / `Русский`)** — picked first and saved.
+2. **Role** — stop at basic security, or include hosting, AI agents, or both. You only see questions relevant to your choice.
+3. **Safe SSH lockdown** — creates your Linux user, imports keys from `github.com/<user>.keys` or manual paste, verifies a real `Accepted publickey` login in server logs, and only then disables `root` and password logins.
+4. **Clean home layout** — program code stays in `/opt/serverup`; your data lives cleanly in `~/Server`, projects in `~/Github`, and optional skills/rules in `~/Workspace`. Updating `serverup` never touches your files.
+5. **Done card** — prints every URL, password, and exact launch command so you know what to open next.
 
 ---
 
 ## What's Included
 
-### Presets
+### Clean Terminal (Optional)
 
-| Preset | Best for | Idle RAM | Included |
+- `zsh` + `Starship` + `zsh-autosuggestions` + `zsh-syntax-highlighting` (~15 MB, zero extra bloat).
+- Crisp Nerd Font icons with **zero color emojis** (or a universal plain-geometric fallback).
+- Recommended font on your computer: **JetBrainsMono Nerd Font** (`brew install --cask font-jetbrains-mono-nerd-font` on macOS).
+
+### AI Agents Hub (Extensible 4-Layer Catalog)
+
+| Layer | Tools | Purpose |
+|---|---|---|
+| **Terminal Coding Agents** | Claude Code, OpenAI Codex, OpenCode, Antigravity CLI (`agy` + `agy-swap`) | Code, refactor & debug directly in your projects |
+| **Phone, Desktop & Web Apps** | [T3 Code](https://github.com/pingdotgg/t3code) (macOS, Windows, iOS, Android, web), Happy Coder | Control agents from your phone or desktop with diffs & alerts |
+| **24/7 Messenger Assistants** | [Hermes Agent](https://github.com/NousResearch/hermes-agent), [OpenClaw](https://openclaw.ai) | Always-on assistants in Telegram, WhatsApp, Discord & Slack |
+| **Skills, Rules & Savings** | [skillshare](https://github.com/runkids/skillshare), [RTK](https://github.com/rtk-ai/rtk), optional `~/Workspace` Git repo | One synced library across 45+ agents + 60–90% token compression |
+
+- **Automatic RAM guardrails:** scales a `systemd` user slice (`MemoryHigh` / `MemoryMax` / `CPUQuota`) + `earlyoom` to your exact VPS RAM, keeping ~500 MB free for OS and SSH so multi-agent sessions never freeze the machine.
+- **Private by default:** remote UIs and 24/7 assistants never open public firewall ports; `serverup` offers `Tailscale` for safe private access from phone and laptop.
+
+### Hosting Stack (Websites & Projects)
+
+| Bundle | Best for | Idle RAM | Included |
 |---|---|---|---|
-| **Base** | Bots, agents, VPN, clean Docker host | ~300 MB | OS hardening + UFW/`DOCKER-USER` + BBR + zram/swap + Reaction IPS + Docker |
-| **Lite** | Small 2 GB RAM VPS | ~650 MB | Base + Openship + Tinyauth + PostgreSQL 18 + Valkey 9 + WhoDB + Monitoring |
-| **App** *(default)* | 4 GB+ production web apps | ~1.0 GB | Lite + RustFS S3 + Databasus DB backups |
-| **Full** | 4 GB+ with own mail & offsite DR | ~1.1 GB | App + Stalwart Mail + `age`-encrypted nightly backups |
+| **Lite** | 2 GB RAM VPS *(auto-suggested)* | ~650 MB | Site deploy with HTTPS, shared login lock, PostgreSQL 18, Valkey 9, WhoDB, monitoring |
+| **Standard** | 4 GB+ RAM VPS | ~1.0 GB | Lite + RustFS S3 file storage + Databasus web DB backups |
+| **Maximum** | 4 GB+ with own mail & offsite DR | ~1.1 GB | Standard + Stalwart domain mail + nightly `age`-encrypted backups |
+| **Clean Docker** | Custom Compose projects | ~300 MB | OS hardening + Docker + Compose only, no web panels |
 
-### Modules
-
-| Layer | Tool | Role | Typical RAM |
-|---|---|---|---|
-| **Deploy** | [Openship](https://github.com/oblien/openship) v2.1 | Git & Docker Compose PaaS + OpenResty Edge | ~460 MB |
-| **Admin Gate** | [Tinyauth](https://github.com/steveiliop56/tinyauth) v5.2 | Shared login door for all admin panels (auto-password out of the box) | ~26 MB |
-| **Passkeys** *(opt)* | [Pocket ID](https://github.com/pocket-id/pocket-id) v3.3 | Upgrade admin login to FaceID / TouchID | ~53 MB |
-| **Data** | PostgreSQL 18 + Valkey 9 + WhoDB | Shared DB, Redis-compatible cache, 2-in-1 web UI | ~11–100 MB |
-| **S3 Storage** | [RustFS](https://github.com/rustfs/rustfs) 1.1 | S3-compatible object storage + web console | ~176 MB |
-| **Backups** | Databasus + `backup-cli` | DB backup UI + `age`-encrypted offsite S3/SSH & isolated `--network none` restore | ~150 MB / ~5 MB |
-| **Monitoring** | Beszel + Dozzle + Cup | Metrics & Telegram alerts, live container logs, image update tracker | ~99 MB |
-| **Mail** *(opt)* | Stalwart v1.3 + Bulwark Lite | Rust mail server + zero-RAM webmail at `/webmail/` *(custom domain)* | ~16 MB |
-| **VPN / Proxy** *(opt)* | Tailscale, wg-easy v15, GOST v3 | Private mesh access, WireGuard UI, SOCKS5/HTTP proxy | ~15–35 MB |
+Optional add-ons: `Tailscale`, `WireGuard VPN (wg-easy)`, `GOST v3 proxy`, `Pocket ID (FaceID / TouchID)`.
 
 ---
 
 ## Security Baseline
 
-- **SSH:** GitHub public keys validated with `ssh-keygen`, home directory permission fix, live `Accepted publickey` log proof, nested `Match` guard, automatic rollback.
-- **Firewall:** UFW + `DOCKER-USER` chain (closes Docker's UFW bypass via `--ctorigdstport`), boot conflict cleanup, verified directly in kernel `iptables`.
-- **Resilience:** TCP BBR, `zram` (35% `zstd`) + disk-checked 2 GB swap, `unattended-upgrades`, Rust `Reaction` IPS (~6 MB RAM, Fail2Ban fallback), Docker log rotation, weekly rollback-safe cache hygiene.
-- **Network isolation:** Databases stay on internal Docker networks (`data-internal` / `data-app`); admin routes fail closed (`503`) if no login is configured.
+- **SSH:** GitHub or manual key validation with `ssh-keygen`, home permission fix, live `Accepted publickey` log proof, nested `Match` guard, automatic rollback.
+- **Firewall:** UFW + `DOCKER-USER` chain (closes Docker's UFW bypass), boot conflict cleanup, verified directly in kernel `iptables`. Ports `80`/`443` stay closed unless hosting is enabled.
+- **Resilience:** TCP BBR, `zram` + disk-checked 2 GB swap, `unattended-upgrades`, Rust `Reaction` IPS (Fail2Ban fallback), Docker log rotation, rollback-safe cache cleanup.
+- **Least privilege:** Every AI tool, `gh auth login`, and `~/Workspace` clone runs as your non-root user with isolated `HOME`, never inside `/root`.
 
 ---
 
-## Everyday Tasks (All Inside `sudo serverup`)
+## Everyday Tasks (Inside `sudo serverup`)
 
 <details>
-<summary><b>Add your SSH public key to GitHub (one-time)</b></summary>
+<summary><b>Update serverup without touching your data</b></summary>
 
-1. Create a key if you don't have one: `ssh-keygen -t ed25519`.
-2. Add `~/.ssh/id_ed25519.pub` (never the private key without `.pub`) to [GitHub SSH keys](https://github.com/settings/keys).
-3. GitHub publishes public keys at `https://github.com/<username>.keys`, which `serverup` imports automatically on every new VPS.
+Run `sudo serverup update` (or **Settings -> Update serverup**). Only `/opt/serverup` updates; `~/Server`, `~/Github`, and `~/Workspace` stay untouched.
 
 </details>
 
 <details>
 <summary><b>Switch from temporary <code>sslip.io</code> to your own domain</b></summary>
 
-1. Add a wildcard DNS record at your registrar or Cloudflare: `* → <VPS_IP>` (and `@ → <VPS_IP>` for a root domain).
-2. Run `sudo serverup` → **Domain** → enter your domain.
-3. `serverup` updates `.env`, restarts containers with new URLs, and issues one SAN SSL certificate.
+1. Add DNS A-records at your registrar or Cloudflare: `@` and `*` -> `<VPS_IP>`.
+2. Open `sudo serverup` -> **Websites, databases & files** -> **Switch domain**.
 
 </details>
 
 <details>
-<summary><b>Upgrade admin login to FaceID / TouchID (Passkeys)</b></summary>
+<summary><b>Upgrade admin panels to FaceID / TouchID (Pocket ID)</b></summary>
 
-1. Run `sudo serverup` → **Passkeys / FaceID & TouchID**.
-2. Open `https://auth.<domain>/setup`, register a Passkey, and create an OIDC client `Tinyauth` with callback `https://login.<domain>/api/oauth/callback/pocketid`.
-3. Paste `Client ID` and `Client Secret` into the CLI prompt and confirm disabling the temporary password.
+Open `sudo serverup` -> **Websites, databases & files** -> **Enable FaceID / TouchID login**, create your passkey at `https://auth.<domain>/setup`, and paste the OIDC credentials when prompted.
 
 </details>
 
 <details>
-<summary><b>Connect your app to shared PostgreSQL, Valkey, and RustFS S3</b></summary>
+<summary><b>Connect a project to PostgreSQL, Valkey & S3 file storage</b></summary>
 
-1. Create an isolated DB: `sudo serverup` → **Create isolated PostgreSQL database** (saves `DATABASE_URL` to `credentials/<name>.env`, `chmod 600`).
-2. Create an S3 bucket: `sudo serverup` → **Create RustFS S3 bucket**, then create a bucket-scoped IAM key in `https://s3-console.<domain>`.
-3. Attach your app container to external network `data-app`:
-   - PostgreSQL: `data-postgres:5432`
-   - Valkey: `data-valkey:6379`
-   - RustFS S3: `http://rustfs:9000`
+1. `sudo serverup` -> **Websites, databases & files** -> **Create a database** (saves `DATABASE_URL` to `~/Server/credentials/<name>.env`, `chmod 600`).
+2. Attach your container to external Docker network `data-app`: `data-postgres:5432`, `data-valkey:6379`, `http://rustfs:9000`.
 
 </details>
 
 <details>
-<summary><b>Backups, isolated restore, and mail</b></summary>
+<summary><b>Health check, safe support report & local PC Docker builds</b></summary>
 
-- **DB backups (`https://backup.<domain>`):** connect `postgres:5432` and send copies to an **external** target (Cloudflare R2, B2, S3, Google Drive, SFTP) — never local `s3.<domain>`.
-- **Full encrypted backups (`backup-cli`):** `sudo serverup` → **Backups & restore**. Copy `/opt/serverup/.age-identity` off the VPS — archives cannot be decrypted without it. Restore always runs in an isolated `--network none` container.
-- **Mail (`mail`):** enable via **Modules** (requires a custom domain and open port 25), configure DNS (`MX`, `SPF`, `DKIM`, `DMARC`, `PTR`), then enable `/webmail/` via **Mail: enable Bulwark Lite webmail**.
-
-</details>
-
-<details>
-<summary><b>Health checks, redacted report, and local PC image builds</b></summary>
-
-- `sudo serverup doctor` — verifies UFW, boot persistence, kernel `DOCKER-USER`, IPS, Docker, and every active module.
-- `sudo serverup report` — saves a `chmod 600` summary in `reports/` with zero IPs, domains, usernames, keys, or logs.
-- **Heavy project builds:** run `serverup` on your PC → **Build & ship local Docker image over SSH** (builds on your PC's CPU/RAM and streams straight to the VPS with zero CI minutes).
+- `sudo serverup doctor` — verifies firewall, kernel `DOCKER-USER`, IPS, shell, RAM guardrails, and active services.
+- `sudo serverup report` — saves a `chmod 600` summary in `~/Server/reports/` with zero IPs, domains, usernames, URLs, or secrets.
+- On your PC: `serverup` -> **Build & push a local Docker app to a VPS** builds on your PC and streams straight over SSH.
 
 </details>
 
@@ -157,10 +148,11 @@ After setup, reopen the interactive menu anytime with `sudo serverup` (on the VP
 ## Repository Structure
 
 ```text
-cli/       Bilingual interactive CLI (pure Python 3 stdlib, zero external deps)
-system/    4 host scripts (ssh.sh, harden.sh, docker.sh, routes.sh)
-stack/     8 modular Docker Compose stacks + custom Dockerfiles & DR backup scripts
-tests/     CLI, compose, security regression, and isolated PG18/Valkey9 recovery tests
+cli/       Bilingual CLI + extensible AI/web catalog (pure Python 3 stdlib)
+system/    Host scripts (ssh.sh, harden.sh, shell.sh, agents.sh, docker.sh, routes.sh)
+stack/     Modular Docker Compose stacks + backup/restore scripts
+tests/     CLI, catalog, security regression, compose, and backup recovery tests
+ADR.md     Architecture Decision Record capturing v4 design decisions
 ```
 
 License: **[MIT](LICENSE)**

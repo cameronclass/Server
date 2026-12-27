@@ -96,6 +96,58 @@ class ServiceActionsTests(unittest.TestCase):
             self.assertIn('Valkey 9 PONG', out)
             self.assertNotIn('Stalwart', out)
 
+    def test_doctor_passes_on_security_only_server_without_docker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'state.json').write_text('{"role":"security","web_enabled":false,"agents_enabled":false}\n', encoding='utf-8')
+
+            def fake_sub(cmd, **kwargs):
+                if cmd[0] == 'ufw':
+                    return subprocess.CompletedProcess(cmd, 0, 'Status: active\n', '')
+                if cmd[0] == 'iptables':
+                    return subprocess.CompletedProcess(cmd, 0, '-N DOCKER-USER\n-A DOCKER-USER -j DROP\n', '')
+                return subprocess.CompletedProcess(cmd, 0, 'ok\n', '')
+
+            buf = io.StringIO()
+            with patch.object(actions.os, 'geteuid', return_value=0), \
+                 patch.object(actions.shutil, 'which', return_value='/usr/sbin/iptables'), \
+                 patch.object(actions.subprocess, 'run', side_effect=fake_sub), \
+                 contextlib.redirect_stdout(buf):
+                rc = actions.run_doctor(root, root)
+            self.assertEqual(rc, 0, buf.getvalue())
+            self.assertNotIn('Docker daemon', buf.getvalue())
+
+    def test_toggle_modules_prompts_domain_strips_mail_on_temp_and_updates_role(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.env.example').write_text((ROOT / '.env.example').read_text(), encoding='utf-8')
+            (root / 'state.json').write_text('{"role":"agents","web_enabled":false,"agents_enabled":true}\n', encoding='utf-8')
+
+            with patch.object(actions, 'require_root', return_value=True), \
+                 patch.object(actions.ui, 'multiselect', return_value=['openship', 'mail']), \
+                 patch.object(actions, 'prompt_domain_choice', return_value='1-2-3-4.sslip.io') as m_dom, \
+                 patch.object(actions, 'run_cmd'), \
+                 patch.object(actions, 'compose_up'), \
+                 patch.object(actions, 'show_access_card'):
+                actions.action_toggle_modules(root, root)
+                m_dom.assert_called_once()
+            env_text = (root / '.env').read_text(encoding='utf-8')
+            self.assertIn('SERVER_DOMAIN=1-2-3-4.sslip.io', env_text)
+            self.assertNotIn('mail', env_text.split('COMPOSE_PROFILES=')[1].splitlines()[0])
+            st = __import__('json').loads((root / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(st['role'], 'full')
+
+            # Disabling all modules calls compose_down (no -v volume wipe) and returns role -> agents
+            with patch.object(actions, 'require_root', return_value=True), \
+                 patch.object(actions.ui, 'multiselect', return_value=[]), \
+                 patch.object(actions, 'run_cmd'), \
+                 patch.object(actions, 'compose_down') as m_down, \
+                 patch.object(actions, 'show_access_card'):
+                actions.action_toggle_modules(root, root)
+                m_down.assert_called_once()
+            st2 = __import__('json').loads((root / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(st2['role'], 'agents')
+
 
 if __name__ == '__main__':
     unittest.main()

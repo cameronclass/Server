@@ -30,7 +30,12 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-ENV_FILE="${SERVER_ENV_FILE:-${ROOT_DIR}/.env}"
+DATA_DIR="${SERVERUP_DATA_DIR:-$(python3 "${ROOT_DIR}/cli/state.py" --resolve-data-dir "$ROOT_DIR" 2>/dev/null || printf '%s' "$ROOT_DIR")}"
+export SERVERUP_DATA_DIR="$DATA_DIR"
+ENV_FILE="${SERVER_ENV_FILE:-${DATA_DIR}/.env}"
+if [ ! -f "$ENV_FILE" ]; then
+  ENV_FILE="${ROOT_DIR}/.env"
+fi
 if [ ! -f "$ENV_FILE" ]; then
   ENV_FILE="${ROOT_DIR}/.env.example"
 fi
@@ -42,6 +47,7 @@ get_var() {
 }
 
 set_env_var() {
+  [ ! -L "$ENV_FILE" ] || { echo "Refusing symlinked env file: ${ENV_FILE}" >&2; exit 1; }
   python3 - "$ENV_FILE" "$1" "$2" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -88,6 +94,25 @@ if [ -z "$ACME_EMAIL" ] || [ "$ACME_EMAIL" = "admin@example.com" ]; then
   ACME_EMAIL="admin@${SERVER_DOMAIN}"
 fi
 
+# Strict fail-closed validation of untrusted DATA_DIR/.env values before generating OpenResty vhosts
+validate_domain() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}$ && "$1" != *..* && "${#1}" -le 253 ]] || {
+    echo "Invalid SERVER_DOMAIN: $1" >&2; exit 1
+  }
+}
+validate_subdomain() {
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || {
+    echo "Invalid subdomain label: $1" >&2; exit 1
+  }
+}
+validate_port() {
+  [[ "$1" =~ ^[0-9]+$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535)) || {
+    echo "Invalid host port: $1" >&2; exit 1
+  }
+}
+
+validate_domain "$SERVER_DOMAIN"
+
 SUB_SERVER=$(get_var SUBDOMAIN_SERVER server)
 SUB_AUTH=$(get_var SUBDOMAIN_AUTH auth)
 SUB_LOGIN=$(get_var SUBDOMAIN_LOGIN login)
@@ -101,7 +126,12 @@ SUB_UPDATES=$(get_var SUBDOMAIN_UPDATES updates)
 SUB_MAIL=$(get_var SUBDOMAIN_MAIL mail)
 SUB_VPN=$(get_var SUBDOMAIN_VPN vpn)
 
+for _sub in "$SUB_SERVER" "$SUB_AUTH" "$SUB_LOGIN" "$SUB_DB" "$SUB_BACKUP" "$SUB_S3" "$SUB_S3_CONSOLE" "$SUB_MONITOR" "$SUB_LOGS" "$SUB_UPDATES" "$SUB_MAIL" "$SUB_VPN"; do
+  validate_subdomain "$_sub"
+done
+
 TINYAUTH_PORT=$(get_var TINYAUTH_PORT 3010)
+validate_port "$TINYAUTH_PORT"
 TINYAUTH_CLIENT_ID=$(get_var TINYAUTH_POCKETID_CLIENT_ID "")
 TINYAUTH_USERS=$(get_var TINYAUTH_USERS "")
 DISABLED_SUBS=$(get_var DISABLE_PUBLIC_SUBDOMAINS "")
@@ -116,7 +146,8 @@ is_route_disabled() {
 build_routes() {
   ROUTES=()
   add_route() {
-    local id="$1"
+    local id="$1" fqdn="$2" port="$3"
+    validate_port "$port"
     if ! is_route_disabled "$id"; then
       ROUTES+=("$1|$2|$3|$4|$5|$6|$7")
     fi
@@ -261,7 +292,7 @@ issue_san_cert() {
       build_routes
       write_acme_vhost
       if command -v docker >/dev/null 2>&1; then
-        docker compose -f "${ROOT_DIR}/compose.yml" --env-file "$ENV_FILE" up -d --no-build >/dev/null 2>&1 || true
+        SERVERUP_DATA_DIR="$DATA_DIR" docker compose -f "${ROOT_DIR}/compose.yml" --env-file "$ENV_FILE" up -d --no-build >/dev/null 2>&1 || true
       fi
       ALLOW_NIP_FALLBACK=0
       issue_san_cert

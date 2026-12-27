@@ -74,10 +74,10 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
     volumes:
-      - ../backups:/backups
-      - ../credentials/backup-ssh:/root/.ssh:ro
-      - ../.env:/backup-config/.env:ro
-      - ../credentials:/backup-config/credentials:ro
+      - ${SERVERUP_DATA_DIR:-..}/backups:/backups
+      - ${SERVERUP_DATA_DIR:-..}/credentials/backup-ssh:/root/.ssh:ro
+      - ${SERVERUP_DATA_DIR:-..}/.env:/backup-config/.env:ro
+      - ${SERVERUP_DATA_DIR:-..}/credentials:/backup-config/credentials:ro
       - pocket_id_data:/backup-sources/pocket_id_data:ro
       - stalwart_etc:/backup-sources/stalwart_etc:ro
       - stalwart_data:/backup-sources/stalwart_data:ro

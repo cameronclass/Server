@@ -10,7 +10,8 @@ import tarfile
 import tempfile
 
 from cli import ui
-from cli.actions import action_check_github_keys, action_ship_local_image, fetch_github_keys
+from cli.actions import fetch_github_keys
+from cli.menus import action_check_github_keys, action_ship_local_image
 from cli.i18n import get_lang, set_lang, t
 from cli.state import (
     REPO_ROOT,
@@ -23,7 +24,10 @@ from cli.state import (
     upsert_server,
 )
 
-EXCLUDED_TOP = {".git", ".env", ".age-identity", "backups", "credentials", "files", "projects", "reports", "__pycache__"}
+EXCLUDED_TOP = {
+    ".git", ".env", ".age-identity", "state.json", "backups", "credentials", "files",
+    "projects", "reports", "__pycache__", "openspec", "CONSTRAINTS.md", "GLOSSARY.md",
+}
 
 
 def _build_repo_tarball(repo_root: Path, archive_path: Path) -> None:
@@ -194,17 +198,22 @@ def onboard_remote_server(repo_root: Path = REPO_ROOT) -> None:
             "ssh", "-t", "-p", str(port),
             "-o", "StrictHostKeyChecking=accept-new",
             f"{admin_user}@{host}",
-            f"sudo serverup --lang {shlex.quote(lang)} --onboard",
+            f"sudo serverup --lang {shlex.quote(lang)} --onboard --user {shlex.quote(admin_user)}",
         ],
     )
 
-    # Read back final domain so the local server list stays accurate
+    # Read back final domain from DATA_DIR/.env (via /etc/serverup/server.conf or /opt/serverup fallback)
     domain = ""
+    remote_dom_cmd = (
+        "DATA_DIR=$(sed -n 's/^SERVERUP_DATA_DIR=//p' /etc/serverup/server.conf 2>/dev/null | tail -n 1); "
+        "DATA_DIR=${DATA_DIR:-/opt/serverup}; "
+        "sudo sed -n 's/^SERVER_DOMAIN=//p' \"$DATA_DIR/.env\" /opt/serverup/.env 2>/dev/null | tail -n 1"
+    )
     probe_dom = subprocess.run(
         [
             "ssh", "-p", str(port), "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
             f"{admin_user}@{host}",
-            "sudo sed -n 's/^SERVER_DOMAIN=//p' /opt/serverup/.env 2>/dev/null | tail -n 1",
+            remote_dom_cmd,
         ],
         capture_output=True, text=True,
     )
@@ -236,7 +245,7 @@ def open_remote_server(srv: dict) -> None:
     elif choice == "ssh":
         subprocess.run(["ssh", "-p", str(port), f"{user}@{host}"])
     elif choice == "ship":
-        action_ship_local_image(default_target=f"{user}@{host}")
+        action_ship_local_image(default_target=f"{user}@{host}", port=port)
 
 
 def pc_settings_menu() -> None:

@@ -18,3 +18,8 @@ Thumbs.db
 *.log
 __pycache__/
 *.pyc
+
+# Local workflow specs (kept outside public repo)
+openspec/
+CONSTRAINTS.md
+GLOSSARY.md

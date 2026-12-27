@@ -70,8 +70,8 @@ main() {
 
     if [ -d "${repo_dir}/.git" ]; then
       echo "Updating serverup in ${repo_dir}..."
-      git -C "$repo_dir" fetch --depth 1 origin "$SERVERUP_BRANCH" >/dev/null 2>&1 || true
-      git -C "$repo_dir" pull --ff-only origin "$SERVERUP_BRANCH" >/dev/null 2>&1 || true
+      git -C "$repo_dir" -c core.fileMode=false fetch --depth 1 origin "$SERVERUP_BRANCH" >/dev/null 2>&1 || true
+      git -C "$repo_dir" -c core.fileMode=false pull --ff-only origin "$SERVERUP_BRANCH" >/dev/null 2>&1 || true
     elif [ -e "$repo_dir" ] && [ -n "$(ls -A "$repo_dir" 2>/dev/null || true)" ]; then
       echo "Target directory already exists and is not a serverup git repo: ${repo_dir}" >&2
       exit 1

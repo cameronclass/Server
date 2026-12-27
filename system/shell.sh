@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# serverup — Clean Minimal Terminal Shell (zsh + Starship + 2 lightweight plugins)
+#            & Role-Based Home Directory Provisioning
+# ==============================================================================
+# Usage:
+#   sudo system/shell.sh <user> [--style nerd|plain] [--folders Server,Github] [--folders-only]
+# ==============================================================================
+
+if [ "$EUID" -ne 0 ]; then
+  echo "Run with sudo/root: sudo $0 <user> [options]" >&2
+  exit 1
+fi
+
+TARGET_USER="${1:-}"
+shift || true
+
+STYLE="nerd"
+FOLDERS=""
+FOLDERS_ONLY=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --style)        STYLE="${2:-nerd}"; shift 2 ;;
+    --folders)      FOLDERS="${2:-}"; shift 2 ;;
+    --folders-only) FOLDERS_ONLY=1; shift ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+[[ "$TARGET_USER" != "root" && "$TARGET_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || {
+  echo "Invalid target user: ${TARGET_USER}" >&2
+  exit 1
+}
+[[ "$STYLE" == "nerd" || "$STYLE" == "plain" ]] || {
+  echo "Invalid style (use nerd or plain): ${STYLE}" >&2
+  exit 1
+}
+
+id "$TARGET_USER" >/dev/null 2>&1 || {
+  echo "User does not exist: ${TARGET_USER}" >&2
+  exit 1
+}
+
+USER_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+USER_GROUP=$(id -gn "$TARGET_USER")
+
+[[ "$USER_HOME" = /* && "$USER_HOME" != / && -d "$USER_HOME" && ! -L "$USER_HOME" ]] || {
+  echo "Unsafe home directory: ${USER_HOME}" >&2
+  exit 1
+}
+
+ensure_user_dir() {
+  local dir="$1"
+  [[ ! -L "$dir" ]] || { echo "Refusing symlinked directory: ${dir}" >&2; exit 1; }
+  mkdir -p "$dir"
+  chown -h "${TARGET_USER}:${USER_GROUP}" "$dir"
+}
+
+run_as_user_write() {
+  local target="$1"
+  [[ ! -L "$target" ]] || { echo "Refusing symlink: ${target}" >&2; exit 1; }
+  runuser -u "$TARGET_USER" -- env -i HOME="$USER_HOME" USER="$TARGET_USER" PATH="/usr/local/bin:/usr/bin:/bin" \
+    bash -eo pipefail -c 'cat > "$1" && chmod 644 "$1"' -- "$target"
+}
+
+if [ -n "$FOLDERS" ]; then
+  IFS=',' read -ra _folder_list <<< "$FOLDERS"
+  for folder in "${_folder_list[@]}"; do
+    case "$folder" in
+      Server|Github|Workspace)
+        ensure_user_dir "${USER_HOME}/${folder}"
+        ;;
+      "") ;;
+      *) echo "Unsupported home folder name: ${folder}" >&2; exit 1 ;;
+    esac
+  done
+fi
+
+if [ "$FOLDERS_ONLY" -eq 1 ]; then
+  echo "OK home folders ready for ${TARGET_USER}"
+  exit 0
+fi
+
+wait_for_apt() {
+  if command -v fuser >/dev/null 2>&1; then
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
+      sleep 2
+    done
+  fi
+}
+
+wait_for_apt
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y >/dev/null
+apt-get install -y zsh zsh-autosuggestions zsh-syntax-highlighting curl ca-certificates >/dev/null
+
+if ! command -v starship >/dev/null 2>&1; then
+  tmp_installer=$(mktemp)
+  trap 'rm -f "$tmp_installer"' EXIT
+  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 \
+    https://starship.rs/install.sh -o "$tmp_installer"
+  sh "$tmp_installer" -y >/dev/null
+  rm -f "$tmp_installer"
+  trap - EXIT
+fi
+
+ensure_user_dir "${USER_HOME}/.config"
+ensure_user_dir "${USER_HOME}/.cache"
+ensure_user_dir "${USER_HOME}/.cache/zsh"
+ensure_user_dir "${USER_HOME}/.local"
+ensure_user_dir "${USER_HOME}/.local/bin"
+
+STARSHIP_CONF="${USER_HOME}/.config/starship.toml"
+[[ ! -L "$STARSHIP_CONF" ]] || { echo "Refusing symlink: ${STARSHIP_CONF}" >&2; exit 1; }
+
+if [ "$STYLE" = "nerd" ]; then
+  # Crisp Nerd Font icons (zero color emojis). Recommended font: JetBrainsMono Nerd Font.
+  run_as_user_write "$STARSHIP_CONF" <<'EOF'
+# serverup — Crisp Nerd Font Starship preset (zero color emojis)
+# Recommended terminal font: JetBrainsMono Nerd Font
+add_newline = true
+scan_timeout = 30
+command_timeout = 500
+
+format = """
+$os$username$hostname$directory$git_branch$git_status$cmd_duration
+$character"""
+
+[os]
+disabled = false
+style = "bold cyan"
+format = "[$symbol]($style) "
+
+[os.symbols]
+Ubuntu = "\uf31b"
+Debian = "\uf306"
+Linux = "\uf17c"
+Alpine = "\uf300"
+
+[username]
+show_always = true
+style_user = "bold cyan"
+style_root = "bold red"
+format = "[$user]($style)"
+
+[hostname]
+ssh_only = false
+style = "dim white"
+format = "[@$hostname]($style) "
+
+[directory]
+style = "bold blue"
+truncation_length = 3
+truncate_to_repo = true
+read_only = " \uf023"
+format = "[\uf07c $path]($style)[$read_only](red) "
+
+[git_branch]
+symbol = "\ue0a0 "
+style = "bold purple"
+format = "[$symbol$branch]($style) "
+
+[git_status]
+style = "yellow"
+format = "([$all_status$ahead_behind]($style) )"
+conflicted = "!"
+ahead = "↑${count}"
+behind = "↓${count}"
+diverged = "↕"
+untracked = "?"
+stashed = "*"
+modified = "~"
+staged = "+"
+renamed = "»"
+deleted = "×"
+
+[cmd_duration]
+min_time = 2000
+style = "dim yellow"
+format = "[$duration]($style) "
+
+[character]
+success_symbol = "[❯](bold green)"
+error_symbol = "[❯](bold red)"
+EOF
+else
+  # Universal crisp geometric Unicode preset (works cleanly without Nerd Fonts, zero emojis).
+  run_as_user_write "$STARSHIP_CONF" <<'EOF'
+# serverup — Crisp plain-geometric Starship preset (zero emojis, no Nerd Font required)
+add_newline = true
+scan_timeout = 30
+command_timeout = 500
+
+format = """
+$username$hostname$directory$git_branch$git_status$cmd_duration
+$character"""
+
+[username]
+show_always = true
+style_user = "bold cyan"
+style_root = "bold red"
+format = "[◆ $user]($style)"
+
+[hostname]
+ssh_only = false
+style = "dim white"
+format = "[@$hostname]($style) "
+
+[directory]
+style = "bold blue"
+truncation_length = 3
+truncate_to_repo = true
+format = "[$path]($style) "
+
+[git_branch]
+symbol = "git:"
+style = "bold purple"
+format = "[$symbol$branch]($style) "
+
+[git_status]
+style = "yellow"
+format = "([$all_status$ahead_behind]($style) )"
+conflicted = "!"
+ahead = "↑${count}"
+behind = "↓${count}"
+diverged = "↕"
+untracked = "?"
+stashed = "*"
+modified = "~"
+staged = "+"
+renamed = "»"
+deleted = "×"
+
+[cmd_duration]
+min_time = 2000
+style = "dim yellow"
+format = "[$duration]($style) "
+
+[character]
+success_symbol = "[❯](bold green)"
+error_symbol = "[❯](bold red)"
+EOF
+fi
+
+upsert_block() {
+  local file="$1" begin="$2" end="$3" content="$4"
+  [[ ! -L "$file" ]] || { echo "Refusing symlink: ${file}" >&2; exit 1; }
+  runuser -u "$TARGET_USER" -- env -i HOME="$USER_HOME" USER="$TARGET_USER" PATH="/usr/local/bin:/usr/bin:/bin" \
+    python3 - "$file" "$begin" "$end" "$content" <<'PY'
+import os, pathlib, sys, tempfile
+path = pathlib.Path(sys.argv[1])
+if path.is_symlink() or path.parent.is_symlink():
+    raise SystemExit(f"Refusing symlink: {path}")
+begin, end, block = sys.argv[2], sys.argv[3], sys.argv[4]
+text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+out, skipping = [], False
+for line in text.splitlines():
+    if line.strip() == begin:
+        skipping = True
+        continue
+    if skipping and line.strip() == end:
+        skipping = False
+        continue
+    if not skipping:
+        out.append(line)
+while out and not out[-1].strip():
+    out.pop()
+if out:
+    out.append("")
+out.append(begin)
+out.extend(block.splitlines())
+out.append(end)
+fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    os.replace(tmp_name, path)
+except Exception:
+    pathlib.Path(tmp_name).unlink(missing_ok=True)
+    raise
+PY
+}
+
+PATH_BLOCK='export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.hermes/bin:$PATH"'
+upsert_block "${USER_HOME}/.zshenv" "# BEGIN serverup path" "# END serverup path" "$PATH_BLOCK"
+
+ZSHRC_BLOCK=$(cat <<'EOF'
+[[ -o interactive ]] || return
+
+HISTFILE="${HOME}/.cache/zsh/history"
+HISTSIZE=10000
+SAVEHIST=10000
+setopt APPEND_HISTORY SHARE_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE
+
+autoload -Uz compinit
+compinit -d "${HOME}/.cache/zsh/zcompdump"
+
+[ -r /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh ] && source /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+[ -r /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ] && source /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+
+command -v starship >/dev/null 2>&1 && eval "$(starship init zsh)"
+EOF
+)
+upsert_block "${USER_HOME}/.zshrc" "# BEGIN serverup shell" "# END serverup shell" "$ZSHRC_BLOCK"
+
+ZSH_BIN=$(command -v zsh)
+chsh -s "$ZSH_BIN" "$TARGET_USER" >/dev/null 2>&1 || usermod -s "$ZSH_BIN" "$TARGET_USER"
+
+echo "OK zsh + Starship (${STYLE}) ready for ${TARGET_USER}"

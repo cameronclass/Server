@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# serverup — Modular AI Agent Hub Installer, RAM Guardrails & Safe Workspace
+# ==============================================================================
+# Usage:
+#   sudo system/agents.sh foundation <user>
+#   sudo system/agents.sh guardrails <user>
+#   sudo system/agents.sh install <user> <tool_id>
+#   sudo system/agents.sh workspace-clone <user> <repo_spec>
+#   sudo system/agents.sh workspace-run-installer <user>
+#   sudo system/agents.sh skillshare-sync <user>
+# ==============================================================================
+
+if [ "$EUID" -ne 0 ]; then
+  echo "Run with sudo/root: sudo $0 <cmd> <user> [args...]" >&2
+  exit 1
+fi
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CMD="${1:-}"
+TARGET_USER="${2:-}"
+shift 2 || { echo "Usage: $0 <cmd> <user> [args...]" >&2; exit 1; }
+
+[[ "$TARGET_USER" != "root" && "$TARGET_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || {
+  echo "Invalid target user: ${TARGET_USER}" >&2
+  exit 1
+}
+id "$TARGET_USER" >/dev/null 2>&1 || {
+  echo "User does not exist: ${TARGET_USER}" >&2
+  exit 1
+}
+
+USER_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+USER_UID=$(id -u "$TARGET_USER")
+USER_GROUP=$(id -gn "$TARGET_USER")
+
+[[ "$USER_HOME" = /* && "$USER_HOME" != / && -d "$USER_HOME" && ! -L "$USER_HOME" ]] || {
+  echo "Unsafe home directory: ${USER_HOME}" >&2
+  exit 1
+}
+
+wait_for_apt() {
+  if command -v fuser >/dev/null 2>&1; then
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
+      sleep 2
+    done
+  fi
+}
+
+# Standardized non-root execution: clean HOME=$USER_HOME and fail-fast bash -eo pipefail.
+run_as_user() {
+  local script="$1"
+  shift || true
+  runuser -u "$TARGET_USER" -- env -i \
+    HOME="$USER_HOME" \
+    USER="$TARGET_USER" \
+    LOGNAME="$TARGET_USER" \
+    TERM="${TERM:-xterm-256color}" \
+    PATH="${USER_HOME}/.local/bin:${USER_HOME}/.npm-global/bin:${USER_HOME}/.cargo/bin:${USER_HOME}/.hermes/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    bash -eo pipefail -c "$script" -- "$@"
+}
+
+upsert_path_block() {
+  local file="$1"
+  [[ ! -L "$file" ]] || return 0
+  runuser -u "$TARGET_USER" -- env -i HOME="$USER_HOME" USER="$TARGET_USER" PATH="/usr/local/bin:/usr/bin:/bin" \
+    python3 - "$file" <<'PY'
+import os, pathlib, sys, tempfile
+path = pathlib.Path(sys.argv[1])
+if path.is_symlink() or path.parent.is_symlink():
+    raise SystemExit(0)
+begin, end = "# BEGIN serverup path", "# END serverup path"
+block = 'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.hermes/bin:$PATH"'
+text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+out, skipping = [], False
+for line in text.splitlines():
+    if line.strip() == begin:
+        skipping = True
+        continue
+    if skipping and line.strip() == end:
+        skipping = False
+        continue
+    if not skipping:
+        out.append(line)
+while out and not out[-1].strip():
+    out.pop()
+if out:
+    out.append("")
+out.extend([begin, block, end])
+fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    os.replace(tmp_name, path)
+except Exception:
+    pathlib.Path(tmp_name).unlink(missing_ok=True)
+    raise
+PY
+}
+
+cmd_foundation() {
+  wait_for_apt
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -y >/dev/null
+  apt-get install -y curl ca-certificates gnupg jq ripgrep git >/dev/null
+
+  # Node.js 22 LTS (official NodeSource apt repository) if missing or < v20
+  local node_major=0
+  if command -v node >/dev/null 2>&1; then
+    node_major=$(node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/' || echo 0)
+  fi
+  if ! [[ "$node_major" =~ ^[0-9]+$ ]] || (( node_major < 20 )); then
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 \
+      https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
+    chmod a+r /etc/apt/keyrings/nodesource.gpg
+    cat > /etc/apt/sources.list.d/nodesource.list <<'EOF'
+deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main
+EOF
+    wait_for_apt
+    apt-get update -y >/dev/null
+    apt-get install -y nodejs >/dev/null
+  fi
+
+  # GitHub CLI (official apt repository)
+  if ! command -v gh >/dev/null 2>&1; then
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 \
+      https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
+    chmod a+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list
+    wait_for_apt
+    apt-get update -y >/dev/null
+    apt-get install -y gh >/dev/null
+  fi
+
+  for dir in "${USER_HOME}/Github" "${USER_HOME}/.local" "${USER_HOME}/.local/bin" "${USER_HOME}/.npm-global" "${USER_HOME}/.npm-global/bin"; do
+    [[ ! -L "$dir" ]] || { echo "Refusing symlink: ${dir}" >&2; exit 1; }
+    mkdir -p "$dir"
+    chown -h "${TARGET_USER}:${USER_GROUP}" "$dir"
+  done
+
+  run_as_user 'npm config set prefix "$HOME/.npm-global" >/dev/null 2>&1 || true'
+
+  # Wire PATH for bash, login shells, and non-interactive zsh
+  upsert_path_block "${USER_HOME}/.profile"
+  upsert_path_block "${USER_HOME}/.bashrc"
+  upsert_path_block "${USER_HOME}/.zshenv"
+
+  echo "OK agent foundation ready for ${TARGET_USER}"
+}
+
+cmd_guardrails() {
+  local data_dir avoid_extra=""
+  data_dir="${SERVERUP_DATA_DIR:-$(python3 "${ROOT_DIR}/cli/state.py" --resolve-data-dir "$ROOT_DIR" 2>/dev/null || printf '%s' "$ROOT_DIR")}"
+  if [ -f "${data_dir}/.env" ]; then
+    avoid_extra=$(sed -n 's/^EARLYOOM_AVOID_EXTRA=//p' "${data_dir}/.env" | tail -n 1 | tr -d "\"'" || true)
+  fi
+
+  local ram_mb swap_mb cpus guard_json
+  ram_mb=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 2048)
+  swap_mb=$(awk '/^SwapTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
+  cpus=$(nproc 2>/dev/null || echo 1)
+
+  # Single source of truth in cli/state.py (zero duplicated clamping formulas)
+  guard_json=$(python3 "${ROOT_DIR}/cli/state.py" --guardrails-json "$ram_mb" "$swap_mb" "$cpus" "$avoid_extra")
+
+  local mem_high mem_max swap_max cpu_quota tasks_max earlyoom_args
+  mem_high=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["mem_high_mb"])' "$guard_json")
+  mem_max=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["mem_max_mb"])' "$guard_json")
+  swap_max=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["swap_max_mb"])' "$guard_json")
+  cpu_quota=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["cpu_quota_pct"])' "$guard_json")
+  tasks_max=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tasks_max"])' "$guard_json")
+  earlyoom_args=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["earlyoom_args"])' "$guard_json")
+
+  local slice_dir="/etc/systemd/system/user-${USER_UID}.slice.d"
+  mkdir -p "$slice_dir"
+  {
+    echo "# Managed by serverup — keeps ~500 MiB RAM free for OS, sshd & earlyoom"
+    echo "[Slice]"
+    echo "MemoryHigh=${mem_high}M"
+    echo "MemoryMax=${mem_max}M"
+    if [ "${swap_max:-0}" -gt 0 ]; then
+      echo "MemorySwapMax=${swap_max}M"
+    fi
+    echo "CPUQuota=${cpu_quota}%"
+    echo "TasksMax=${tasks_max}"
+  } > "${slice_dir}/50-serverup-limits.conf"
+
+  wait_for_apt
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -y >/dev/null
+  apt-get install -y earlyoom >/dev/null
+
+  cat > /etc/default/earlyoom <<EOF
+# Managed by serverup — terminates only runaway agent/build processes before total freeze
+EARLYOOM_ARGS="${earlyoom_args}"
+EOF
+
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable --now earlyoom >/dev/null 2>&1 || true
+    systemctl restart earlyoom >/dev/null 2>&1 || true
+  fi
+
+  echo "OK RAM guardrails configured (user-${USER_UID}.slice: ${mem_high}M/${mem_max}M, CPU ${cpu_quota}%)"
+}
+
+cmd_install() {
+  local tool_id="${1:-}"
+  case "$tool_id" in
+    claude)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://claude.ai/install.sh | bash'
+      ;;
+    codex)
+      run_as_user 'npm install -g @openai/codex'
+      ;;
+    opencode)
+      run_as_user 'npm install -g opencode-ai'
+      ;;
+    agy)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://antigravity.google/cli/install.sh | bash'
+      ;;
+    agy-swap)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://raw.githubusercontent.com/aklkbqx/agy-swap/main/install.sh | bash'
+      ;;
+    t3code)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://t3.codes/install.sh | sh'
+      ;;
+    happy)
+      run_as_user 'npm install -g happy'
+      ;;
+    hermes)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 240 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --skip-setup --skip-browser'
+      ;;
+    openclaw)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 240 https://openclaw.ai/install.sh | OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash -s -- --no-onboard'
+      ;;
+    skillshare)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 120 https://raw.githubusercontent.com/runkids/skillshare/main/install.sh | sh'
+      ;;
+    rtk)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 120 https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh'
+      ;;
+    *)
+      echo "Unknown tool_id: ${tool_id}" >&2
+      exit 1
+      ;;
+  esac
+  echo "OK installed ${tool_id} for ${TARGET_USER}"
+}
+
+cmd_workspace_clone() {
+  local repo_spec="${1:-}"
+  python3 - "$ROOT_DIR" "$repo_spec" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from cli.state import is_valid_repo_spec
+if not is_valid_repo_spec(sys.argv[2]):
+    sys.exit("Invalid repository identifier.")
+PY
+
+  local ws_dir="${USER_HOME}/Workspace"
+  if [ -L "$ws_dir" ]; then
+    echo "Refusing symlinked Workspace path: ${ws_dir}" >&2
+    exit 1
+  fi
+
+  if [ -d "${ws_dir}/.git" ]; then
+    run_as_user 'git -C "$1" pull --ff-only' "$ws_dir"
+    echo "OK updated Workspace in ${ws_dir}"
+    return 0
+  fi
+
+  if [ -e "$ws_dir" ] && [ -n "$(ls -A "$ws_dir" 2>/dev/null || true)" ]; then
+    echo "Directory already exists and is not a git repo: ${ws_dir}" >&2
+    exit 1
+  fi
+
+  if [[ "$repo_spec" == https://* || "$repo_spec" == git@* ]]; then
+    run_as_user 'git clone -- "$1" "$2"' "$repo_spec" "$ws_dir"
+  else
+    run_as_user 'gh repo clone -- "$1" "$2"' "$repo_spec" "$ws_dir"
+  fi
+  echo "OK cloned ${repo_spec} into ${ws_dir}"
+}
+
+cmd_workspace_run_installer() {
+  local installer="${USER_HOME}/Workspace/install.sh"
+  if [ ! -f "$installer" ] || [ -L "$installer" ]; then
+    echo "No safe install.sh found at ${installer}" >&2
+    exit 1
+  fi
+  run_as_user 'cd "$HOME/Workspace" && bash ./install.sh'
+  echo "OK Workspace installer completed"
+}
+
+cmd_skillshare_sync() {
+  local ws_dir="${USER_HOME}/Workspace"
+  run_as_user '
+    command -v skillshare >/dev/null 2>&1 || { echo "skillshare not installed" >&2; exit 1; }
+    ws="$1"
+    if [ -d "$ws/skills" ]; then
+      skillshare init --source "$ws/skills" >/dev/null 2>&1 || true
+    elif [ -d "$ws" ]; then
+      skillshare init --source "$ws" >/dev/null 2>&1 || true
+    fi
+    skillshare sync
+  ' "$ws_dir"
+  echo "OK skillshare synced for ${TARGET_USER}"
+}
+
+case "$CMD" in
+  foundation)              cmd_foundation ;;
+  guardrails)              cmd_guardrails ;;
+  install)                 cmd_install "${1:-}" ;;
+  workspace-clone)         cmd_workspace_clone "${1:-}" ;;
+  workspace-run-installer) cmd_workspace_run_installer ;;
+  skillshare-sync)         cmd_skillshare_sync ;;
+  *) echo "Unknown command: ${CMD}" >&2; exit 1 ;;
+esac

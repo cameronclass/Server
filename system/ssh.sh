@@ -169,21 +169,22 @@ cmd_provision() {
 cmd_verify_session() {
   local username="${1:-}" client_ip="${2:-}" client_port="${3:-}" since_ts="${4:-0}"
   validate_username "$username"
-  [[ -n "$client_ip" && "$client_port" =~ ^[0-9]+$ && "$since_ts" =~ ^[0-9]+$ ]] || {
+  [[ "$client_ip" =~ ^[0-9a-fA-F.:]+$ && "$client_port" =~ ^[0-9]+$ && "$since_ts" =~ ^[0-9]+$ ]] || {
     echo "Usage: verify-session <user> <client_ip> <client_port> [since_epoch]" >&2
     exit 1
   }
 
-  local needle="Accepted publickey for ${username} from ${client_ip} port ${client_port} "
+  local ip_escaped="${client_ip//./\\.}"
+  local pattern="^Accepted publickey for ${username} from ${ip_escaped} port ${client_port} ssh2"
   if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    local jargs=(--no-pager -t sshd)
+    local jargs=(--no-pager -o cat _UID=0 _COMM=sshd)
     [ "$since_ts" -gt 0 ] && jargs+=(--since "@${since_ts}")
-    if journalctl "${jargs[@]}" 2>/dev/null | grep -Fq -- "$needle"; then
+    if journalctl "${jargs[@]}" 2>/dev/null | grep -Eq -- "$pattern"; then
       echo "VERIFIED_PUBLICKEY journal"
       return 0
     fi
   fi
-  if [ -r /var/log/auth.log ] && grep -Fq -- "$needle" /var/log/auth.log; then
+  if [ -r /var/log/auth.log ] && grep -Eq -- "sshd\\[[0-9]+\\]: Accepted publickey for ${username} from ${ip_escaped} port ${client_port} ssh2" /var/log/auth.log; then
     echo "VERIFIED_PUBLICKEY auth.log"
     return 0
   fi
@@ -199,16 +200,16 @@ cmd_verify_recent() {
     exit 1
   }
 
-  local needle="Accepted publickey for ${username} from "
+  local pattern="^Accepted publickey for ${username} from [0-9a-fA-F.:]+ port [0-9]+ ssh2"
   if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    local jargs=(--no-pager -t sshd)
+    local jargs=(--no-pager -o cat _UID=0 _COMM=sshd)
     [ "$since_ts" -gt 0 ] && jargs+=(--since "@${since_ts}")
-    if journalctl "${jargs[@]}" 2>/dev/null | grep -Fq -- "$needle"; then
+    if journalctl "${jargs[@]}" 2>/dev/null | grep -Eq -- "$pattern"; then
       echo "VERIFIED_PUBLICKEY journal"
       return 0
     fi
   fi
-  if [ -r /var/log/auth.log ] && tail -n 200 /var/log/auth.log | grep -Fq -- "$needle"; then
+  if [ -r /var/log/auth.log ] && tail -n 200 /var/log/auth.log | grep -Eq -- "sshd\\[[0-9]+\\]: Accepted publickey for ${username} from [0-9a-fA-F.:]+ port [0-9]+ ssh2"; then
     echo "VERIFIED_PUBLICKEY auth.log"
     return 0
   fi

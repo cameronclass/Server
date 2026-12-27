@@ -60,11 +60,15 @@ for SSH_PORT in $SSH_PORTS; do
   [[ "$SSH_PORT" =~ ^[0-9]+$ ]] && ((SSH_PORT >= 1 && SSH_PORT <= 65535)) || { echo "Invalid SSH port: ${SSH_PORT}" >&2; exit 1; }
 done
 
-# Read active profiles and ports from .env if present
+# Read active profiles and ports from DATA_DIR/.env if present
+DATA_DIR="${SERVERUP_DATA_DIR:-$(python3 "${ROOT_DIR}/cli/state.py" --resolve-data-dir "$ROOT_DIR" 2>/dev/null || printf '%s' "$ROOT_DIR")}"
+ENV_FILE="${SERVER_ENV_FILE:-${DATA_DIR}/.env}"
+[ -f "$ENV_FILE" ] || ENV_FILE="${ROOT_DIR}/.env"
+
 get_env_val() {
   local val=""
-  if [ -f .env ]; then
-    val=$(sed -n "s/^${1}=//p" .env | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)
+  if [ -f "$ENV_FILE" ]; then
+    val=$(sed -n "s/^${1}=//p" "$ENV_FILE" | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)
   fi
   printf '%s' "${val:-$2}"
 }
@@ -148,9 +152,11 @@ done
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null
-apt-get install -y \
-  sudo ufw nano curl wget git htop ca-certificates gnupg lsb-release \
-  age certbot python3 apache2-utils unattended-upgrades >/dev/null
+BASE_PKGS=(sudo ufw nano curl wget git ca-certificates gnupg lsb-release python3 unattended-upgrades)
+has_profile openship && BASE_PKGS+=(certbot)
+has_profile sso && BASE_PKGS+=(apache2-utils)
+has_profile backup-cli && BASE_PKGS+=(age)
+apt-get install -y "${BASE_PKGS[@]}" >/dev/null
 
 if apt-get install -y zram-tools >/dev/null 2>&1; then
   cat > /etc/default/zramswap <<'EOF'
@@ -203,8 +209,10 @@ if command -v reaction >/dev/null 2>&1 || install_reaction >/dev/null 2>&1; then
   cat > "$REACTION_TMP" <<'EOF'
 start:
   - ['sh', '-c', 'iptables -w -N reaction 2>/dev/null || iptables -w -F reaction']
+  - ['sh', '-c', 'iptables -w -A reaction -i lo -j RETURN']
   - ['sh', '-c', 'iptables -w -C INPUT -j reaction 2>/dev/null || iptables -w -I INPUT -j reaction']
   - ['sh', '-c', 'ip6tables -w -N reaction 2>/dev/null || ip6tables -w -F reaction || true']
+  - ['sh', '-c', 'ip6tables -w -A reaction -i lo -j RETURN || true']
   - ['sh', '-c', 'ip6tables -w -C INPUT -j reaction 2>/dev/null || ip6tables -w -I INPUT -j reaction || true']
 stop:
   - ['sh', '-c', 'iptables -w -D INPUT -j reaction 2>/dev/null || true']
@@ -220,15 +228,14 @@ patterns:
     regex: '(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}'
 streams:
   ssh:
-    cmd: ['journalctl', '-n0', '-f', '-t', 'sshd']
+    cmd: ['journalctl', '-n0', '-f', '-o', 'cat', '_UID=0', '_COMM=sshd']
     filters:
       failedlogin_v4:
         regex:
-          - 'authentication failure;.*rhost=<ipv4>'
-          - 'Failed (?:password|publickey) for .* from <ipv4>'
-          - 'Invalid user .* from <ipv4>'
-          - 'Connection closed by (?:authenticating|invalid) user .* <ipv4>'
-          - 'Disconnected from (?:authenticating|invalid) user .* <ipv4>'
+          - '^Failed (?:password|publickey) for (?:invalid user )?.* from <ipv4> port [0-9]+(?: ssh2)?$'
+          - '^Invalid user .* from <ipv4> port [0-9]+$'
+          - '^Connection closed by (?:authenticating|invalid) user .* <ipv4> port [0-9]+(?: \[preauth\])?$'
+          - '^Disconnected from (?:authenticating|invalid) user .* <ipv4> port [0-9]+(?: \[preauth\])?$'
         retry: 5
         retryperiod: 10m
         actions:
@@ -239,11 +246,10 @@ streams:
             cmd: ['iptables', '-w', '-D', 'reaction', '-s', '<ipv4>', '-j', 'DROP']
       failedlogin_v6:
         regex:
-          - 'authentication failure;.*rhost=<ipv6>'
-          - 'Failed (?:password|publickey) for .* from <ipv6>'
-          - 'Invalid user .* from <ipv6>'
-          - 'Connection closed by (?:authenticating|invalid) user .* <ipv6>'
-          - 'Disconnected from (?:authenticating|invalid) user .* <ipv6>'
+          - '^Failed (?:password|publickey) for (?:invalid user )?.* from <ipv6> port [0-9]+(?: ssh2)?$'
+          - '^Invalid user .* from <ipv6> port [0-9]+$'
+          - '^Connection closed by (?:authenticating|invalid) user .* <ipv6> port [0-9]+(?: \[preauth\])?$'
+          - '^Disconnected from (?:authenticating|invalid) user .* <ipv6> port [0-9]+(?: \[preauth\])?$'
         retry: 5
         retryperiod: 10m
         actions:
