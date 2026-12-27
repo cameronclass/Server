@@ -30,7 +30,7 @@ class BootstrapTests(unittest.TestCase):
     def test_failed_ssh_discovery_cannot_reach_firewall(self):
         block = HARDEN[HARDEN.index('sshd -t'):HARDEN.index('# Read active profiles')]
         for mock in ['sshd() { return 1; }', 'sshd() { return 0; }', "sshd() { [ \"$1\" != -T ] || echo 'port 70000'; }"]:
-            result = bash('ss() { return 0; }\nSSH_CONNECTION=""\n' + mock + '\n' + block + '\necho MUTATION_REACHED')
+            result = bash('systemctl() { return 1; }\nss() { return 0; }\nSSH_CONNECTION=""\n' + mock + '\n' + block + '\necho MUTATION_REACHED')
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('MUTATION_REACHED', result.stdout)
 
@@ -38,6 +38,7 @@ class BootstrapTests(unittest.TestCase):
         block = HARDEN[HARDEN.index('sshd -t'):HARDEN.index('# Read active profiles')]
         port_line = next(line for line in HARDEN.splitlines() if line.startswith('port = $('))
         result = bash(
+            'systemctl() { return 1; }\n'
             'ss() { return 0; }\n'
             'SSH_CONNECTION="203.0.113.5 55000 198.51.100.1 2299"\n'
             "sshd() { [ \"$1\" != -T ] || printf 'port 2222\\n'; }\n"
