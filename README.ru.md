@@ -6,11 +6,13 @@
 
 ## Старт прямо на новом сервере
 
-Зайди на VPS под `root` и выполни одну команду:
+Зайди на VPS под `root` и выполни:
 
 ```bash
-apt-get update && apt-get install -y git python3 curl ca-certificates && git clone https://github.com/cameronclass/Server.git /opt/serverup && /opt/serverup/install.sh && serverup
+curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | sudo bash
 ```
+
+*(Если на голом образе нет `curl`, сначала выполни `apt update && apt install -y curl`. Остальное — `git`, `python3`, сертификаты — скрипт поставит сам и сразу откроет мастер.)*
 
 Дальше иди по экранам мастера:
 1. Выбери язык (`Русский` / `English`).
@@ -32,8 +34,7 @@ sudo serverup
 Поставь `serverup` один раз на Mac или Linux:
 
 ```bash
-git clone https://github.com/cameronclass/Server.git serverup && cd serverup && ./install.sh
-serverup
+curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | bash
 ```
 
 Выбери `+ Настроить новый сервер`. Программа сама создаст `admin`, заберёт твои публичные SSH-ключи из GitHub, проверит живой вход по логам, отключит `root` и пароли и откроет мастер на новом VPS. Список серверов хранится у тебя на компьютере.

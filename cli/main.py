@@ -117,7 +117,7 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
 
     while True:
         subtitle = _server_status_line(repo_root)
-        ui.intro(f"{APP_NAME} · VPS", subtitle)
+        ui.intro(f"{APP_NAME} v{VERSION}", subtitle, clear=True)
 
         profiles = set(active_profiles(repo_root / ".env"))
         opts: list[tuple[str, str]] = [
@@ -167,7 +167,7 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
         except KeyboardInterrupt:
             ui.warn(t("cancel"))
         except Exception as exc:
-            ui.err(str(exc))
+            ui.error_box(t("err_title"), str(exc))
         ui.pause()
 
 

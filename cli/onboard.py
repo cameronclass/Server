@@ -94,7 +94,7 @@ def _local_ssh_setup(repo_root: Path) -> None:
             return
         ui.ok(t("rem_keys_found", count=len(keys), gh=gh))
     except Exception as exc:
-        ui.err(str(exc))
+        ui.error_box(t("err_title"), str(exc))
         return
 
     with ui.Spinner(t("rem_provisioning", user=user)):
@@ -165,34 +165,33 @@ def run_onboard(repo_root: Path = REPO_ROOT, preset: str | None = None, non_inte
     env_path = ensure_env_file(repo_root)
     cur_env = read_env(env_path)
     want_tailscale = False
+    trail = [t("trail_ssh"), t("trail_stack"), t("trail_domain"), t("trail_apply")]
 
     if not non_interactive:
         ram_mb = detect_ram_mb()
         subtitle = f"{ram_mb} MB RAM" if ram_mb > 0 else ""
-        ui.intro(t("ob_title"), subtitle)
+        ui.intro(t("ob_title"), subtitle, clear=True)
+
+        ui.progress_trail(trail, 0)
         _local_ssh_setup(repo_root)
+
+        print(ui.bar())
+        ui.progress_trail(trail, 1)
 
         low_ram = 0 < ram_mb < 3000
         if low_ram:
             ui.warn(t("ob_low_ram", ram=ram_mb))
 
-        # Step 1: Preset or custom modules
+        # Step 1: Preset or custom modules (2-line options with calm dim hints)
+        opt_app = ("app", t("preset_app_title"), t("preset_app_hint"))
+        opt_lite = ("lite", t("preset_lite_title"), t("preset_lite_hint"))
+        opt_base = ("base", t("preset_base_title"), t("preset_base_hint"))
+        opt_full = ("full", t("preset_full_title"), t("preset_full_hint"))
+        opt_custom = ("custom", t("preset_custom_title"), t("preset_custom_hint"))
         preset_options = (
-            [
-                ("lite", t("preset_lite")),
-                ("base", t("preset_base")),
-                ("app", t("preset_app")),
-                ("full", t("preset_full")),
-                ("custom", t("preset_custom")),
-            ]
+            [opt_lite, opt_base, opt_app, opt_full, opt_custom]
             if low_ram
-            else [
-                ("app", t("preset_app")),
-                ("lite", t("preset_lite")),
-                ("base", t("preset_base")),
-                ("full", t("preset_full")),
-                ("custom", t("preset_custom")),
-            ]
+            else [opt_app, opt_lite, opt_base, opt_full, opt_custom]
         )
         chosen_preset = preset or ui.select(t("ob_step_preset"), preset_options, default=0)
 
@@ -200,11 +199,10 @@ def run_onboard(repo_root: Path = REPO_ROOT, preset: str | None = None, non_inte
             lang = get_lang()
             opts = [(k, ru if lang == "ru" else en) for k, en, ru in ALL_MODULES]
             default_sel = PRESETS["lite"] if low_ram else PRESETS["app"]
-            profiles = normalize_profiles(ui.multiselect(t("preset_custom"), opts, selected=default_sel))
+            profiles = normalize_profiles(ui.multiselect(t("preset_custom_title"), opts, selected=default_sel))
         else:
             profiles = list(PRESETS.get(chosen_preset or "app", PRESETS["app"]))
 
-            # Step 2: Optional add-ons
             addon_opts = [
                 ("tailscale", t("addon_tailscale")),
                 ("wg-easy", t("addon_wg")),
@@ -223,17 +221,19 @@ def run_onboard(repo_root: Path = REPO_ROOT, preset: str | None = None, non_inte
                 picked_addons.remove("tailscale")
             profiles = normalize_profiles(profiles + picked_addons)
 
-        # Step 3: Browser access / domain (only if openship is active)
+        # Step 2: Browser access / domain (only if openship is active)
         domain = ""
         acme_email = cur_env.get("ACME_EMAIL", "")
         if "openship" in profiles:
+            print(ui.bar())
+            ui.progress_trail(trail, 2)
             pub_ip = detect_public_ipv4()
             temp_dom = ip_to_sslip(pub_ip) if pub_ip else ""
 
-            dom_opts: list[tuple[str, str]] = []
+            dom_opts: list[tuple[str, str, str]] = []
             if temp_dom:
-                dom_opts.append(("temp", t("dom_temp", temp=temp_dom)))
-            dom_opts.append(("custom", t("dom_custom")))
+                dom_opts.append(("temp", t("dom_temp_title", temp=temp_dom), t("dom_temp_hint")))
+            dom_opts.append(("custom", t("dom_custom_title"), t("dom_custom_hint", ip=pub_ip or "VPS_IP")))
 
             dom_choice = ui.select(t("ob_step_domain"), dom_opts, default=0)
             if dom_choice == "temp" and temp_dom:
@@ -262,6 +262,22 @@ def run_onboard(repo_root: Path = REPO_ROOT, preset: str | None = None, non_inte
             acme_email = ui.prompt_text(t("ob_email_prompt"), default=default_email)
 
         tz = ui.prompt_text(t("ob_tz_prompt"), default=cur_env.get("TZ") or _detect_system_tz())
+
+        # Pre-apply Plan Summary Card
+        print(ui.bar())
+        ui.progress_trail(trail, 3)
+        plan_lines = [
+            f"{t('plan_preset')}:   {chosen_preset}",
+            f"{t('plan_modules')}:  {', '.join(profiles) if profiles else 'base (OS + Docker)'}",
+            f"{t('plan_domain')}:   {domain or '—'}",
+            f"{t('plan_tz')}:  {tz}",
+        ]
+        if want_tailscale:
+            plan_lines.append("+ Tailscale")
+        ui.note_box(t("plan_title"), plan_lines)
+        if not ui.confirm(t("plan_confirm"), default=True):
+            ui.warn(t("cancel"))
+            return 0
     else:
         profiles = list(PRESETS.get(preset or "app", PRESETS["app"]))
         domain = cur_env.get("SERVER_DOMAIN", "")
@@ -270,43 +286,55 @@ def run_onboard(repo_root: Path = REPO_ROOT, preset: str | None = None, non_inte
         acme_email = cur_env.get("ACME_EMAIL", f"admin@{domain}" if domain else "admin@example.com")
         tz = cur_env.get("TZ", "UTC")
 
-    # Apply everything cleanly
-    ui.step_header(t("ob_applying"))
-    with ui.Spinner(t("ob_step_secrets")):
-        updates = {
-            "COMPOSE_PROFILES": ",".join(profiles),
-            "SERVER_DOMAIN": domain,
-            "ACME_EMAIL": acme_email or "admin@example.com",
-            "TZ": tz,
-        }
-        set_env_vars(env_path, updates)
-        ensure_secrets(env_path)
+    # Apply everything cleanly with numbered step counters
+    total_steps = 3 + (1 if "sso" in profiles else 0) + (1 if profiles else 0) + (1 if ("openship" in profiles and domain) else 0)
+    cur_step = 0
 
-    with ui.Spinner(t("ob_step_harden")):
-        run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, capture=True)
+    def step_label(msg: str) -> str:
+        nonlocal cur_step
+        cur_step += 1
+        return f"[{cur_step}/{total_steps}] {msg}"
 
-    if "sso" in profiles:
-        with ui.Spinner(t("ob_step_admin_pass")):
-            ensure_tinyauth_password(repo_root)
+    try:
+        with ui.Spinner(step_label(t("ob_step_secrets"))):
+            set_env_vars(env_path, {
+                "COMPOSE_PROFILES": ",".join(profiles),
+                "SERVER_DOMAIN": domain,
+                "ACME_EMAIL": acme_email or "admin@example.com",
+                "TZ": tz,
+            })
+            ensure_secrets(env_path)
 
-    with ui.Spinner(t("ob_step_docker")):
-        run_cmd(["bash", str(repo_root / "system/docker.sh")], cwd=repo_root, capture=True)
+        with ui.Spinner(step_label(t("ob_step_harden"))):
+            run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, capture=True)
 
-    if profiles:
-        with ui.Spinner(t("ob_step_compose")):
-            compose_up(repo_root, wait=True)
+        if "sso" in profiles:
+            with ui.Spinner(step_label(t("ob_step_admin_pass"))):
+                ensure_tinyauth_password(repo_root)
 
-    if "openship" in profiles and domain:
-        try:
-            with ui.Spinner(t("ob_step_routes")):
-                run_cmd(["bash", str(repo_root / "system/routes.sh")], cwd=repo_root, capture=True)
-        except subprocess.CalledProcessError:
-            ui.warn(t("ob_routes_warn"))
+        with ui.Spinner(step_label(t("ob_step_docker"))):
+            run_cmd(["bash", str(repo_root / "system/docker.sh")], cwd=repo_root, capture=True)
 
-    if want_tailscale:
-        ui.step_header(t("ob_step_tailscale"))
-        install_tailscale()
+        if profiles:
+            with ui.Spinner(step_label(t("ob_step_compose"))):
+                compose_up(repo_root, wait=True)
 
+        if "openship" in profiles and domain:
+            try:
+                with ui.Spinner(step_label(t("ob_step_routes"))):
+                    run_cmd(["bash", str(repo_root / "system/routes.sh")], cwd=repo_root, capture=True)
+            except Exception as exc:
+                ui.warn(t("ob_routes_warn"))
+                ui.dim(str(exc).splitlines()[-1] if str(exc) else "")
+
+        if want_tailscale:
+            ui.step_header(t("ob_step_tailscale"))
+            install_tailscale()
+    except Exception as exc:
+        ui.error_box(t("err_title"), str(exc))
+        return 1
+
+    print(ui.bar())
     ui.step_header(t("ob_step_doctor"))
     run_doctor(repo_root)
 

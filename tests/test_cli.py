@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from cli import i18n, state, actions, remote  # noqa: E402
+from cli import i18n, state, actions, remote, ui  # noqa: E402
 
 
 class CliUnitTests(unittest.TestCase):
@@ -123,6 +123,11 @@ class CliUnitTests(unittest.TestCase):
             self.assertIn("compose.yml", names)
             for forbidden in (".env", ".age-identity", ".git", "credentials", "backups"):
                 self.assertFalse(any(n == forbidden or n.startswith(forbidden + "/") for n in names), f"Leaked {forbidden}")
+
+    def test_ui_unpack_and_ansi_visible_len(self):
+        self.assertEqual(ui._unpack_option(("a", "Title")), ("a", "Title", ""))
+        self.assertEqual(ui._unpack_option(("a", "Title", "Hint")), ("a", "Title", "Hint"))
+        self.assertEqual(ui._visible_len("\033[36mhello\033[0m"), 5)
 
 
 if __name__ == "__main__":

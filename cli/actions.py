@@ -50,15 +50,19 @@ def require_root() -> bool:
 
 def run_cmd(cmd: list[str], *, cwd: Path | None = None, check: bool = True, capture: bool = False,
             env: dict[str, str] | None = None, timeout: int | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    res = subprocess.run(
         cmd,
         cwd=str(cwd) if cwd else None,
-        check=check,
+        check=False,
         capture_output=capture,
         text=True,
         env=env,
         timeout=timeout,
     )
+    if check and res.returncode != 0:
+        detail = (res.stderr or "").strip() or (res.stdout or "").strip() or f"Exit code {res.returncode}: {' '.join(cmd[:3])}"
+        raise RuntimeError(detail)
+    return res
 
 
 def detect_public_ipv4() -> str:

@@ -6,11 +6,13 @@ Sets up a fresh Ubuntu 22.04/24.04 or Debian 12/13 VPS in 5 minutes from one int
 
 ## Start directly on a new VPS
 
-Log in as `root` and run one command:
+Log in as `root` and run:
 
 ```bash
-apt-get update && apt-get install -y git python3 curl ca-certificates && git clone https://github.com/cameronclass/Server.git /opt/serverup && /opt/serverup/install.sh && serverup
+curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | sudo bash
 ```
+
+*(Minimal image without `curl`? Run `apt update && apt install -y curl` first. The installer handles `git`, `python3`, and `ca-certificates` automatically and opens the wizard right away.)*
 
 Follow the wizard screens:
 1. Pick a language (`English` / `Русский`).
@@ -32,8 +34,7 @@ sudo serverup
 Install `serverup` once on macOS or Linux:
 
 ```bash
-git clone https://github.com/cameronclass/Server.git serverup && cd serverup && ./install.sh
-serverup
+curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | bash
 ```
 
 Pick `+ Set up a new server`. The CLI creates `admin`, imports your public keys from GitHub, proves key login in server logs, disables `root` and passwords, uploads `/opt/serverup`, and opens the wizard on the VPS.

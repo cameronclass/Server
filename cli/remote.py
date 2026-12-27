@@ -280,7 +280,7 @@ def run_pc_dashboard(repo_root: Path = REPO_ROOT, local_onboard_cb=None) -> int:
     while True:
         cfg = load_user_config()
         servers = cfg.get("servers", [])
-        ui.intro(t("pc_title"))
+        ui.intro(t("pc_title"), clear=True)
         if servers:
             ui.info(t("pc_servers_heading"))
             for s in servers:
@@ -326,5 +326,5 @@ def run_pc_dashboard(repo_root: Path = REPO_ROOT, local_onboard_cb=None) -> int:
         except KeyboardInterrupt:
             ui.warn(t("cancel"))
         except Exception as exc:
-            ui.err(str(exc))
+            ui.error_box(t("err_title"), str(exc))
             ui.pause()
