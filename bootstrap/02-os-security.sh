@@ -25,6 +25,7 @@ for dependency in systemctl sshd ss openssl; do
   command -v "$dependency" >/dev/null || { echo "Missing prerequisite: $dependency" >&2; exit 1; }
 done
 
+install -d -m 0755 /run/sshd
 sshd -t
 SSH_CONFIG=$(sshd -T) || { echo 'Cannot read SSH configuration.' >&2; exit 1; }
 SSH_PORTS=$(awk '$1 == "port" {print $2}' <<< "$SSH_CONFIG")
@@ -33,17 +34,41 @@ for SSH_PORT in $SSH_PORTS; do
   [[ "$SSH_PORT" =~ ^[0-9]+$ ]] && ((SSH_PORT >= 1 && SSH_PORT <= 65535)) || { echo 'Invalid SSH port.' >&2; exit 1; }
 done
 
-# Read active profiles and timezone from .env if present
-SERVER_TZ="Europe/Moscow"
-ACTIVE_PROFILES=""
-WG_UDP_PORT="51820"
-if [ -f .env ]; then
-  SERVER_TZ=$(sed -n 's/^TZ=//p' .env | tail -n 1 || true)
-  SERVER_TZ=${SERVER_TZ:-Europe/Moscow}
-  ACTIVE_PROFILES=$(sed -n 's/^COMPOSE_PROFILES=//p' .env | tail -n 1 || true)
-  WG_UDP_PORT=$(sed -n 's/^WG_EASY_UDP_PORT=//p' .env | tail -n 1 || true)
-  WG_UDP_PORT=${WG_UDP_PORT:-51820}
+# Read active profiles and ports from .env if present
+# Also include any systemd ssh.socket ListenStream ports on Ubuntu 24.04+
+if [ -d /run/systemd/system ] && systemctl is-active --quiet ssh.socket 2>/dev/null; then
+  SOCKET_PORTS=$(systemctl show ssh.socket -p Listen --value 2>/dev/null | grep -oE ':[0-9]+ \(Stream\)' | grep -oE '[0-9]+' || true)
+  for sp in $SOCKET_PORTS; do
+    if [[ "$sp" =~ ^[0-9]+$ ]] && ((sp >= 1 && sp <= 65535)) && ! grep -Fxq "$sp" <<< "$SSH_PORTS"; then
+      SSH_PORTS="${SSH_PORTS}"$'\n'"${sp}"
+    fi
+  done
 fi
+
+get_env_val() {
+  local val=""
+  if [ -f .env ]; then
+    val=$(sed -n "s/^${1}=//p" .env | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)
+  fi
+  printf '%s' "${val:-$2}"
+}
+
+validate_port() {
+  [[ "$1" =~ ^[0-9]+$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535)) || { echo "Invalid port: $1" >&2; exit 1; }
+}
+
+SERVER_TZ=$(get_env_val TZ "Europe/Moscow")
+ACTIVE_PROFILES=$(get_env_val COMPOSE_PROFILES "")
+WG_UDP_PORT=$(get_env_val WG_EASY_UDP_PORT "51820")
+MAIL_SMTP_PORT=$(get_env_val MAIL_SMTP_PORT "25")
+MAIL_SMTPS_PORT=$(get_env_val MAIL_SMTPS_PORT "465")
+MAIL_SUBMISSION_PORT=$(get_env_val MAIL_SUBMISSION_PORT "587")
+MAIL_IMAPS_PORT=$(get_env_val MAIL_IMAPS_PORT "993")
+MAIL_SIEVE_PORT=$(get_env_val MAIL_SIEVE_PORT "4190")
+
+for p in "$WG_UDP_PORT" "$MAIL_SMTP_PORT" "$MAIL_SMTPS_PORT" "$MAIL_SUBMISSION_PORT" "$MAIL_IMAPS_PORT" "$MAIL_SIEVE_PORT"; do
+  validate_port "$p"
+done
 
 has_profile() {
   case ",${ACTIVE_PROFILES}," in
@@ -63,11 +88,12 @@ root hard nofile 65536
 EOF
 
 echo "🛡️ [2/5] Kernel hardening (sysctl), zram & 2GB swap..."
+# Loose rp_filter (=2) prevents asymmetric packet drops on multi-NIC cloud VPCs & VPNs
 cat > /etc/sysctl.d/99-server-hardening.conf <<'EOF'
 net.ipv4.tcp_syncookies = 1
 net.ipv4.tcp_max_syn_backlog = 2048
-net.ipv4.conf.all.rp_filter = 1
-net.ipv4.conf.default.rp_filter = 1
+net.ipv4.conf.all.rp_filter = 2
+net.ipv4.conf.default.rp_filter = 2
 vm.swappiness = 15
 vm.vfs_cache_pressure = 50
 EOF
@@ -83,9 +109,9 @@ if [ "${SWAP_SIZE_KB:-0}" -lt 1500000 ]; then
     fi
     chmod 600 /swapfile
     mkswap /swapfile >/dev/null
-    swapon /swapfile
+    swapon -p 10 /swapfile
     grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw,pri=10 0 0' >> /etc/fstab
-    echo "✅ 2GB /swapfile enabled."
+    echo "✅ 2GB /swapfile enabled (priority 10)."
   else
     echo "ℹ️ /swapfile already exists; leaving unchanged."
   fi
@@ -103,15 +129,17 @@ apt-get install -y \
   sudo ufw nano curl wget git htop ca-certificates gnupg lsb-release \
   age certbot python3 unattended-upgrades
 
-# Enable zram (compressed in-RAM swap, higher priority than disk swap) when kernel supports it
+# Enable zram (35% compressed in-RAM swap, higher priority than disk swap) and
+# restart zramswap so our zstd/35% config replaces dpkg's ~256MB default immediately
 if apt-get install -y zram-tools >/dev/null 2>&1; then
   cat > /etc/default/zramswap <<'EOF'
 ALGO=zstd
-PERCENT=50
+PERCENT=35
 PRIORITY=100
 EOF
-  systemctl enable --now zramswap >/dev/null 2>&1 || true
-  echo "✅ zram compressed swap configured."
+  systemctl enable zramswap >/dev/null 2>&1 || true
+  systemctl restart zramswap >/dev/null 2>&1 || true
+  echo "✅ zram compressed swap (zstd, 35%, priority 100) active."
 fi
 
 if [ ! -f /etc/apt/apt.conf.d/20auto-upgrades ]; then
@@ -124,55 +152,98 @@ systemctl enable --now unattended-upgrades
 
 echo "🦀 [4/5] Installing intrusion prevention (Reaction Rust, fallback to Fail2Ban)..."
 install_reaction() {
-  mkdir -p /usr/share/keyrings
-  curl -fsSL --connect-timeout 10 --max-time 30 https://azlux.fr/repo.gpg -o /usr/share/keyrings/azlux-archive-keyring.gpg
-  cat > /etc/apt/sources.list.d/azlux.sources <<'EOF'
+  mkdir -p /usr/share/keyrings &&
+  curl -fsSL --connect-timeout 10 --max-time 30 https://azlux.fr/repo.gpg -o /usr/share/keyrings/azlux-archive-keyring.gpg &&
+  cat > /etc/apt/preferences.d/azlux.pref <<'PREF' &&
+Package: *
+Pin: origin packages.azlux.fr
+Pin-Priority: 100
+
+Package: reaction
+Pin: origin packages.azlux.fr
+Pin-Priority: 500
+PREF
+  cat > /etc/apt/sources.list.d/azlux.sources <<'SRC' &&
 Types: deb
 URIs: https://packages.azlux.fr/debian/
 Suites: stable
 Components: main
 Signed-By: /usr/share/keyrings/azlux-archive-keyring.gpg
-EOF
-  apt-get update -y
-  apt-get install -y reaction
+SRC
+  apt-get update -y &&
+  apt-get install -y reaction || {
+    rm -f /etc/apt/sources.list.d/azlux.sources /etc/apt/preferences.d/azlux.pref /usr/share/keyrings/azlux-archive-keyring.gpg
+    return 1
+  }
 }
 
 if command -v reaction >/dev/null 2>&1 || install_reaction >/dev/null 2>&1; then
   mkdir -p /etc/reaction
-  cat > /etc/reaction/config.yml <<'EOF'
+  REACTION_TMP=$(mktemp)
+  cat > "$REACTION_TMP" <<'EOF'
 start:
   - ['sh', '-c', 'iptables -w -N reaction 2>/dev/null || iptables -w -F reaction']
   - ['sh', '-c', 'iptables -w -C INPUT -j reaction 2>/dev/null || iptables -w -I INPUT -j reaction']
+  - ['sh', '-c', 'ip6tables -w -N reaction 2>/dev/null || ip6tables -w -F reaction || true']
+  - ['sh', '-c', 'ip6tables -w -C INPUT -j reaction 2>/dev/null || ip6tables -w -I INPUT -j reaction || true']
 stop:
   - ['sh', '-c', 'iptables -w -D INPUT -j reaction 2>/dev/null || true']
   - ['sh', '-c', 'iptables -w -F reaction 2>/dev/null || true']
   - ['sh', '-c', 'iptables -w -X reaction 2>/dev/null || true']
+  - ['sh', '-c', 'ip6tables -w -D INPUT -j reaction 2>/dev/null || true']
+  - ['sh', '-c', 'ip6tables -w -F reaction 2>/dev/null || true']
+  - ['sh', '-c', 'ip6tables -w -X reaction 2>/dev/null || true']
 patterns:
-  ip:
+  ipv4:
     regex: '(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)'
+  ipv6:
+    regex: '(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}'
 streams:
   ssh:
-    cmd: ['journalctl', '-n0', '-fu', 'ssh.service']
+    cmd: ['journalctl', '-n0', '-f', '-t', 'sshd']
     filters:
-      failedlogin:
+      failedlogin_v4:
         regex:
-          - 'authentication failure;.*rhost=<ip>'
-          - 'Failed password for .* from <ip>'
-          - 'Connection closed by authenticating user .* <ip>'
+          - 'authentication failure;.*rhost=<ipv4>'
+          - 'Failed (?:password|publickey) for .* from <ipv4>'
+          - 'Invalid user .* from <ipv4>'
+          - 'Connection closed by (?:authenticating|invalid) user .* <ipv4>'
+          - 'Disconnected from (?:authenticating|invalid) user .* <ipv4>'
         retry: 5
         retryperiod: 10m
         actions:
           ban:
-            cmd: ['iptables', '-w', '-A', 'reaction', '-s', '<ip>', '-j', 'DROP']
+            cmd: ['iptables', '-w', '-A', 'reaction', '-s', '<ipv4>', '-j', 'DROP']
           unban:
             after: 1h
-            cmd: ['iptables', '-w', '-D', 'reaction', '-s', '<ip>', '-j', 'DROP']
+            cmd: ['iptables', '-w', '-D', 'reaction', '-s', '<ipv4>', '-j', 'DROP']
+      failedlogin_v6:
+        regex:
+          - 'authentication failure;.*rhost=<ipv6>'
+          - 'Failed (?:password|publickey) for .* from <ipv6>'
+          - 'Invalid user .* from <ipv6>'
+          - 'Connection closed by (?:authenticating|invalid) user .* <ipv6>'
+          - 'Disconnected from (?:authenticating|invalid) user .* <ipv6>'
+        retry: 5
+        retryperiod: 10m
+        actions:
+          ban:
+            cmd: ['sh', '-c', 'ip6tables -w -A reaction -s "$1" -j DROP || true', 'sh', '<ipv6>']
+          unban:
+            after: 1h
+            cmd: ['sh', '-c', 'ip6tables -w -D reaction -s "$1" -j DROP || true', 'sh', '<ipv6>']
 EOF
   systemctl enable reaction
-  systemctl restart reaction
+  if ! [ -f /etc/reaction/config.yml ] || ! cmp -s "$REACTION_TMP" /etc/reaction/config.yml; then
+    install -m 644 "$REACTION_TMP" /etc/reaction/config.yml
+    systemctl restart reaction
+  elif ! systemctl is-active --quiet reaction; then
+    systemctl restart reaction
+  fi
+  rm -f "$REACTION_TMP"
   sleep 1
   systemctl is-active --quiet reaction
-  echo "✅ Reaction (Rust IPS, ~6 MiB RAM) active."
+  echo "✅ Reaction (Rust IPS, ~6 MiB RAM, IPv4 + IPv6) active."
 else
   echo "⚠️ Reaction APT mirror unavailable; falling back to Fail2Ban."
   apt-get install -y fail2ban python3-systemd
@@ -208,48 +279,59 @@ ufw allow 443/tcp comment 'HTTPS'
 ufw allow 443/udp comment 'HTTP/3 QUIC'
 
 if has_profile mail; then
-  ufw allow 25/tcp comment 'SMTP'
-  ufw allow 465/tcp comment 'SMTPS'
-  ufw allow 587/tcp comment 'Submission'
-  ufw allow 993/tcp comment 'IMAPS'
-  ufw allow 4190/tcp comment 'ManageSieve'
+  ufw allow "${MAIL_SMTP_PORT}/tcp" comment 'SMTP'
+  ufw allow "${MAIL_SMTPS_PORT}/tcp" comment 'SMTPS'
+  ufw allow "${MAIL_SUBMISSION_PORT}/tcp" comment 'Submission'
+  ufw allow "${MAIL_IMAPS_PORT}/tcp" comment 'IMAPS'
+  ufw allow "${MAIL_SIEVE_PORT}/tcp" comment 'ManageSieve'
+else
+  for mp in "$MAIL_SMTP_PORT" "$MAIL_SMTPS_PORT" "$MAIL_SUBMISSION_PORT" "$MAIL_IMAPS_PORT" "$MAIL_SIEVE_PORT"; do
+    ufw delete allow "${mp}/tcp" >/dev/null 2>&1 || true
+  done
 fi
 
 if has_profile wg-easy; then
   ufw allow "${WG_UDP_PORT}/udp" comment 'WireGuard VPN'
+else
+  ufw delete allow "${WG_UDP_PORT}/udp" >/dev/null 2>&1 || true
 fi
 
-# Close Docker's default UFW bypass via DOCKER-USER chain (idempotent block)
-DOCKER_USER_RULES=$(cat <<EOF
+# Close Docker's default UFW bypass via DOCKER-USER chain (idempotent, flush-on-reload,
+# matching pre-DNAT --ctorigdstport and container interfaces instead of RFC1918 source IPs)
+build_docker_user_rules() {
+  cat <<EOF
 # BEGIN SERVER-V2 DOCKER-USER
 *filter
-:ufw-user-forward - [0:0]
 :DOCKER-USER - [0:0]
--A DOCKER-USER -j RETURN -s 10.0.0.0/8
--A DOCKER-USER -j RETURN -s 172.16.0.0/12
--A DOCKER-USER -j RETURN -s 192.168.0.0/16
--A DOCKER-USER -j RETURN -m conntrack --ctstate RELATED,ESTABLISHED
--A DOCKER-USER -p tcp --dport 80 -j RETURN
--A DOCKER-USER -p tcp --dport 443 -j RETURN
--A DOCKER-USER -p udp --dport 443 -j RETURN
+-F DOCKER-USER
+-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A DOCKER-USER -i docker0 ! -m conntrack --ctstate DNAT -j RETURN
+-A DOCKER-USER -i br-+ ! -m conntrack --ctstate DNAT -j RETURN
+-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 80 -j RETURN
+-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 443 -j RETURN
+-A DOCKER-USER -p udp -m conntrack --ctstate DNAT --ctorigdstport 443 -j RETURN
 $(if has_profile mail; then printf '%s\n' \
-  '-A DOCKER-USER -p tcp --dport 25 -j RETURN' \
-  '-A DOCKER-USER -p tcp --dport 465 -j RETURN' \
-  '-A DOCKER-USER -p tcp --dport 587 -j RETURN' \
-  '-A DOCKER-USER -p tcp --dport 993 -j RETURN' \
-  '-A DOCKER-USER -p tcp --dport 4190 -j RETURN'; fi)
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_SMTP_PORT} -j RETURN" \
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_SMTPS_PORT} -j RETURN" \
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_SUBMISSION_PORT} -j RETURN" \
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_IMAPS_PORT} -j RETURN" \
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_SIEVE_PORT} -j RETURN"; fi)
 $(if has_profile wg-easy; then printf '%s\n' \
-  "-A DOCKER-USER -p udp --dport ${WG_UDP_PORT} -j RETURN"; fi)
+  "-A DOCKER-USER -p udp -m conntrack --ctstate DNAT --ctorigdstport ${WG_UDP_PORT} -j RETURN"; fi)
 -A DOCKER-USER -j DROP
 COMMIT
 # END SERVER-V2 DOCKER-USER
 EOF
-)
+}
 
-if [ -f /etc/ufw/after.rules ]; then
-  sed -i '/^# BEGIN SERVER-V2 DOCKER-USER$/,/^# END SERVER-V2 DOCKER-USER$/d' /etc/ufw/after.rules
-  printf '\n%s\n' "$DOCKER_USER_RULES" >> /etc/ufw/after.rules
-fi
+DOCKER_USER_RULES=$(build_docker_user_rules)
+
+for rules_file in /etc/ufw/after.rules /etc/ufw/after6.rules; do
+  if [ -f "$rules_file" ]; then
+    sed -i '/^# BEGIN SERVER-V2 DOCKER-USER$/,/^# END SERVER-V2 DOCKER-USER$/d' "$rules_file"
+    printf '\n%s\n' "$DOCKER_USER_RULES" >> "$rules_file"
+  fi
+done
 
 ufw --force enable
 ufw reload >/dev/null 2>&1 || true

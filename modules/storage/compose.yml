@@ -71,12 +71,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy_0: ${SUBDOMAIN_S3:-s3}.${SERVER_DOMAIN}
-      caddy_0.reverse_proxy: "{{upstreams 9000}}"
-      caddy_1: ${SUBDOMAIN_S3_CONSOLE:-s3-console}.${SERVER_DOMAIN}
-      caddy_1.reverse_proxy: "{{upstreams 9001}}"
-      caddy_1.import: admin_auth
     networks:
       - data-internal
       - data-app
@@ -102,6 +96,12 @@ services:
       - "127.0.0.1:${GARAGE_ADMIN_PORT:-3903}:3903"
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     stop_grace_period: 30s
     deploy:
       resources:
@@ -112,9 +112,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_S3:-s3}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 3900}}"
     networks:
       - data-internal
       - data-app
@@ -126,10 +123,12 @@ services:
     container_name: data-garage-ui
     restart: unless-stopped
     depends_on:
-      - garage
+      garage:
+        condition: service_healthy
     environment:
       GARAGE_UI_GARAGE_ENDPOINT: http://garage:3900
       GARAGE_UI_GARAGE_ADMIN_ENDPOINT: http://garage:3903
+      GARAGE_UI_GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?GARAGE_ADMIN_TOKEN is required}
       GARAGE_UI_GARAGE_TOML: /etc/garage.toml
       GARAGE_UI_SERVER_HOST: 0.0.0.0
       GARAGE_UI_SERVER_PORT: "8080"
@@ -151,10 +150,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_S3_CONSOLE:-s3-console}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 8080}}"
-      caddy.import: admin_auth
     networks:
       - data-internal
       - edge-proxy
@@ -183,10 +178,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_FILES:-files}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 80}}"
-      caddy.import: admin_auth
     networks:
       - edge-proxy
 

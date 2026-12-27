@@ -39,10 +39,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_MONITOR:-monitor}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 8090}}"
-      caddy.import: admin_auth
     networks:
       - edge-proxy
 
@@ -111,10 +107,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_LOGS:-logs}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 8080}}"
-      caddy.import: admin_auth
     networks:
       - edge-proxy
 
@@ -140,10 +132,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_UPDATES:-updates}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 8000}}"
-      caddy.import: admin_auth
     networks:
       - edge-proxy
 

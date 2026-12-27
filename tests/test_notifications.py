@@ -30,6 +30,21 @@ class Notifications(unittest.TestCase):
             self.assertEqual(notify.main(), 0)
             request.assert_not_called()
 
+    def test_fallback_to_dotenv_when_compose_config_fails(self):
+        import tempfile
+
+        class OkResp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.env').write_text("TELEGRAM_BOT_TOKEN='123:fallback_token'\nTELEGRAM_CHAT_ID=999\n")
+            err = subprocess.CalledProcessError(1, ['docker', 'compose'])
+            with patch.object(notify.subprocess, 'run', side_effect=err), patch.object(notify.urllib.request, 'urlopen', return_value=OkResp(b'{"ok": true}')) as req:
+                self.assertEqual(notify.main(root), 0)
+                self.assertIn('123:fallback_token', req.call_args.args[0].full_url)
+
 
 if __name__ == '__main__':
     unittest.main()

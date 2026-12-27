@@ -22,16 +22,28 @@
 
 ---
 
-## Шаг 2. Безопасный вход по SSH (2 этапа)
+## Шаг 2. Безопасный вход по SSH и скачивание приватного шаблона (2 этапа)
 
-На сервере под `root`:
+На чистом сервере под `root` установите базовые пакеты (на минимальном Debian 12 `sudo` и `python3` могут отсутствовать из коробки):
 ```bash
-apt-get update && apt-get install -y git
-git clone https://github.com/cameronclass/Server.git /opt/server
-cd /opt/server
+apt-get update && apt-get install -y git sudo curl ca-certificates python3
+```
 
-# Этап 1: создаём пользователя admin с вашим публичным SSH-ключом
-sudo ./scripts/init-user.sh admin "ssh-ed25519 AAAA...ваш_ключ"
+Так как репозиторий `cameronclass/Server` приватный, скачайте его одним из двух способов:
+- **Через проброс SSH-ключа с вашего компьютера (`ssh -A root@IP_СЕРВЕРА`):**
+  ```bash
+  ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts
+  git clone git@github.com:cameronclass/Server.git /opt/server
+  ```
+- **Или по Read-Only Deploy Key / Fine-Grained Token (только чтение `cameronclass/Server`):**
+  ```bash
+  git clone https://github.com/cameronclass/Server.git /opt/server
+  ```
+
+Перейдите в `/opt/server` и создайте пользователя `admin` со своим публичным SSH-ключом:
+```bash
+cd /opt/server
+./scripts/init-user.sh admin "ssh-ed25519 AAAA...ваш_ключ"
 ```
 
 Откройте **вторую вкладку терминала** на компьютере и проверьте вход `ssh admin@IP_СЕРВЕРА`. Только убедившись, что вход работает, выполните во второй вкладке:
@@ -50,9 +62,11 @@ cd /opt/server
 sudo ./setup.sh
 ```
 
-Мастер установит `just` и `gum`, спросит ваш домен/email, даст выбрать пресет (`default` рекомендуется) или отдельные модули, сгенерирует все секреты в `.env`, включит **zram + 2 GB swap**, **Reaction** (Rust IPS), **UFW + `DOCKER-USER`**, Docker, поднимет контейнеры и выпустит SSL-сертификаты Let's Encrypt.
+Мастер установит `just` и `gum`, спросит ваш домен/email, даст выбрать пресет (`default` рекомендуется) или отдельные модули, сгенерирует все секреты в `.env`, включит **zram (35% zstd) + 2 GB swap**, **Reaction** (Rust IPS, IPv4 + IPv6), **UFW + `DOCKER-USER`**, Docker, поднимет контейнеры и выпустит SSL-сертификаты Let's Encrypt.
 
-> Если DNS-записи ещё не успели обновиться во время первого запуска, подождите 5 минут и просто выполните:
+> До привязки Passkeys на Шаге 4 все защищённые админки (`db.`, `backup.`, `s3-console.`, `monitor.`, `logs.`, `updates.`) безопасно закрыты статусом **HTTP 503** (fail-closed), а `auth.`, `login.` и `server.` уже открыты.
+>
+> Если DNS-записи ещё не успели обновиться во время первого запуска, подождите 5 минут и выполните:
 > ```bash
 > sudo just routes
 > ```
@@ -75,7 +89,7 @@ sudo ./setup.sh
    ```bash
    sudo just up && sudo just routes
    ```
-Готово! Теперь `db.`, `backup.`, `s3-console.`, `monitor.`, `logs.`, `updates.` открываются по единому Passkey без паролей и без VPN.
+Готово! Статус `503` снимается, и `db.`, `backup.`, `s3-console.`, `monitor.`, `logs.`, `updates.` открываются по единому Passkey без паролей и без VPN.
 
 ---
 
@@ -83,20 +97,20 @@ sudo ./setup.sh
 
 ### A. Openship (`https://server.ВАШ_ДОМЕН`)
 - Создайте администратора и включите 2FA.
-- Подключите GitHub/GitLab — **по умолчанию все проекты собираются прямо на самом сервере** (благодаря 2 GB zram + 2 GB swap обычные сайты и API собираются спокойно и без GitHub Actions).
-- **Опционально (если проект тяжёлый — большой Next.js/Rust — и хотите собрать мощностями своего ПК/Mac):** выполните со своего компьютера одну команду:
+- Подключите GitHub/GitLab — **по умолчанию проекты собираются прямо на сервере** (благодаря zram + 2 GB swap обычные сайты и API собираются без GitHub Actions).
+- **Опционально (для тяжёлых Next.js/Rust монорепозиториев — сборка мощностями вашего ПК/Mac):** выполните со своего компьютера:
   ```bash
   just ship ../мой-проект my-site:latest admin@IP_СЕРВЕРА
   ```
   Образ соберётся на вашем компьютере, сожмётся (`zstd`/`gzip`) и напрямую по SSH загрузится в Docker на сервере — без лимитов GitHub Actions и без сторонних registry!
 
 ### B. Beszel (`https://monitor.ВАШ_ДОМЕН`)
-- Создайте аккаунт → **Add System** → в поле Host укажите `/beszel_socket/beszel.sock` → скопируйте `Public Key` и `Token` в `.env` (`BESZEL_AGENT_KEY`, `BESZEL_AGENT_TOKEN`), допишите `,beszel-agent` в `COMPOSE_PROFILES` и выполните `sudo just up`.
+- Создайте аккаунт → **Add System** → в поле Host укажите `/beszel_socket/beszel.sock` → скопируйте `Public Key` и `Token` в `.env` (`BESZEL_AGENT_KEY`, `BESZEL_AGENT_TOKEN`), допишите `,beszel-agent` в `COMPOSE_PROFILES` (или отметьте `beszel-agent` в `sudo just modules`) и выполните `sudo just up`.
 - В настройках Beszel добавьте Telegram-уведомления о нагрузке CPU/RAM/диска.
 
 ### C. Databasus (`https://backup.ВАШ_ДОМЕН`)
 - Добавьте подключение к PostgreSQL 18: хост `postgres`, порт `5432`, логин/пароль из `.env`.
-- Добавьте облачное хранилище (S3 / Timeweb / R2 / Google Drive / SFTP) и Telegram-бота для отчётов.
+- Добавьте **внешнее** облачное хранилище (внешний S3 / Timeweb S3 / Cloudflare R2 / Google Drive / SFTP — **не** указывайте локальный `s3.ВАШ_ДОМЕН` на том же диске) и Telegram-бота для отчётов.
 
 ### D. Почта Stalwart + Bulwark Lite (`https://mail.ВАШ_ДОМЕН`)
 1. Откройте `https://mail.ВАШ_ДОМЕН`, пройдите стартовый мастер и создайте почтовый домен + ящики.

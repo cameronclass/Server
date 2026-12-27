@@ -1,12 +1,16 @@
 # Environment variables
 .env
+.age-identity
 credentials/
 
 # Backups and local persistent data
 /backups/
 /data/
 /projects/
+/komodo/
 /files/
+modules/proxy-caddy/caddy.d/*.caddy
+!modules/proxy-caddy/caddy.d/.gitkeep
 *.sql
 *.sql.gz
 

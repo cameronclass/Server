@@ -39,10 +39,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_BACKUP:-backup}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 4005}}"
-      caddy.import: admin_auth
     networks:
       - data-internal
       - backup-egress
@@ -69,6 +65,8 @@ services:
       - ../../backups:/repos
       - ../../.env:/userdata/server.env:ro
       - ../../credentials:/userdata/credentials:ro
+      - ${FILEBROWSER_DATA_ROOT:-/opt/server/files}:/userdata/files:ro
+      - pocket_id_data:/userdata/pocket_id_data:ro
     ports:
       - "127.0.0.1:${BACKREST_PORT:-9898}:9898"
     security_opt:
@@ -83,10 +81,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_FILES_BACKUP:-files-backup}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 9898}}"
-      caddy.import: admin_auth
     networks:
       - backup-egress
       - edge-proxy
@@ -105,7 +99,10 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - zerobyte_data:/var/lib/zerobyte
       - ../../backups:/backups
+      - ../../.env:/userdata/server.env:ro
       - ../../credentials:/userdata/credentials:ro
+      - ${FILEBROWSER_DATA_ROOT:-/opt/server/files}:/userdata/files:ro
+      - pocket_id_data:/userdata/pocket_id_data:ro
     ports:
       - "127.0.0.1:${ZEROBYTE_PORT:-4096}:4096"
     security_opt:
@@ -120,10 +117,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_FILES_BACKUP:-files-backup}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 4096}}"
-      caddy.import: admin_auth
     networks:
       - backup-egress
       - edge-proxy
@@ -135,6 +128,9 @@ services:
     container_name: data-backup
     restart: unless-stopped
     environment:
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
+      SERVER_DOMAIN: ${SERVER_DOMAIN:-}
+      SUBDOMAIN_S3: ${SUBDOMAIN_S3:-s3}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -163,9 +159,12 @@ services:
       - ../../backup/ssh:/root/.ssh:ro
       - ../../.env:/backup-config/.env:ro
       - ../../credentials:/backup-config/credentials:ro
+      - pocket_id_data:/backup-sources/pocket_id_data:ro
       - stalwart_etc:/backup-sources/stalwart_etc:ro
       - stalwart_data:/backup-sources/stalwart_data:ro
       - valkey_data:/backup-sources/valkey_data:ro
+    security_opt:
+      - no-new-privileges:true
     deploy:
       resources:
         limits:
@@ -203,6 +202,8 @@ volumes:
     name: server-backrest-rclone
   zerobyte_data:
     name: server-zerobyte-data
+  pocket_id_data:
+    name: server-pocket-id-data
   stalwart_etc:
     name: data-stalwart-etc
   stalwart_data:

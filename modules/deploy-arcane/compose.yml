@@ -39,9 +39,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 3552}}"
     networks:
       - edge-proxy
 

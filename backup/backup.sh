@@ -19,26 +19,53 @@ local_complete=0
 keep_count=${KEEP_COUNT:-7}
 mkdir -p "$BACKUP_DIR"
 
+profile_enabled() {
+  case ",${COMPOSE_PROFILES}," in
+    *",$1,"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 has_pg=0
 has_valkey=0
 has_s3=0
 has_mail=0
-[ -n "${POSTGRES_PASSWORD:-}" ] && has_pg=1
-[ -n "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" ] && has_valkey=1
-[ -n "${S3_ACCESS_KEY:-}" ] && [ -n "${S3_SECRET_KEY:-}" ] && has_s3=1
-[ -d /backup-sources/stalwart_data ] && [ -n "$(ls -A /backup-sources/stalwart_data 2>/dev/null || true)" ] && has_mail=1
+has_sso=0
+if [ -n "${COMPOSE_PROFILES:-}" ]; then
+  profile_enabled postgres && [ -n "${POSTGRES_PASSWORD:-}" ] && has_pg=1
+  profile_enabled valkey && [ -n "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" ] && has_valkey=1
+  profile_enabled rustfs && [ -n "${S3_ACCESS_KEY:-}" ] && [ -n "${S3_SECRET_KEY:-}" ] && has_s3=1
+  profile_enabled mail && [ -d /backup-sources/stalwart_data ] && [ -n "$(ls -A /backup-sources/stalwart_data 2>/dev/null || true)" ] && has_mail=1
+  profile_enabled sso && [ -d /backup-sources/pocket_id_data ] && [ -n "$(ls -A /backup-sources/pocket_id_data 2>/dev/null || true)" ] && has_sso=1
+else
+  [ -n "${POSTGRES_PASSWORD:-}" ] && has_pg=1
+  [ -n "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" ] && has_valkey=1
+  [ -n "${S3_ACCESS_KEY:-}" ] && [ -n "${S3_SECRET_KEY:-}" ] && has_s3=1
+  [ -d /backup-sources/stalwart_data ] && [ -n "$(ls -A /backup-sources/stalwart_data 2>/dev/null || true)" ] && has_mail=1
+  [ -d /backup-sources/pocket_id_data ] && [ -n "$(ls -A /backup-sources/pocket_id_data 2>/dev/null || true)" ] && has_sso=1
+fi
 
 notify() {
   [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] || return 0
+  case "$TELEGRAM_BOT_TOKEN" in *[!0-9A-Za-z:_-]*|'') return 0 ;; esac
   printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" | \
     curl -fsS --max-time 15 -K - -X POST \
     --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=$1" >/dev/null 2>&1 || true
 }
 rotate_local() {
+  preserve_date=""
+  if [ "${offsite_failed:-0}" -eq 1 ]; then
+    latest_offsite=$(ls -1t "$BACKUP_DIR"/backup_*.offsite-ok 2>/dev/null | head -n 1 || true)
+    if [ -n "$latest_offsite" ]; then
+      preserve_date=$(basename "$latest_offsite" .offsite-ok)
+      preserve_date=${preserve_date#backup_}
+    fi
+  fi
   ls -1t "$BACKUP_DIR"/backup_*.bytes 2>/dev/null | tail -n +$((keep_count + 1)) | while IFS= read -r old_size; do
     [ -n "$old_size" ] || continue
     old_date=$(basename "$old_size" .bytes)
     old_date=${old_date#backup_}
+    [ -n "$preserve_date" ] && [ "$old_date" = "$preserve_date" ] && continue
     rm -f "$BACKUP_DIR"/*_"$old_date".*.age "$BACKUP_DIR"/*_"$old_date".*.age.sha256 \
       "$BACKUP_DIR"/backup_"$old_date".offsite-ok "$old_size"
   done
@@ -117,6 +144,9 @@ if [ "$mode" = snapshot-mail ]; then
   exit 0
 fi
 
+# Clean up any orphaned staging directories older than 24 hours
+find "$BACKUP_DIR" -maxdepth 1 -type d -name '.staging-*' -mtime +0 -exec rm -rf {} + 2>/dev/null || true
+
 mkdir -p "$STAGING"
 if [ "$has_mail" -eq 1 ]; then
   [ -f "$STAGING/mail-complete" ] || { echo 'Offline mail snapshot is missing' >&2; exit 1; }
@@ -146,8 +176,19 @@ fi
 if [ "$has_valkey" -eq 1 ]; then
   STEP=valkey
   export REDISCLI_AUTH="$valkey_pass"
-  valkey_rdb=/backup-sources/valkey_data/dump.rdb
-  [ -f "$valkey_rdb" ] || valkey_rdb=/backup-sources/redis_data/dump.rdb
+  if [ -d /backup-sources/valkey_data ]; then
+    valkey_rdb=/backup-sources/valkey_data/dump.rdb
+  else
+    valkey_rdb=/backup-sources/redis_data/dump.rdb
+  fi
+  # Wait if an automatic background save is already in progress
+  wait_attempt=0
+  while [ "$wait_attempt" -lt 30 ]; do
+    pre_info=$(redis-cli -h "$valkey_host" INFO persistence || true)
+    printf '%s\n' "$pre_info" | grep -q '^rdb_bgsave_in_progress:1' || break
+    sleep 1
+    wait_attempt=$((wait_attempt + 1))
+  done
   started=$(date +%s)
   sleep 1
   response=$(redis-cli --raw -h "$valkey_host" BGSAVE)
@@ -199,6 +240,14 @@ if [ -f "$STAGING/mail-complete" ]; then
   done
 fi
 
+if [ "$has_sso" -eq 1 ]; then
+  STEP=sso-passkeys
+  sso_file="${BACKUP_DIR}/sso_pocket_id_${DATE}.tar.gz"
+  tar -czf "$sso_file" -C /backup-sources/pocket_id_data .
+  tar -tzf "$sso_file" >/dev/null
+  artifact "$sso_file"
+fi
+
 STEP=configuration
 [ -f /backup-config/.env ] || { echo 'Missing /backup-config/.env recovery mount' >&2; exit 1; }
 tar -czf "${BACKUP_DIR}/config_${DATE}.tar.gz" -C /backup-config .
@@ -226,8 +275,10 @@ offsite_s3() (
   external_key=${BACKUP_EXTERNAL_S3_ACCESS_KEY:?BACKUP_EXTERNAL_S3_ACCESS_KEY is required}
   external_secret=${BACKUP_EXTERNAL_S3_SECRET_KEY:?BACKUP_EXTERNAL_S3_SECRET_KEY is required}
   case "$external_endpoint" in https://*) ;; *) echo 'External S3 endpoint must use HTTPS' >&2; exit 1 ;; esac
-  case "$external_endpoint" in "$s3_url"|http://rustfs:*|http://localhost:*|http://127.0.0.1:*)
-    echo 'External S3 endpoint points to this host' >&2; exit 1 ;;
+  local_s3_fqdn="${SUBDOMAIN_S3:-s3}.${SERVER_DOMAIN:-}"
+  case "$external_endpoint" in
+    "$s3_url"|https://rustfs:*|https://garage:*|https://localhost*|https://127.0.0.1*|https://"${local_s3_fqdn}"|https://"${local_s3_fqdn}"[:/]*)
+      echo 'External S3 endpoint points to this host' >&2; exit 1 ;;
   esac
   case "$BACKUP_EXTERNAL_S3_BUCKET" in *[!a-zA-Z0-9.-]*|'') echo 'Invalid external S3 bucket' >&2; exit 1 ;; esac
   for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
@@ -257,16 +308,33 @@ offsite_ssh() (
   case "$remote_port" in *[!0-9]*|'') echo 'Invalid remote port' >&2; exit 1 ;; esac
   case "$remote_user" in *[!a-zA-Z0-9_-]*|'') echo 'Invalid remote user' >&2; exit 1 ;; esac
   case "$BACKUP_REMOTE_HOST" in *[!a-zA-Z0-9.:-]*|'') echo 'Invalid remote host' >&2; exit 1 ;; esac
-  key=/root/.ssh/id_ed25519
-  [ -f "$key" ] || key=/root/.ssh/id_rsa
-  [ -f "$key" ] || { echo 'No offsite SSH key' >&2; exit 1; }
+  src_key=/root/.ssh/id_ed25519
+  [ -f "$src_key" ] || src_key=/root/.ssh/id_rsa
+  [ -f "$src_key" ] || { echo 'No offsite SSH key' >&2; exit 1; }
+  # Stage SSH key & known_hosts as root:root 0600 so keys created by UID 1000 pass OpenSSH root check
+  ssh_tmp="/tmp/.ssh-backup-$$"
+  trap 'rm -rf "$ssh_tmp"' EXIT
+  mkdir -p "$ssh_tmp"
+  chmod 700 "$ssh_tmp"
+  cp "$src_key" "$ssh_tmp/id_key"
+  chmod 600 "$ssh_tmp/id_key"
+  known_opts="-o StrictHostKeyChecking=yes"
+  if [ -f /root/.ssh/known_hosts ]; then
+    cp /root/.ssh/known_hosts "$ssh_tmp/known_hosts"
+    chmod 600 "$ssh_tmp/known_hosts"
+    known_opts="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${ssh_tmp}/known_hosts"
+  fi
+  key="$ssh_tmp/id_key"
   remote="${remote_user}@${BACKUP_REMOTE_HOST}"
-  ssh -i "$key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$remote" "mkdir -p '${remote_path}'"
+  # shellcheck disable=SC2086
+  ssh -i "$key" -p "$remote_port" -o BatchMode=yes $known_opts -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$remote" "mkdir -p '${remote_path}'"
   for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
-    scp -i "$key" -P "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+    # shellcheck disable=SC2086
+    scp -i "$key" -P "$remote_port" -o BatchMode=yes $known_opts -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
       "$file" "${file}.sha256" "${remote}:${remote_path}/"
     name=$(basename "$file")
-    ssh -i "$key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+    # shellcheck disable=SC2086
+    ssh -i "$key" -p "$remote_port" -o BatchMode=yes $known_opts -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
       "$remote" "cd '${remote_path}' && sha256sum -c '${name}.sha256'" >/dev/null
   done
 )

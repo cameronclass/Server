@@ -10,14 +10,33 @@ import urllib.parse
 import urllib.request
 
 
-def main():
-    root = Path(__file__).resolve().parents[1]
+def parse_env_fallback(env_path: Path) -> dict:
+    values = {}
+    if not env_path.is_file():
+        return values
+    for raw in env_path.read_text(errors='replace').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, val = line.split('=', 1)
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        values[key.strip()] = val
+    return values
+
+
+def main(root: Path | None = None):
+    root = root or Path(__file__).resolve().parents[1]
     try:
-        result = subprocess.run(
-            ['docker', 'compose', '-f', str(root / 'compose.yml'), '--profile', 'backup-cli', 'config', '--format', 'json'],
-            capture_output=True, text=True, timeout=15, check=True,
-        )
-        env = json.loads(result.stdout).get('services', {}).get('backup', {}).get('environment', {})
+        try:
+            result = subprocess.run(
+                ['docker', 'compose', '-f', str(root / 'compose.yml'), '--profile', 'backup-cli', 'config', '--format', 'json'],
+                capture_output=True, text=True, timeout=15, check=True,
+            )
+            env = json.loads(result.stdout).get('services', {}).get('backup', {}).get('environment', {})
+        except Exception:
+            env = parse_env_fallback(root / '.env')
         token = env.get('TELEGRAM_BOT_TOKEN', '')
         chat = env.get('TELEGRAM_CHAT_ID', '')
         if not token or not chat:

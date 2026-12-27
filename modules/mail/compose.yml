@@ -50,9 +50,6 @@ services:
       options:
         max-size: "20m"
         max-file: "5"
-    labels:
-      caddy: ${SUBDOMAIN_MAIL:-mail}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 8080}}"
     networks:
       - mail-internal
       - mail-egress

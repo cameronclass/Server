@@ -155,6 +155,8 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    security_opt:
+      - no-new-privileges:true
     stop_grace_period: 20s
     deploy:
       resources:
@@ -181,11 +183,17 @@ services:
       - /etc/letsencrypt:/etc/letsencrypt:z
       - /var/lib/openship/edge/acme:/var/www/acme:z
       - /opt/openship/static:/opt/openship/static:z
+    healthcheck:
+      test: ["CMD", "openresty", "-t"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     stop_grace_period: 20s
     deploy:
       resources:
         limits:
-          memory: 384M
+          # Upstream nginx.conf allocates 513 MiB of lua_shared_dict + 10 MiB SSL cache
+          memory: 640M
     logging:
       driver: json-file
       options:

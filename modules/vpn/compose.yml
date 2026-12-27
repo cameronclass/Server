@@ -39,10 +39,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_VPN:-vpn}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 51821}}"
-      caddy.import: admin_auth
     networks:
       - edge-proxy
 
@@ -60,6 +56,10 @@ services:
     ports:
       - "127.0.0.1:${PROXY_PORT:-1080}:1080"
       - "127.0.0.1:${PROXY_HTTP_PORT:-1081}:1081"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     stop_grace_period: 15s
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 1080 || exit 1"]
@@ -77,11 +77,14 @@ services:
         max-size: "10m"
         max-file: "3"
     networks:
-      - edge-proxy
+      - proxy-egress
 
 networks:
   edge-proxy:
     name: edge-proxy
+    external: true
+  proxy-egress:
+    name: data-proxy-egress
     external: true
 
 volumes:

@@ -66,18 +66,49 @@ ensure_network edge-proxy false
 ensure_network data-backup-egress false
 ensure_network data-mail-internal true
 ensure_network data-mail-egress false
+ensure_network data-proxy-egress false
+
+get_env_val() {
+  local val=""
+  if [ -f "${ROOT_DIR}/.env" ]; then
+    val=$(sed -n "s/^${1}=//p" "${ROOT_DIR}/.env" | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)
+  fi
+  printf '%s' "${val:-$2}"
+}
+
+PROJECTS_DIR=$(get_env_val ARCANE_PROJECTS_DIR "${ROOT_DIR}/projects")
+KOMODO_DIR=$(get_env_val KOMODO_PERIPHERY_DIR "${ROOT_DIR}/komodo")
+FILES_DIR=$(get_env_val FILEBROWSER_DATA_ROOT "${ROOT_DIR}/files")
 
 echo "📁 Ensuring host directories..."
 mkdir -p \
   "${ROOT_DIR}/backups" \
   "${ROOT_DIR}/credentials" \
   "${ROOT_DIR}/backup/ssh" \
-  "${ROOT_DIR}/projects" \
-  "${ROOT_DIR}/files" \
+  "${ROOT_DIR}/modules/proxy-caddy/caddy.d" \
+  "$PROJECTS_DIR" \
+  "$KOMODO_DIR" \
+  "$FILES_DIR" \
   /var/lib/openship/edge/sites-enabled \
   /var/lib/openship/edge/acme \
-  /etc/letsencrypt \
+  /etc/letsencrypt/renewal-hooks/deploy \
   /opt/openship/static
+
+# FileBrowser Quantum runs as UID/GID 1000:1000 inside the container
+if [ "$(stat -c '%u:%g' "$FILES_DIR" 2>/dev/null || echo '')" = "0:0" ]; then
+  chown 1000:1000 "$FILES_DIR"
+fi
+
+# Ensure fail-closed `(admin_auth)` snippet exists before `docker compose up` in Caddy mode
+CADDY_RUNTIME="${ROOT_DIR}/modules/proxy-caddy/caddy.d/zz-infra.caddy"
+if [ ! -f "$CADDY_RUNTIME" ]; then
+  cat > "$CADDY_RUNTIME" <<'EOF'
+# Managed by Server v2 (scripts/sync-routes.sh) — fail-closed until Passkey SSO is synced
+(admin_auth) {
+	respond "Passkey SSO setup required. Complete Pocket ID + Tinyauth setup and run: sudo just routes" 503
+}
+EOF
+fi
 
 chmod 700 "${ROOT_DIR}/backups" "${ROOT_DIR}/credentials" "${ROOT_DIR}/backup/ssh"
 

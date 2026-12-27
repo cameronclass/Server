@@ -21,22 +21,23 @@
 ## Быстрый старт (3 шага)
 
 ### 1. Подготовьте SSH и скачайте шаблон на сервер
-Подробный пошаговый чеклист (DNS, SSH-ключ, Passkeys, почта): **[GUIDE.md](GUIDE.md)**.
+Подробный пошаговый чеклист (DNS, клонирование приватного репо, SSH-ключ, Passkeys, почта): **[GUIDE.md](GUIDE.md)**.
 
 ```bash
-git clone https://github.com/cameronclass/Server.git /opt/server
+apt-get update && apt-get install -y git sudo curl ca-certificates python3
+git clone git@github.com:cameronclass/Server.git /opt/server   # через ssh -A или Deploy Key / PAT
 cd /opt/server
-sudo ./scripts/init-user.sh admin   # 2-этапный безопасный SSH (опционально)
+./scripts/init-user.sh admin   # 2-этапный безопасный SSH (опционально)
 ```
 
 ### 2. Запустите интерактивный конструктор
 ```bash
 sudo ./setup.sh
 ```
-Мастер спросит домен, email для SSL и предложит выбрать **пресет** (по умолчанию — Openship + весь стек) или **свой набор модулей галочками**, сам сгенерирует все секреты в `.env`, настроит файрвол, zram/swap, Docker, запустит контейнеры и выпустит HTTPS-сертификаты.
+Мастер спросит домен, email для SSL и предложит выбрать **пресет** (по умолчанию — Openship + весь стек) или **свой набор модулей галочками**, сам сгенерирует секреты в `.env`, настроит файрвол (`UFW + DOCKER-USER`), zram/swap, Docker, запустит контейнеры и выпустит HTTPS-сертификаты (админки до привязки Passkeys закрыты статусом `503`).
 
 ### 3. Включите вход по Passkeys (за 2 минуты)
-1. Откройте `https://auth.ВАШ_ДОМЕН` → создайте первый Passkey (TouchID / FaceID / ключ браузера).
+1. Откройте `https://auth.ВАШ_ДОМЕН/setup` → создайте первый Passkey (TouchID / FaceID / ключ браузера).
 2. В Pocket ID создайте **OIDC Client** (`Tinyauth`) с Callback URL:
    `https://login.ВАШ_ДОМЕН/api/oauth/callback/pocketid`
 3. Вставьте `Client ID` и `Client Secret` в `.env` (`TINYAUTH_POCKETID_CLIENT_ID`, `TINYAUTH_POCKETID_CLIENT_SECRET`; по желанию задайте `TINYAUTH_OAUTH_AUTOREDIRECT=pocketid`).

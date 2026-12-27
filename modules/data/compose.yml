@@ -145,10 +145,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    labels:
-      caddy: ${SUBDOMAIN_DB:-db}.${SERVER_DOMAIN}
-      caddy.reverse_proxy: "{{upstreams 8080}}"
-      caddy.import: admin_auth
     networks:
       - data-internal
       - edge-proxy

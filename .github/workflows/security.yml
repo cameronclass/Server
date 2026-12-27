@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/trivy-cache"
-          docker compose --env-file .env.example -p server-check config --images | sort -u > "$RUNNER_TEMP/images.txt"
+          COMPOSE_PROFILES='*' docker compose --env-file .env.example -p server-check config --images | sort -u > "$RUNNER_TEMP/images.txt"
           status=0
           while IFS= read -r image; do
             extra=()

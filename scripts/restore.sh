@@ -12,8 +12,9 @@ BACKUPS_DIR="$ROOT_DIR/backups"
 TARGET_FILE=${1:-}
 exec 9>"${SERVER_BACKUP_LOCK_FILE:-/run/lock/server-backup.lock}"
 flock -n 9 || { echo 'Backup or restore is already running' >&2; exit 1; }
+mkdir -p "$BACKUPS_DIR"
 restore_container=''
-workdir=$(mktemp -d "${TMPDIR:-/tmp}/server-restore.XXXXXX")
+workdir=$(mktemp -d "${TMPDIR:-$BACKUPS_DIR}/server-restore.XXXXXX")
 s3_stage=
 cleanup() {
   status=$?
@@ -41,7 +42,9 @@ name=$(basename "$TARGET_FILE")
 (cd "$(dirname "$TARGET_FILE")" && sha256sum -c "$name.sha256")
 
 if [[ "$name" == *.age ]]; then
-  identity=${BACKUP_AGE_IDENTITY:-$BACKUPS_DIR/.age-identity}
+  default_identity="$ROOT_DIR/.age-identity"
+  [[ -r "$default_identity" ]] || default_identity="$BACKUPS_DIR/.age-identity"
+  identity=${BACKUP_AGE_IDENTITY:-$default_identity}
   [[ -r "$identity" ]] || { echo "Age identity unavailable: $identity" >&2; exit 1; }
   name=${name%.age}
   source="$workdir/$name"
@@ -63,7 +66,13 @@ import pathlib, sys, tarfile
 with tarfile.open(sys.argv[1], "r:gz") as archive:
     for member in archive:
         path = pathlib.PurePosixPath(member.name)
-        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+        if path.is_absolute() or ".." in path.parts:
+            raise SystemExit("Unsafe archive member: " + member.name)
+        if member.islnk():
+            link = pathlib.PurePosixPath(member.linkname)
+            if link.is_absolute() or ".." in link.parts:
+                raise SystemExit("Unsafe archive member: " + member.name)
+        elif not (member.isfile() or member.isdir()):
             raise SystemExit("Unsafe archive member: " + member.name)
 PY_ARCHIVE
     ;;
@@ -88,8 +97,9 @@ new_volume() {
   docker volume create --label server.restore=true "$target" >/dev/null
 }
 service_image() {
-  local svc="$1" profile="$2"
-  COMPOSE_PROFILES="$profile" docker compose -f "$ROOT_DIR/compose.yml" config --format json | \
+  local svc="$1" profile="$2" env_file="$ROOT_DIR/.env"
+  [[ -f "$env_file" ]] || env_file="$ROOT_DIR/.env.example"
+  COMPOSE_PROFILES="$profile" docker compose --env-file "$env_file" -f "$ROOT_DIR/compose.yml" config --format json | \
     python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$svc"
 }
 restore_volume() {
@@ -108,7 +118,7 @@ case "$name" in
     # PostgreSQL 18+ mounts /var/lib/postgresql; older PG16/17 uses /var/lib/postgresql/data
     pg_mount="/var/lib/postgresql"
     case "$image" in
-      *:1[0-7]|*:1[0-7]-*) pg_mount="/var/lib/postgresql/data" ;;
+      *:1[0-7]|*:1[0-7][.-@]*) pg_mount="/var/lib/postgresql/data" ;;
     esac
     docker run -d --name "$target" --network none \
       -e POSTGRES_USER="$admin" -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=postgres \
@@ -168,7 +178,7 @@ case "$name" in
     docker exec "$target" "$cli_bin" DBSIZE
     echo "Restored into isolated container/volume $target with AOF enabled. Existing Valkey/Redis is unchanged."
     ;;
-  mail_*.tar.gz) restore_volume ;;
+  mail_*.tar.gz|sso_pocket_id_*.tar.gz) restore_volume ;;
   config_*.tar.gz)
     destination="$BACKUPS_DIR/restored-config/$target"
     [[ ! -e "$destination" ]] || { echo 'Recovery directory already exists' >&2; exit 1; }

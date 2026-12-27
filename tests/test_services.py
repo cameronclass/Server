@@ -33,12 +33,16 @@ elif name == 'systemctl':
         print(os.environ.get('MOCK_BACKUP_RESULT', 'success'))
     elif 'is-active' in args and 'reaction' in args:
         sys.exit(int(os.environ.get('MOCK_REACTION_EXIT', '0')))
+elif name == 'fail2ban-client':
+    sys.exit(int(os.environ.get('MOCK_FAIL2BAN_EXIT', '0')))
 elif name == 'curl':
     print(os.environ.get('MOCK_HTTP', '200'), end='')
     sys.exit(int(os.environ.get('MOCK_CURL_EXIT', '0')))
 elif name == 'docker':
     if args[0] == 'ps':
-        print('data-postgres\ndata-backup')
+        print(os.environ.get('MOCK_CONTAINERS', 'data-postgres\ndata-backup'))
+    elif args[0] == 'inspect':
+        print(os.environ.get('MOCK_INSPECT_RUNNING', 'true'))
     elif args[0] == 'exec':
         args = args[1:]
         if args[0] == '-i': args = args[1:]
@@ -50,7 +54,7 @@ elif name == 'docker':
             print(os.environ.get('MOCK_VALKEY', 'PONG'))
         elif cmd[0] == 'curl':
             sys.exit(subprocess.call(cmd))
-        elif container == 'data-backup':
+        elif container in ('data-backup', 'data-rustfs', 'data-garage'):
             sys.exit(int(os.environ.get('MOCK_S3_EXIT', '0')))
         else:
             sys.exit(0)
@@ -172,8 +176,23 @@ class ServiceHelpers(unittest.TestCase):
             self.assertNotEqual(self.run_script(script, value).returncode, 0)
         self.assertFalse(any(c[0] == 'docker' for c in self.calls()))
 
-    def test_bucket_failure_is_not_reported_as_success(self):
-        result = self.run_script('s3-make-bucket.sh', 'shop-bucket', MOCK_S3_EXIT='1')
+    def test_bucket_creation_across_rustfs_garage_and_failure(self):
+        # Default Server v2 path: data-rustfs uses built-in `rc` without `docker run amazon/aws-cli:latest`
+        res_rustfs = self.run_script('s3-make-bucket.sh', 'shop-bucket', MOCK_CONTAINERS='data-rustfs')
+        self.assertEqual(res_rustfs.returncode, 0, res_rustfs.stderr)
+        self.assertIn('is ready', res_rustfs.stdout)
+        self.assertFalse(any(c[:2] == ['docker', 'run'] for c in self.calls()))
+        self.assertTrue(any('data-rustfs' in c and 'rc alias set' in ' '.join(c) for c in self.calls()))
+
+        # Garage path: idempotent info || create
+        (self.root / 'calls').unlink(missing_ok=True)
+        res_garage = self.run_script('s3-make-bucket.sh', 'shop-bucket', MOCK_CONTAINERS='data-garage')
+        self.assertEqual(res_garage.returncode, 0, res_garage.stderr)
+        self.assertIn('Garage', res_garage.stdout)
+        self.assertTrue(any('data-garage' in c and '/garage bucket info' in ' '.join(c) for c in self.calls()))
+
+        # Failure path
+        result = self.run_script('s3-make-bucket.sh', 'shop-bucket', MOCK_CONTAINERS='data-rustfs', MOCK_S3_EXIT='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('is ready', result.stdout)
 
@@ -190,6 +209,15 @@ class ServiceHelpers(unittest.TestCase):
         self.assertIn('PASS Valkey 9 authenticated PONG', result.stdout)
         self.assertIn('PASS Beszel health', result.stdout)
         self.assertNotIn('CLI Backup timer', result.stdout)
+
+    def test_doctor_detects_stopped_caddy_and_dead_ips(self):
+        self.prepare_healthy_doctor('caddy,arcane,garage,beszel-agent')
+        stopped = self.run_script('doctor.sh', MOCK_INSPECT_RUNNING='false', MOCK_REACTION_EXIT='1', MOCK_FAIL2BAN_EXIT='1')
+        self.assertNotEqual(stopped.returncode, 0)
+        self.assertIn('FAIL Caddy reverse proxy running', stopped.stdout)
+        self.assertIn('FAIL Beszel host agent running', stopped.stdout)
+        self.assertIn('FAIL Intrusion prevention', stopped.stdout)
+        self.assertIn('PASS Garage UI health', stopped.stdout)
 
     def test_doctor_skips_disabled_modules(self):
         self.prepare_healthy_doctor('openship,monitoring')

@@ -28,6 +28,9 @@ PLATFORM="${4:-linux/amd64}"
 REMOTE_CMD="${5:-}"
 
 [[ -d "$PROJECT_DIR" ]] || { echo "❌ Project directory not found: $PROJECT_DIR" >&2; exit 1; }
+[[ "$REMOTE_HOST" != -* && "$REMOTE_HOST" =~ ^[a-zA-Z0-9._@-]+(:[0-9]+)?$ ]] || {
+  echo "❌ Invalid SSH target (expected user@host): $REMOTE_HOST" >&2; exit 1;
+}
 [[ "$IMAGE_TAG" =~ ^[a-z0-9][a-z0-9._/-]*:[a-zA-Z0-9._-]+$ ]] || {
   echo "❌ Invalid image:tag format (example: my-app:latest): $IMAGE_TAG" >&2
   exit 1
@@ -49,15 +52,16 @@ else
 fi
 
 echo "🚀 [2/3] Streaming compressed image over SSH to ${REMOTE_HOST} (no registry / no GitHub Actions)..."
-if command -v zstd >/dev/null 2>&1 && ssh -o BatchMode=yes -o ConnectTimeout=10 "$REMOTE_HOST" 'command -v zstd >/dev/null 2>&1' 2>/dev/null; then
-  docker save "$IMAGE_TAG" | zstd -T0 -3 | ssh "$REMOTE_HOST" 'zstd -d | docker load'
+REMOTE_LOAD='docker info >/dev/null 2>&1 && docker load || sudo -n docker load'
+if command -v zstd >/dev/null 2>&1 && ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$REMOTE_HOST" 'command -v zstd >/dev/null 2>&1' 2>/dev/null; then
+  docker save "$IMAGE_TAG" | zstd -T0 -3 | ssh -- "$REMOTE_HOST" "set -euo pipefail; zstd -d | (${REMOTE_LOAD})"
 else
-  docker save "$IMAGE_TAG" | gzip -3 | ssh "$REMOTE_HOST" 'gunzip | docker load'
+  docker save "$IMAGE_TAG" | gzip -3 | ssh -- "$REMOTE_HOST" "set -euo pipefail; gunzip | (${REMOTE_LOAD})"
 fi
 
 if [ -n "$REMOTE_CMD" ]; then
   echo "🔄 [3/3] Running remote restart command on ${REMOTE_HOST}..."
-  ssh "$REMOTE_HOST" "$REMOTE_CMD"
+  ssh -- "$REMOTE_HOST" "$REMOTE_CMD"
 else
   echo "✅ [3/3] Image ${IMAGE_TAG} is loaded on ${REMOTE_HOST}!"
   echo "   In Openship (or Compose), deploy/redeploy using image: ${IMAGE_TAG} (pull policy: never / local)."

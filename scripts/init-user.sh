@@ -6,6 +6,14 @@ if [ "$EUID" -ne 0 ]; then
   echo 'Run with sudo/root.' >&2
   exit 1
 fi
+for pkg_bin in sudo:sudo visudo:sudo python3:python3 sshd:openssh-server ssh-keygen:openssh-client; do
+  bin_name="${pkg_bin%%:*}"
+  pkg_name="${pkg_bin##*:}"
+  if ! command -v "$bin_name" >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg_name" >/dev/null
+  fi
+done
 for dependency in sshd ssh-keygen sudo visudo python3; do
   command -v "$dependency" >/dev/null || { echo "Missing prerequisite: $dependency" >&2; exit 1; }
 done
@@ -49,6 +57,7 @@ fi
 # SUDO_USER ties the destructive stage to the administrator who tested access.
 [[ "${SUDO_USER:-}" = "$USERNAME" ]] || { echo "Run --harden via sudo from the verified $USERNAME login, keeping the original session open." >&2; exit 1; }
 SSHD_CONFIG=/etc/ssh/sshd_config
+install -d -m 0755 /run/sshd
 sshd -t
 # Do not flatten connection-specific policy. Includes are resolved like sshd,
 # including nested files and paths outside sshd_config.d.
@@ -92,16 +101,30 @@ effective=$(sshd -T -f "$workdir/sshd_config")
 for expected in 'permitrootlogin no' 'passwordauthentication no' 'kbdinteractiveauthentication no' 'authenticationmethods publickey' 'pubkeyauthentication yes' 'x11forwarding no' 'maxauthtries 4'; do
   grep -Fxq "$expected" <<< "$effective" || { echo "Effective SSH setting failed: $expected" >&2; exit 1; }
 done
+SSH_SOCKET_ONLY=0
 if systemctl is-active --quiet ssh; then SSH_SERVICE=ssh
 elif systemctl is-active --quiet sshd; then SSH_SERVICE=sshd
+elif systemctl is-active --quiet ssh.socket; then SSH_SERVICE=ssh; SSH_SOCKET_ONLY=1
 else echo 'No active SSH service; nothing changed.' >&2; exit 1
 fi
 cp -p "$SSHD_CONFIG" "$workdir/original"
 cp -p "$SSHD_CONFIG" "${SSHD_CONFIG}.backup_$(date +%Y%m%d%H%M%S)"
 install -m 600 "$workdir/sshd_config" "$SSHD_CONFIG"
-if ! systemctl reload "$SSH_SERVICE"; then
+reload_ssh() {
+  if systemctl is-active --quiet ssh.socket; then
+    systemctl daemon-reload
+    if [ "$SSH_SOCKET_ONLY" -eq 1 ]; then
+      systemctl restart ssh.socket
+    else
+      systemctl reload "$SSH_SERVICE"
+    fi
+  else
+    systemctl reload "$SSH_SERVICE"
+  fi
+}
+if ! reload_ssh; then
   cp -p "$workdir/original" "$SSHD_CONFIG"
-  systemctl reload "$SSH_SERVICE" || true
+  reload_ssh || true
   echo 'SSH reload failed; original configuration restored.' >&2
   exit 1
 fi

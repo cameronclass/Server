@@ -15,6 +15,10 @@ docker inspect -f '{{.State.Running}}' data-backup 2>/dev/null | grep -qx true |
 run_id=$(date +%Y-%m-%d_%H-%M-%S)
 docker exec -e BACKUP_RUN_ID="$run_id" data-backup /backup.sh preflight
 
+ACTIVE_PROFILES=$(sed -n 's/^COMPOSE_PROFILES=//p' .env 2>/dev/null | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)
+mail_profile_active=0
+case ",${ACTIVE_PROFILES}," in *,mail,*) mail_profile_active=1 ;; esac
+
 stalwart_running=$(docker inspect -f '{{.State.Running}}' data-stalwart 2>/dev/null || echo false)
 stalwart_stopped=0
 snapshot_active=0
@@ -28,8 +32,11 @@ restart_mail() {
       exit 1
     fi
   fi
+  if [ "$status" -ne 0 ]; then
+    docker exec data-backup rm -rf "/backups/.staging-${run_id}" >/dev/null 2>&1 || true
+  fi
   if [ "$stalwart_stopped" -eq 1 ]; then
-    docker compose start stalwart || status=1
+    docker compose start stalwart || docker compose up -d --no-deps stalwart || status=1
     stalwart_stopped=0
   fi
   exit "$status"
@@ -45,8 +52,12 @@ if [ "$stalwart_running" = true ]; then
   snapshot_active=1
   docker exec -e BACKUP_RUN_ID="$run_id" -e STALWART_OFFLINE=1 data-backup /backup.sh snapshot-mail
   snapshot_active=0
-  docker compose start stalwart
+  docker compose start stalwart || docker compose up -d --no-deps stalwart
   stalwart_stopped=0
+elif [ "$mail_profile_active" -eq 1 ] && docker container inspect data-stalwart >/dev/null 2>&1; then
+  snapshot_active=1
+  docker exec -e BACKUP_RUN_ID="$run_id" -e STALWART_OFFLINE=1 data-backup /backup.sh snapshot-mail
+  snapshot_active=0
 fi
 
 docker exec -e BACKUP_RUN_ID="$run_id" data-backup /backup.sh

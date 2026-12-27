@@ -102,7 +102,11 @@ if has_profile openship; then
   check 'Openship OpenResty edge config' docker exec openship-edge openresty -t
 fi
 if has_profile caddy; then
-  check 'Caddy reverse proxy running' docker inspect -f '{{.State.Running}}' server-caddy
+  if [ "$(run docker inspect -f '{{.State.Running}}' server-caddy 2>/dev/null || echo false)" = true ]; then
+    pass 'Caddy reverse proxy running'
+  else
+    fail 'Caddy reverse proxy running'
+  fi
 fi
 if has_profile arcane; then
   arcane_port=$(get_var ARCANE_PORT 3552)
@@ -144,7 +148,9 @@ if has_profile rustfs; then
 fi
 if has_profile garage; then
   g_port=$(get_var GARAGE_ADMIN_PORT 3903)
+  gui_port=$(get_var GARAGE_UI_PORT 3908)
   http_check 'Garage Admin health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${g_port}/health"
+  http_check 'Garage UI health' '200 301 302' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${gui_port}/"
 fi
 if has_profile filebrowser; then
   fb_port=$(get_var FILEBROWSER_PORT 8085)
@@ -167,7 +173,9 @@ fi
 if has_profile backup-cli; then
   check 'CLI Backup timer active' systemctl is-active --quiet data-backup.timer
   fresh_backup .bytes 'Local encrypted backup'
-  fresh_backup .offsite-ok 'Verified offsite backup'
+  if [ -n "$(get_var BACKUP_REMOTE_HOST "")" ] || [ -n "$(get_var BACKUP_EXTERNAL_S3_BUCKET "")" ]; then
+    fresh_backup .offsite-ok 'Verified offsite backup'
+  fi
   if BACKUP_RESULT=$(run systemctl show -p Result --value data-backup.service 2>/dev/null) && [ "$BACKUP_RESULT" = success ]; then
     pass 'Last CLI backup service result'
   else
@@ -184,6 +192,13 @@ if has_profile monitoring; then
   http_check 'Dozzle health' '200' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${dozzle_port}/healthcheck"
   http_check 'Cup HTTP' '200 301 302' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${cup_port}/"
 fi
+if has_profile beszel-agent; then
+  if [ "$(run docker inspect -f '{{.State.Running}}' server-beszel-agent 2>/dev/null || echo false)" = true ]; then
+    pass 'Beszel host agent running'
+  else
+    fail 'Beszel host agent running'
+  fi
+fi
 
 # Mail checks
 if has_profile mail; then
@@ -193,7 +208,11 @@ if has_profile mail; then
   done
 fi
 
-# Proxy checks
+# VPN & Proxy checks
+if has_profile wg-easy; then
+  wg_port=$(get_var WG_EASY_PORT 51821)
+  http_check 'WireGuard UI (wg-easy)' '200 301 302' curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${wg_port}/"
+fi
 if has_profile proxy; then
   check 'GOST SOCKS5 listener' docker exec data-proxy nc -z -w 5 127.0.0.1 1080
   check 'GOST HTTP listener' docker exec data-proxy nc -z -w 5 127.0.0.1 1081

@@ -10,10 +10,14 @@ cd "$ROOT_DIR"
 
 NON_INTERACTIVE=0
 PRESET=""
+CLI_DOMAIN=""
+CLI_EMAIL=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --non-interactive) NON_INTERACTIVE=1 ;;
     --preset) PRESET="${2:-}"; shift ;;
+    --domain) CLI_DOMAIN="${2:-}"; shift ;;
+    --email)  CLI_EMAIL="${2:-}"; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
   shift
@@ -50,7 +54,7 @@ p.write_text("\n".join(out) + "\n")
 }
 
 get_env_var() {
-  sed -n "s/^${1}=//p" .env 2>/dev/null | tail -n 1 || true
+  sed -n "s/^${1}=//p" .env 2>/dev/null | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true
 }
 
 ensure_secret() {
@@ -71,32 +75,52 @@ ensure_secret() {
   esac
 }
 
+umask 077
 if [ ! -f .env ]; then
-  umask 077
   cp .env.example .env
   chmod 600 .env
   echo "✅ Created .env from .env.example"
+elif [ -f .env.example ]; then
+  # Backfill any missing keys from .env.example when user pre-created a minimal .env
+  python3 -c '
+import pathlib
+ex = pathlib.Path(".env.example").read_text().splitlines()
+cur_path = pathlib.Path(".env")
+cur_lines = cur_path.read_text().splitlines()
+existing = {l.split("=", 1)[0] for l in cur_lines if "=" in l and not l.lstrip().startswith("#")}
+added = [l for l in ex if "=" in l and not l.lstrip().startswith("#") and l.split("=", 1)[0] not in existing]
+if added:
+    cur_path.write_text("\n".join(cur_lines + [""] + added) + "\n")
+'
 fi
 chmod 600 .env
 
 # 1. Domain & Email
-CURRENT_DOMAIN=$(get_env_var SERVER_DOMAIN)
-CURRENT_EMAIL=$(get_env_var ACME_EMAIL)
+CURRENT_DOMAIN="${CLI_DOMAIN:-$(get_env_var SERVER_DOMAIN)}"
+CURRENT_EMAIL="${CLI_EMAIL:-$(get_env_var ACME_EMAIL)}"
 
-if [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
+if [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ] && [ -z "$CLI_DOMAIN" ]; then
   if [ "$HAS_GUM" -eq 1 ]; then
     gum style --border rounded --padding "0 2" --border-foreground 212 \
       "Server v2 — Модульный конструктор VPS (2 vCPU / 4 GB RAM)"
     CURRENT_DOMAIN=$(gum input --prompt "🌐 Домен сервера: " --value "${CURRENT_DOMAIN}" --placeholder "yourdomain.com")
-    CURRENT_EMAIL=$(gum input --prompt "📧 Email для Let's Encrypt SSL: " --value "${CURRENT_EMAIL:-admin@${CURRENT_DOMAIN}}" --placeholder "admin@${CURRENT_DOMAIN}")
+    default_email="$CURRENT_EMAIL"
+    if [ -z "$default_email" ] || [ "$default_email" = "admin@example.com" ]; then
+      default_email="admin@${CURRENT_DOMAIN}"
+    fi
+    CURRENT_EMAIL=$(gum input --prompt "📧 Email для Let's Encrypt SSL: " --value "${default_email}" --placeholder "admin@${CURRENT_DOMAIN}")
   else
     echo "==================================================================="
     echo "  Server v2 — Модульный конструктор VPS"
     echo "==================================================================="
     read -r -p "🌐 Домен сервера [${CURRENT_DOMAIN}]: " input_domain
     CURRENT_DOMAIN=${input_domain:-$CURRENT_DOMAIN}
-    read -r -p "📧 Email для Let's Encrypt SSL [${CURRENT_EMAIL:-admin@${CURRENT_DOMAIN}}]: " input_email
-    CURRENT_EMAIL=${input_email:-${CURRENT_EMAIL:-admin@${CURRENT_DOMAIN}}}
+    default_email="$CURRENT_EMAIL"
+    if [ -z "$default_email" ] || [ "$default_email" = "admin@example.com" ]; then
+      default_email="admin@${CURRENT_DOMAIN}"
+    fi
+    read -r -p "📧 Email для Let's Encrypt SSL [${default_email}]: " input_email
+    CURRENT_EMAIL=${input_email:-$default_email}
   fi
 fi
 
@@ -106,6 +130,9 @@ if [[ -n "$CURRENT_DOMAIN" && "$CURRENT_DOMAIN" != "example.com" ]]; then
     exit 1
   }
   set_env_var SERVER_DOMAIN "$CURRENT_DOMAIN"
+  if [ -z "$CURRENT_EMAIL" ] || [ "$CURRENT_EMAIL" = "admin@example.com" ]; then
+    CURRENT_EMAIL="admin@${CURRENT_DOMAIN}"
+  fi
 fi
 if [ -n "$CURRENT_EMAIL" ]; then
   set_env_var ACME_EMAIL "$CURRENT_EMAIL"
@@ -122,7 +149,13 @@ preset_profiles() {
   esac
 }
 
-SELECTED_PROFILES=$(get_env_var COMPOSE_PROFILES)
+PREV_PROFILES=$(get_env_var COMPOSE_PROFILES)
+SELECTED_PROFILES="$PREV_PROFILES"
+BESZEL_KEY=$(get_env_var BESZEL_AGENT_KEY)
+PRESERVE_BESZEL_AGENT=0
+if [[ ",${PREV_PROFILES}," == *",beszel-agent,"* ]] || [ -n "$BESZEL_KEY" ]; then
+  PRESERVE_BESZEL_AGENT=1
+fi
 
 if [ -n "$PRESET" ]; then
   SELECTED_PROFILES=$(preset_profiles "$PRESET")
@@ -158,8 +191,18 @@ elif [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
 
   if [ "$MODE_CHOICE" != "custom" ]; then
     SELECTED_PROFILES=$(preset_profiles "$MODE_CHOICE")
+    if [ "$PRESERVE_BESZEL_AGENT" -eq 1 ]; then
+      SELECTED_PROFILES="${SELECTED_PROFILES},beszel-agent"
+    fi
   else
     profiles=()
+    # Compute active extras from previous COMPOSE_PROFILES so `just modules` preserves user choices
+    prev_extras=$(python3 -c '
+import sys
+known = ["sso","postgres","valkey","whodb","databasus","monitoring","beszel-agent","mail","filebrowser","backrest","zerobyte","backup-cli","wg-easy","proxy"]
+cur = [x.strip() for x in sys.argv[1].split(",") if x.strip() in known]
+print(",".join(cur) if cur else "sso,postgres,valkey,whodb,databasus,monitoring,mail")
+' "$PREV_PROFILES")
     if [ "$HAS_GUM" -eq 1 ]; then
       plat=$(gum choose --header "1) Главная платформа деплоя (1 на выбор):" \
         "openship     — Openship v2.1.2 (минималистичный UI + OpenResty SSL)" \
@@ -176,8 +219,8 @@ elif [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
       [ "$stor" != "none" ] && profiles+=("$stor")
 
       extras=$(gum choose --no-limit --header "3) Дополнительные модули (Пробел — выбрать, Enter — далее):" \
-        --selected="sso,postgres,valkey,whodb,databasus,monitoring,mail" \
-        "sso" "postgres" "valkey" "whodb" "databasus" "monitoring" "mail" \
+        --selected="$prev_extras" \
+        "sso" "postgres" "valkey" "whodb" "databasus" "monitoring" "beszel-agent" "mail" \
         "filebrowser" "backrest" "zerobyte" "backup-cli" "wg-easy" "proxy" || true)
       while IFS= read -r item; do
         [ -n "$item" ] && profiles+=("$item")
@@ -197,8 +240,8 @@ elif [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
         1) profiles+=("rustfs") ;;
         2) profiles+=("garage") ;;
       esac
-      read -r -p "3) Доп. модули через запятую [sso,postgres,valkey,whodb,databasus,monitoring,mail]: " e_ch
-      e_ch=${e_ch:-sso,postgres,valkey,whodb,databasus,monitoring,mail}
+      read -r -p "3) Доп. модули через запятую [${prev_extras}]: " e_ch
+      e_ch=${e_ch:-$prev_extras}
       [ -n "$e_ch" ] && profiles+=("$e_ch")
     fi
     SELECTED_PROFILES=$(IFS=,; echo "${profiles[*]}")
@@ -217,6 +260,8 @@ if "openship" in items and "caddy" in items:
     raise SystemExit("ERROR: openship and caddy cannot both bind ports 80/443 simultaneously.")
 if "rustfs" in items and "garage" in items:
     raise SystemExit("ERROR: pick either rustfs or garage for S3 storage, not both.")
+if "backrest" in items and "zerobyte" in items:
+    raise SystemExit("ERROR: pick either backrest or zerobyte for files-backup subdomain, not both.")
 print(",".join(items))
 ' "$SELECTED_PROFILES")
 

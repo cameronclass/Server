@@ -10,13 +10,24 @@ set -euo pipefail
 # - Caps BuildKit cache cleanly (default: 3GB) for small VPS disks
 # ==============================================================================
 
-LOCK_FILE="${SERVER_HYGIENE_LOCK:-/run/lock/server-hygiene.lock}"
-LOG_FILE="${SERVER_HYGIENE_LOG:-/var/log/server-hygiene.log}"
-KEEP_IMAGES="${KEEP_IMAGES:-3}"
-KEEP_BUILD_CACHE="${KEEP_BUILD_CACHE:-3GB}"
-HYGIENE_REPOS="${HYGIENE_REPOS:-}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="${ROOT_DIR}/.env"
+get_env_val() {
+  local val=""
+  if [ -f "$ENV_FILE" ]; then
+    val=$(sed -n "s/^${1}=//p" "$ENV_FILE" 2>/dev/null | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)
+  fi
+  printf '%s' "${val:-$2}"
+}
 
-mkdir -p "$(dirname "$LOCK_FILE")" "$(dirname "$LOG_FILE")"
+LOCK_FILE="${SERVER_HYGIENE_LOCK:-/run/lock/server-hygiene.lock}"
+BACKUP_LOCK_FILE="${SERVER_BACKUP_LOCK_FILE:-/run/lock/server-backup.lock}"
+LOG_FILE="${SERVER_HYGIENE_LOG:-/var/log/server-hygiene.log}"
+KEEP_IMAGES="${KEEP_IMAGES:-$(get_env_val KEEP_IMAGES 3)}"
+KEEP_BUILD_CACHE="${KEEP_BUILD_CACHE:-$(get_env_val KEEP_BUILD_CACHE 3GB)}"
+HYGIENE_REPOS="${HYGIENE_REPOS:-$(get_env_val HYGIENE_REPOS "")}"
+
+mkdir -p "$(dirname "$LOCK_FILE")" "$(dirname "$BACKUP_LOCK_FILE")" "$(dirname "$LOG_FILE")"
 
 exec 8>"$LOCK_FILE"
 if ! flock -n 8; then
@@ -24,11 +35,19 @@ if ! flock -n 8; then
   exit 0
 fi
 
+# Never run hygiene while an offline mail/DB backup or restore holds the backup lock
+exec 9>"$BACKUP_LOCK_FILE"
+if ! flock -n 9; then
+  printf '[%s] [hygiene] Backup/restore in progress; skipping run.\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$LOG_FILE"
+  exit 0
+fi
+flock -u 9
+
 {
   printf '[%s] === Starting rollback-safe Docker hygiene ===\n' "$(date '+%Y-%m-%d %H:%M:%S')"
 
-  # 1. Remove exited containers older than 1h
-  docker container prune -f --filter "until=1h" || true
+  # 1. Remove exited non-infrastructure containers older than 1h
+  docker container prune -f --filter "until=1h" --filter "label!=com.docker.compose.project=server" || true
 
   # 2. Prune ONLY dangling (<none>) untagged layers — keep rollback tags intact
   docker image prune -f || true

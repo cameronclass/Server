@@ -76,6 +76,66 @@ class BootstrapTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((Path(folder) / '.ssh').exists())
 
+    def test_docker_user_firewall_flushes_uses_ctorigdstport_and_drops_rfc1918_bypass(self):
+        helpers = OS_SEC[OS_SEC.index('has_profile() {'):OS_SEC.index('echo "🕒 [1/5]')]
+        builder = OS_SEC[OS_SEC.index('build_docker_user_rules() {'):OS_SEC.index('DOCKER_USER_RULES=$(')]
+        res = bash(
+            'ACTIVE_PROFILES="openship,mail,wg-easy"\n'
+            'MAIL_SMTP_PORT=2525; MAIL_SMTPS_PORT=465; MAIL_SUBMISSION_PORT=587; MAIL_IMAPS_PORT=993; MAIL_SIEVE_PORT=4190\n'
+            'WG_UDP_PORT=51825\n'
+            + helpers + '\n' + builder + '\nbuild_docker_user_rules\n'
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        rules = res.stdout
+        self.assertIn('-F DOCKER-USER', rules)
+        self.assertNotIn(':ufw-user-forward', rules)
+        self.assertNotIn('10.0.0.0/8', rules)
+        self.assertNotIn('172.16.0.0/12', rules)
+        self.assertNotIn('192.168.0.0/16', rules)
+        self.assertIn('--ctstate DNAT --ctorigdstport 443 -j RETURN', rules)
+        self.assertIn('--ctstate DNAT --ctorigdstport 2525 -j RETURN', rules)
+        self.assertIn('--ctstate DNAT --ctorigdstport 51825 -j RETURN', rules)
+
+        # Disabling mail and wg-easy removes those ports cleanly
+        res_off = bash(
+            'ACTIVE_PROFILES="openship"\n'
+            'MAIL_SMTP_PORT=2525; MAIL_SMTPS_PORT=465; MAIL_SUBMISSION_PORT=587; MAIL_IMAPS_PORT=993; MAIL_SIEVE_PORT=4190\n'
+            'WG_UDP_PORT=51825\n'
+            + helpers + '\n' + builder + '\nbuild_docker_user_rules\n'
+        )
+        self.assertEqual(res_off.returncode, 0, res_off.stderr)
+        self.assertNotIn('2525', res_off.stdout)
+        self.assertNotIn('51825', res_off.stdout)
+
+    def test_backup_script_gates_services_on_compose_profiles_and_blocks_local_s3_loop(self):
+        backup_sh = (ROOT / 'backup/backup.sh').read_text()
+        gating = backup_sh[backup_sh.index('profile_enabled() {'):backup_sh.index('notify() {')]
+        # Even when wizard generated POSTGRES_PASSWORD / VALKEY_PASSWORD / S3_ACCESS_KEY,
+        # minimal profile must NOT mark has_pg, has_valkey, or has_s3 enabled.
+        res = subprocess.run(
+            ['sh', '-ec',
+             'COMPOSE_PROFILES="openship,sso,monitoring,backup-cli"\n'
+             'POSTGRES_PASSWORD=secret VALKEY_PASSWORD=secret S3_ACCESS_KEY=k S3_SECRET_KEY=s\n'
+             + gating + '\nprintf "%s,%s,%s\\n" "$has_pg" "$has_valkey" "$has_s3"\n'],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), '0,0,0')
+
+        # Offsite S3 guard rejects https://s3.<SERVER_DOMAIN> self-backup loop
+        offsite_fn = backup_sh[backup_sh.index('offsite_s3() ('):backup_sh.index('offsite_ssh() (')]
+        loop = subprocess.run(
+            ['sh', '-ec',
+             's3_url="http://rustfs:9000" SUBDOMAIN_S3="s3" SERVER_DOMAIN="demo.example"\n'
+             'BACKUP_EXTERNAL_S3_ENDPOINT="https://s3.demo.example"\n'
+             'BACKUP_EXTERNAL_S3_BUCKET="backups"\n'
+             'BACKUP_EXTERNAL_S3_ACCESS_KEY="k" BACKUP_EXTERNAL_S3_SECRET_KEY="s"\n'
+             + offsite_fn + '\noffsite_s3\n'],
+            text=True, capture_output=True,
+        )
+        self.assertNotEqual(loop.returncode, 0)
+        self.assertIn('points to this host', loop.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

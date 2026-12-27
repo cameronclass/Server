@@ -12,7 +12,7 @@ sudo just modules
 ### Смена платформы (например, Openship → Caddy + Arcane)
 `openship` и `caddy` делят порты `80/443`, поэтому одновременно активна только одна из них:
 1. Выберите пресет `arcane-4gb` или `komodo-rust` в `sudo just modules`.
-2. `openship-edge` остановится, `server-caddy` автоматически поднимет HTTPS для всех активных поддоменов через Docker-лейблы + Tinyauth `forward_auth`.
+2. `openship-edge` остановится, `server-caddy` автоматически поднимет HTTPS для всех активных поддоменов из `scripts/sync-routes.sh` (с учётом `DISABLE_PUBLIC_SUBDOMAINS` и Tinyauth `forward_auth`) плюс для любых ваших контейнеров с `caddy:` Docker-лейблами в сети `edge-proxy`.
 
 ### Установка Dokploy (только для серверов 8+ GB RAM)
 ```bash
@@ -36,7 +36,7 @@ sudo just s3-bucket my-shop
 ```
 Затем в `https://s3-console.ВАШ_ДОМЕН` создайте отдельного IAM-пользователя с правами только на этот бакет.
 
-Чтобы ваш контейнер (в Openship, Arcane или Compose) видел общий PostgreSQL 18 (`data-postgres:5432`), Valkey 9 (`data-valkey:6379`) и RustFS (`rustfs:9000`), подключите его к внешней сети **`data-app`**:
+Чтобы ваш контейнер (в Openship, Arcane, Komodo или Compose) видел общий PostgreSQL 18 (`data-postgres:5432`), Valkey 9 (`data-valkey:6379`) и RustFS (`rustfs:9000`) / Garage (`garage:3900`), подключите его к внешней сети **`data-app`**:
 ```yaml
 services:
   app:
@@ -52,20 +52,20 @@ networks:
 ## 3. Бэкапы и восстановление
 
 ### Уровень 1 (По умолчанию — через UI)
-- **Databasus (`https://backup.ВАШ_ДОМЕН`):** регулярные дампы и PITR PostgreSQL 18 с выгрузкой в S3 / Google Drive / SFTP и уведомлениями в Telegram.
-- **Openship (`https://server.ВАШ_ДОМЕН`):** встроенные бэкапы проектов и Docker-томов в S3 / R2 / SFTP.
-- **Опционально для файлов и томов:** включите профиль `backrest` (лёгкий Go + Restic/Rustic) или `zerobyte` (SaaS-UI + Rclone/GDrive) на поддомене `files-backup.ВАШ_ДОМЕН`.
+- **Databasus (`https://backup.ВАШ_ДОМЕН`):** регулярные дампы и PITR PostgreSQL 18 с выгрузкой во внешний S3 / Google Drive / SFTP и уведомлениями в Telegram.
+- **Openship (`https://server.ВАШ_ДОМЕН`):** встроенные бэкапы проектов и Docker-томов во внешний S3 / R2 / SFTP.
+- **Опционально для файлов и конфигов:** включите профиль `backrest` (Go + Restic/Rustic) или `zerobyte` (SaaS-UI + Rclone/GDrive) на поддомене `files-backup.ВАШ_ДОМЕН` (в контейнеры в режиме `:ro` примонтированы `.env`, `credentials/`, `files/` и база Passkeys `pocket_id_data`).
 
-### Уровень 2 (Опциональный зашифрованный CLI-бэкап — профиль `backup-cli`)
-Включите профиль `backup-cli` для ночного systemd-таймера (03:00) с шифрованием `age` и выгрузкой на внешний S3/SSH:
+### Уровень 2 (Рекомендуется для полного DR — профиль `backup-cli`)
+Включите профиль `backup-cli` (при установке или через `sudo just modules`) для ночного systemd-таймера (03:00) с шифрованием `age` (PostgreSQL 18, Valkey 9, бакеты RustFS, почта Stalwart, база Passkeys Pocket ID, `.env` и `credentials/`) и выгрузкой на внешний S3/SSH:
 ```bash
 sudo just backup
 sudo just restore /opt/server/backups/pg_all_databases_TIMESTAMP.sql.gz.age restore-pg-check
 ```
-`scripts/restore.sh` проверяет SHA-256, защищает от path-traversal и восстанавливает PostgreSQL 18 / Valkey 9 в **новый изолированный контейнер и том без сети** (`--network none`), не затрагивая рабочие данные.
+`scripts/restore.sh` проверяет SHA-256, защищает от path-traversal и восстанавливает PostgreSQL 18 / Valkey 9 / почту / Passkeys в **новый изолированный контейнер и том без сети** (`--network none`), не затрагивая рабочие данные.
 
 > [!IMPORTANT]
-> При использовании `backup-cli` обязательно сохраните приватный ключ `backups/.age-identity` вне VPS — без него расшифровать архивы невозможно.
+> При использовании `backup-cli` обязательно сохраните приватный ключ `/opt/server/.age-identity` вне VPS (он хранится отдельно от папки `backups/` и не монтируется в контейнеры) — без него расшифровать архивы после гибели диска невозможно.
 
 ---
 

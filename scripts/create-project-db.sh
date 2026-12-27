@@ -9,6 +9,7 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "Run with sudo: this helper needs Docker and private credential storage." >&2
   exit 1
 fi
+export LC_ALL=C
 PROJECT_DB="$1"
 PROJECT_USER="${2:-${PROJECT_DB}_user}"
 for NAME in "$PROJECT_DB" "$PROJECT_USER"; do
@@ -51,7 +52,7 @@ PROJECT_PASS="$(openssl rand -hex 24)"
 chmod 600 "$SECRETS_FILE"
 trap 'echo "Creation incomplete. Credentials retained at $SECRETS_FILE; inspect database/role state before retrying." >&2' ERR
 pg >/dev/null <<SQL
-CREATE ROLE "${PROJECT_USER}" LOGIN PASSWORD '${PROJECT_PASS}';
+CREATE ROLE "${PROJECT_USER}" LOGIN CONNECTION LIMIT 20 PASSWORD '${PROJECT_PASS}';
 SQL
 # No application can connect before PUBLIC access is revoked.
 if ! pg >/dev/null <<SQL
@@ -68,9 +69,10 @@ then
   exit 1
 fi
 pg >/dev/null <<SQL
+REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
 REVOKE CONNECT ON DATABASE "${PROJECT_DB}" FROM PUBLIC;
 ALTER DATABASE "${PROJECT_DB}" ALLOW_CONNECTIONS true;
 SQL
 trap - ERR
 echo "Created ${PROJECT_DB} and ${PROJECT_USER}. Credentials: ${SECRETS_FILE}"
-echo "Attach the Dokploy application to data-app before using the connection."
+echo "Attach your application container (Openship / Arcane / Komodo / Compose) to data-app before using DATABASE_URL."
