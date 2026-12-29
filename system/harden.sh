@@ -240,7 +240,7 @@ if [ "$SSH_TAILSCALE_ONLY" = "1" ]; then
     PORT_ALT=$(printf '%s' "$SSH_PORTS" | tr '\n' '|' | sed 's/|$//')
     REM_NUMS=$(ufw status numbered 2>/dev/null | awk -v pat="^\\[[[:space:]]*[0-9]+\\][[:space:]]+(${PORT_ALT}|22|OpenSSH)(/tcp)?([[:space:]]|$)" '
       $0 ~ pat && $0 ~ /(ALLOW|LIMIT)/ && $0 !~ /tailscale0/ {
-        gsub(/[\[\]]/, "", $1); print $1
+        sub(/^\[[[:space:]]*/, ""); sub(/\].*$/, ""); print
       }' | sort -rn || true)
     for num in $REM_NUMS; do
       [[ "$num" =~ ^[0-9]+$ ]] && ufw --force delete "$num" >/dev/null 2>&1 || true

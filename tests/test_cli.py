@@ -628,7 +628,7 @@ class CliUnitTests(unittest.TestCase):
             # action_manage_services dispatches enable when off and disable when active
             svc_calls = []
             with patch.object(agents, "get_user_home", return_value=None), \
-                 patch.object(agents, "get_service_state", side_effect=["off", "off", "active", "active"]), \
+                 patch.object(agents, "get_service_state", side_effect=["off", "off", "active", "active", "off"]), \
                  patch.object(agents.ui, "select", side_effect=["t3code", "t3code", "back"]), \
                  patch.object(agents.ui, "confirm", return_value=True), \
                  patch.object(agents, "_run_agents_sh", side_effect=lambda _r, a, **_k: svc_calls.append(a)):

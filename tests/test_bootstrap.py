@@ -342,15 +342,17 @@ class BootstrapTests(unittest.TestCase):
         sock_fn = SSH_SH[SSH_SH.index('ssh_socket_managed() {'):SSH_SH.index('allow_port_in_active_ufw() {')]
         with tempfile.TemporaryDirectory() as tmp:
             dropin = Path(tmp) / 'ssh.socket.d' / 'serverup-port.conf'
+            backup = Path(tmp) / 'original.dropin'
             res = bash(
                 f'SSH_SOCKET_DROPIN={str(dropin)!r}\n'
+                f'BACKUP_FILE={str(backup)!r}\n'
                 + sock_fn + '\n'
                 'write_socket_port_dropin 22 2222\n'
                 'cat "$SSH_SOCKET_DROPIN"\n'
-                'cp "$SSH_SOCKET_DROPIN" "${SSH_SOCKET_DROPIN}.bak"\n'
+                'cp "$SSH_SOCKET_DROPIN" "$BACKUP_FILE"\n'
                 'write_socket_port_dropin 22\n'
-                '[ ! -e "$SSH_SOCKET_DROPIN" ]\n'
-                'restore_socket_dropin 1 "${SSH_SOCKET_DROPIN}.bak"\n'
+                '[ ! -e "$SSH_SOCKET_DROPIN" ] && [ ! -d "$(dirname "$SSH_SOCKET_DROPIN")" ]\n'
+                'restore_socket_dropin 1 "$BACKUP_FILE"\n'
                 '[ -f "$SSH_SOCKET_DROPIN" ]\n'
             )
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -412,29 +414,33 @@ class BootstrapTests(unittest.TestCase):
     def test_harden_behavioral_tailscale_guard_fail2ban_and_crowdsec_fallback(self):
         # 1) SSH_TAILSCALE_ONLY=1 keeps public SSH when tailscale0 has no 100.x IPv4; deletes public rules when 100.x present
         ts_block = HARDEN[HARDEN.index('TAILSCALE_SSH_VERIFIED=0'):HARDEN.index('ufw default deny incoming')]
-        no_ts = bash(
-            'SSH_TAILSCALE_ONLY=1\nSSH_PORTS="22"\n'
-            'ip() { return 1; }\n'
-            'ufw() { echo "UFW:$*"; }\n'
-            + ts_block + '\n'
-            'echo "VERIFIED=$TAILSCALE_SSH_VERIFIED"\n'
-        )
-        self.assertEqual(no_ts.returncode, 0, no_ts.stderr)
-        self.assertIn('VERIFIED=0', no_ts.stdout)
-        self.assertIn('UFW:allow 22/tcp comment SSH', no_ts.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_no = Path(tmp) / 'ufw-no.log'
+            no_ts = bash(
+                f'UFW_LOG={str(log_no)!r}\nSSH_TAILSCALE_ONLY=1\nSSH_PORTS="22"\n'
+                'ip() { return 1; }\n'
+                'ufw() { echo "UFW:$*" >> "$UFW_LOG"; }\n'
+                + ts_block + '\n'
+                'echo "VERIFIED=$TAILSCALE_SSH_VERIFIED"\n'
+            )
+            self.assertEqual(no_ts.returncode, 0, no_ts.stderr)
+            self.assertIn('VERIFIED=0', no_ts.stdout)
+            self.assertIn('UFW:allow 22/tcp comment SSH', log_no.read_text())
 
-        yes_ts = bash(
-            'SSH_TAILSCALE_ONLY=1\nSSH_PORTS="2222"\n'
-            'ip() { echo "inet 100.64.1.9/32 scope global tailscale0"; }\n'
-            'ufw() { [ "$1" = "status" ] && { echo "[ 1] 2222/tcp ALLOW IN Anywhere"; return 0; }; echo "UFW:$*"; }\n'
-            + ts_block + '\n'
-            'echo "VERIFIED=$TAILSCALE_SSH_VERIFIED"\n'
-        )
-        self.assertEqual(yes_ts.returncode, 0, yes_ts.stderr)
-        self.assertIn('VERIFIED=1', yes_ts.stdout)
-        self.assertIn('UFW:allow in on tailscale0 to any port 2222 proto tcp', yes_ts.stdout)
-        self.assertIn('UFW:delete allow OpenSSH', yes_ts.stdout)
-        self.assertIn('UFW:--force delete 1', yes_ts.stdout)
+            log_yes = Path(tmp) / 'ufw-yes.log'
+            yes_ts = bash(
+                f'UFW_LOG={str(log_yes)!r}\nSSH_TAILSCALE_ONLY=1\nSSH_PORTS="2222"\n'
+                'ip() { echo "inet 100.64.1.9/32 scope global tailscale0"; }\n'
+                'ufw() { [ "$1" = "status" ] && { echo "[ 1] 2222/tcp ALLOW IN Anywhere"; return 0; }; echo "UFW:$*" >> "$UFW_LOG"; }\n'
+                + ts_block + '\n'
+                'echo "VERIFIED=$TAILSCALE_SSH_VERIFIED"\n'
+            )
+            self.assertEqual(yes_ts.returncode, 0, yes_ts.stderr)
+            self.assertIn('VERIFIED=1', yes_ts.stdout)
+            ufw_calls = log_yes.read_text()
+            self.assertIn('UFW:allow in on tailscale0 to any port 2222 proto tcp', ufw_calls)
+            self.assertIn('UFW:delete allow OpenSSH', ufw_calls)
+            self.assertIn('UFW:--force delete 1', ufw_calls)
 
         # 2) CrowdSec failure cleanly falls back to setup_fail2ban
         ips_dispatch = HARDEN[HARDEN.index('if [ "$IPS_ENGINE" = "crowdsec" ]'):HARDEN.index('echo "OK OS hardened')]
