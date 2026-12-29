@@ -38,34 +38,42 @@ Reopen the menu anytime with `sudo serverup` (on the VPS) or `serverup` (on your
 ## How It Works
 
 ```text
-┌  serverup v4.0.0
-│  4096 MB RAM · Ubuntu 24.04
+┌  serverup v4.1.0
+│
+│  ╭─ Server passport ────────────────────────────────────────╮
+│  │ ◆ System   Ubuntu 24.04 · 6.8.0 (x86_64 · kvm)           │
+│  │ ◆ CPU      2 vCPU · Intel Xeon                           │
+│  │ ◆ RAM      4.0 GB (3.4 GB free) · Swap 2.0 GB            │
+│  │ ◆ Disk     40 GB (34 GB free · 15% used)                 │
+│  │ ◆ Network  IPv4 203.0.113.10 · IPv6 no                   │
+│  ╰──────────────────────────────────────────────────────────╯
 │
 ◇  What are we setting up on this server?
 │  ❯ 1. Basic security only
 │         Safe SSH key login, your user, firewall, swap. Zero extra apps.
 │    2. Websites & projects
-│         Security, clean terminal, ~/Server & ~/Github, ready hosting stack.
+│         Security, clean terminal, ~/Server & projects folder, ready hosting stack.
 │    3. AI agents server
-│         Security, clean terminal, ~/Github & ~/Workspace, AI tools, phone apps & RAM guard.
+│         Security, clean terminal, projects & ~/Workspace, AI tools, phone apps & RAM guard.
 │    4. Everything together (websites + AI agents)
 │         Security, clean terminal, all folders, hosting stack and AI agents.
 ```
 
-1. **Language (`English` / `Русский`)** — picked first and saved.
+1. **Language + Server Passport** — picks `English` / `Русский`, displays an instant zero-dependency hardware passport, and offers an optional VPS speed test (`bench.sh` ~30s or `YABS` ~3m, skipped by default).
 2. **Role** — stop at basic security, or include hosting, AI agents, or both. You only see questions relevant to your choice.
-3. **Safe SSH lockdown** — creates your Linux user, imports keys from `github.com/<user>.keys` or manual paste, verifies a real `Accepted publickey` login in server logs, and only then disables `root` and password logins.
-4. **Clean home layout** — program code stays in `/opt/serverup`; your data lives cleanly in `~/Server`, projects in `~/Github`, and optional skills/rules in `~/Workspace`. Updating `serverup` never touches your files.
+3. **Flexible SSH & IPS** — choose GitHub keys, a 30-second key creation guide, Zero-Trust Tailscale SSH (hides port 22 after verification), or reinforced password login; optional custom SSH port with dual-port staging, optional password-protected `sudo`, modern `ssh-audit` cryptography, and native `Fail2Ban` (default) or opt-in `CrowdSec`.
+4. **Clean home layout** — program code stays in `/opt/serverup`; your data lives in `~/Server`, repositories in your chosen folder (`~/Github`, `~/Gitlab`, `~/Projects`, or custom), and optional skills/rules in `~/Workspace`. Updating `serverup` never touches your files.
 5. **Done card** — prints every URL, password, and exact launch command so you know what to open next.
 
 ---
 
 ## What's Included
 
-### Clean Terminal (Optional)
+### Clean Terminal & MOTD (Optional)
 
 - `zsh` + `Starship` + `zsh-autosuggestions` + `zsh-syntax-highlighting` (~15 MB, zero extra bloat).
-- Crisp Nerd Font icons with **zero color emojis** (or a universal plain-geometric fallback).
+- Live 2-second Nerd Font glyph check before choosing crisp Nerd Font icons (zero color emojis) vs universal plain-geometric symbols (`◆`, `❯`).
+- Optional clean SSH welcome banner (MOTD) replacing Ubuntu MOTD clutter with the zero-dependency Server Passport.
 - Recommended font on your computer: **JetBrainsMono Nerd Font** (`brew install --cask font-jetbrains-mono-nerd-font` on macOS).
 
 ### AI Agents Hub (Extensible 4-Layer Catalog)
@@ -77,6 +85,8 @@ Reopen the menu anytime with `sudo serverup` (on the VPS) or `serverup` (on your
 | **24/7 Messenger Assistants** | [Hermes Agent](https://github.com/NousResearch/hermes-agent), [OpenClaw](https://openclaw.ai) | Always-on assistants in Telegram, WhatsApp, Discord & Slack |
 | **Skills, Rules & Savings** | [skillshare](https://github.com/runkids/skillshare), [RTK](https://github.com/rtk-ai/rtk), optional `~/Workspace` Git repo | One synced library across 45+ agents + 60–90% token compression |
 
+- **Ready foundation:** installs Node.js 22 LTS, `uv` (fast Python/MCP runtime), GitHub CLI (`gh`), `jq`, and `ripgrep`.
+- **Loopback 24/7 services & clean lifecycle:** toggle `systemd` services for T3 Code (`127.0.0.1:3773`), OpenCode (`127.0.0.1:4096`), OpenClaw (`loopback:18789`), and Hermes (`hermes gateway run`), check versions, or cleanly uninstall any tool without touching your data folders.
 - **Automatic RAM guardrails:** scales a `systemd` user slice (`MemoryHigh` / `MemoryMax` / `CPUQuota`) + `earlyoom` to your exact VPS RAM, keeping ~500 MB free for OS and SSH so multi-agent sessions never freeze the machine.
 - **Private by default:** remote UIs and 24/7 assistants never open public firewall ports; `serverup` offers `Tailscale` for safe private access from phone and laptop.
 
@@ -95,10 +105,10 @@ Optional add-ons: `Tailscale`, `WireGuard VPN (wg-easy)`, `GOST v3 proxy`, `Pock
 
 ## Security Baseline
 
-- **SSH:** GitHub or manual key validation with `ssh-keygen`, home permission fix, live `Accepted publickey` log proof, nested `Match` guard, automatic rollback.
+- **SSH:** 4 login modes (GitHub keys, 30s key creation guide, Tailscale Zero-Trust SSH, reinforced password), optional dual-port custom SSH staging (`sshd_config` + Ubuntu 24.04 `ssh.socket`), optional password-protected `sudo`, modern `ssh-audit` AEAD/EtM ciphers with conditional post-quantum KEX, live log verification, nested `Match` guard, automatic rollback.
 - **Firewall:** UFW + `DOCKER-USER` chain (closes Docker's UFW bypass), boot conflict cleanup, verified directly in kernel `iptables`. Ports `80`/`443` stay closed unless hosting is enabled.
-- **Resilience:** TCP BBR, `zram` + disk-checked 2 GB swap, `unattended-upgrades`, Rust `Reaction` IPS (Fail2Ban fallback), Docker log rotation, rollback-safe cache cleanup.
-- **Least privilege:** Every AI tool, `gh auth login`, and `~/Workspace` clone runs as your non-root user with isolated `HOME`, never inside `/root`.
+- **Intrusion Prevention & Audits:** Native `apt` `Fail2Ban` by default (zero third-party IPS repos) or opt-in `CrowdSec` with `DOCKER-USER` protection automatically synced after `ufw reload`, plus on-demand `Lynis` security audit (`Hardening Index X/100`).
+- **Resilience & Least Privilege:** TCP BBR, `zram` + disk-checked 2 GB swap, `unattended-upgrades`, Docker log rotation, and isolated non-root execution for every AI tool, `uv`, `gh`, and `~/Workspace`.
 
 ---
 

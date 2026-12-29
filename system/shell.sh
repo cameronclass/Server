@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # ==============================================================================
-# serverup — Clean Minimal Terminal Shell (zsh + Starship + 2 lightweight plugins)
-#            & Role-Based Home Directory Provisioning
+# serverup — Clean Minimal Terminal Shell (zsh + Starship + 2 lightweight plugins),
+#            Optional Zero-Dependency SSH MOTD & Role-Based Home Folder Provisioning
 # ==============================================================================
 # Usage:
-#   sudo system/shell.sh <user> [--style nerd|plain] [--folders Server,Github] [--folders-only]
+#   sudo system/shell.sh <user> [--style nerd|plain] [--folders Server,Github] [--folders-only] [--motd]
 # ==============================================================================
 
 if [ "$EUID" -ne 0 ]; then
@@ -14,18 +14,21 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET_USER="${1:-}"
 shift || true
 
 STYLE="nerd"
 FOLDERS=""
 FOLDERS_ONLY=0
+INSTALL_MOTD=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --style)        STYLE="${2:-nerd}"; shift 2 ;;
     --folders)      FOLDERS="${2:-}"; shift 2 ;;
     --folders-only) FOLDERS_ONLY=1; shift ;;
+    --motd)         INSTALL_MOTD=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -66,16 +69,20 @@ run_as_user_write() {
     bash -eo pipefail -c 'cat > "$1" && chmod 644 "$1"' -- "$target"
 }
 
+validate_folder_name() {
+  local name="$1"
+  [[ "$name" != "." && "$name" != ".." && "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]]
+}
+
 if [ -n "$FOLDERS" ]; then
   IFS=',' read -ra _folder_list <<< "$FOLDERS"
   for folder in "${_folder_list[@]}"; do
-    case "$folder" in
-      Server|Github|Workspace)
-        ensure_user_dir "${USER_HOME}/${folder}"
-        ;;
-      "") ;;
-      *) echo "Unsupported home folder name: ${folder}" >&2; exit 1 ;;
-    esac
+    [ -n "$folder" ] || continue
+    validate_folder_name "$folder" || {
+      echo "Unsupported home folder name: ${folder}" >&2
+      exit 1
+    }
+    ensure_user_dir "${USER_HOME}/${folder}"
   done
 fi
 
@@ -305,6 +312,24 @@ command -v starship >/dev/null 2>&1 && eval "$(starship init zsh)"
 EOF
 )
 upsert_block "${USER_HOME}/.zshrc" "# BEGIN serverup shell" "# END serverup shell" "$ZSHRC_BLOCK"
+
+if [ "$INSTALL_MOTD" -eq 1 ]; then
+  for spam in /etc/update-motd.d/50-motd-news /etc/update-motd.d/10-help-text; do
+    [ -e "$spam" ] && chmod -x "$spam" 2>/dev/null || true
+  done
+  if [ -f /etc/motd ] && [ ! -L /etc/motd ]; then
+    : > /etc/motd
+  fi
+  mkdir -p /etc/update-motd.d
+  SYSINFO_SCRIPT="${ROOT_DIR}/cli/sysinfo.py"
+  cat > /etc/update-motd.d/99-serverup <<EOF
+#!/usr/bin/env bash
+if [ -r "${SYSINFO_SCRIPT}" ] && command -v python3 >/dev/null 2>&1; then
+  python3 "${SYSINFO_SCRIPT}" --motd 2>/dev/null || true
+fi
+EOF
+  chmod 755 /etc/update-motd.d/99-serverup
+fi
 
 ZSH_BIN=$(command -v zsh)
 chsh -s "$ZSH_BIN" "$TARGET_USER" >/dev/null 2>&1 || usermod -s "$ZSH_BIN" "$TARGET_USER"

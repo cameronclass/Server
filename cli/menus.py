@@ -30,6 +30,7 @@ from cli.actions import (
 )
 from cli.agents import apply_ai_setup, prompt_ai_selection
 from cli.i18n import set_lang, t
+from cli.sysinfo import run_benchmark
 from cli.state import (
     REPO_ROOT,
     active_profiles,
@@ -52,9 +53,9 @@ from cli.state import (
 DEFAULT_REPO_URL = "https://github.com/cameronclass/Server.git"
 
 
-def install_tailscale() -> None:
+def install_tailscale(*, ssh: bool = False) -> bool:
     if not require_root():
-        return
+        return False
     if not shutil.which("tailscale"):
         with tempfile.NamedTemporaryFile(prefix="ts-install-", suffix=".sh", delete=False) as tf:
             installer = tf.name
@@ -64,7 +65,66 @@ def install_tailscale() -> None:
             run_cmd(["sh", installer])
         finally:
             Path(installer).unlink(missing_ok=True)
-    run_cmd(["tailscale", "up"])
+    cmd = ["tailscale", "up", "--ssh"] if ssh else ["tailscale", "up"]
+    res = run_cmd(cmd, check=False)
+    return res.returncode == 0
+
+
+def parse_lynis_summary(stdout: str, report_path: Path = Path("/var/log/lynis-report.dat")) -> tuple[str, list[str]]:
+    """Extract Lynis Hardening Index and top suggestions from stdout with lynis-report.dat fallback."""
+    score = ""
+    m = re.search(r"Hardening index\s*:\s*(\d+)", stdout)
+    if m:
+        score = m.group(1)
+    elif report_path.is_file():
+        m2 = re.search(r"^hardening_index=(\d+)", report_path.read_text(encoding="utf-8", errors="ignore"), re.MULTILINE)
+        if m2:
+            score = m2.group(1)
+    suggestions: list[str] = []
+    for raw in stdout.splitlines():
+        line = raw.strip()
+        if line.startswith("* ") and len(line) > 4:
+            suggestions.append(line[2:].strip())
+        elif line.startswith("! ") and len(line) > 4:
+            suggestions.append(line[2:].strip())
+    return score, suggestions[:6]
+
+
+def action_security_audit() -> None:
+    if not require_root():
+        return
+    if not shutil.which("lynis"):
+        with ui.Spinner(t("lynis_installing")):
+            env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+            run_cmd(["apt-get", "update", "-y"], capture=True, env=env)
+            run_cmd(["apt-get", "install", "-y", "lynis"], capture=True, env=env)
+    with ui.Spinner(t("lynis_running")):
+        res = run_cmd(["lynis", "audit", "system", "--quick", "--no-colors"], check=False, capture=True)
+    score, suggestions = parse_lynis_summary(res.stdout)
+    lines = [t("lynis_score", score=score or "?")]
+    if suggestions:
+        lines.append("")
+        lines.append(t("lynis_suggestions"))
+        lines.extend(f"  · {item}" for item in suggestions)
+    else:
+        lines.append(t("lynis_clean"))
+    ui.note_box(t("lynis_title"), lines)
+
+
+def action_benchmark() -> None:
+    choice = ui.select(t("bench_prompt"), [
+        ("quick", t("bench_quick_title"), t("bench_quick_hint")),
+        ("full", t("bench_full_title"), t("bench_full_hint")),
+        ("back", t("back")),
+    ], default=0, allow_cancel=True)
+    if choice not in ("quick", "full"):
+        return
+    ui.step_header(t("bench_running"))
+    rc = run_benchmark(choice)
+    if rc == 0:
+        ui.ok(t("bench_done"))
+    else:
+        ui.warn(t("bench_failed"))
 
 
 def action_install_shell(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
@@ -75,15 +135,20 @@ def action_install_shell(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
     if not user:
         ui.err(t("ai_no_user"))
         return
-    style = ui.select(t("ob_shell_style_prompt"), [
+    style = ui.select(t("ob_shell_style_prompt", glyph="\uf07c"), [
         ("nerd", t("ob_shell_nerd_title"), t("ob_shell_nerd_hint")),
         ("plain", t("ob_shell_plain_title"), t("ob_shell_plain_hint")),
     ], default=0) or "nerd"
+    want_motd = ui.confirm(t("ob_shell_motd_ask"), default=True)
+    cmd = ["bash", str(repo_root / "system/shell.sh"), user, "--style", style]
+    if want_motd:
+        cmd.append("--motd")
     with ui.Spinner(t("ob_step_shell")):
-        run_cmd(["bash", str(repo_root / "system/shell.sh"), user, "--style", style], cwd=repo_root, capture=True)
+        run_cmd(cmd, cwd=repo_root, capture=True)
     st = load_server_state(d_dir)
     st["shell"] = True
     st["shell_style"] = style
+    st["motd_enabled"] = want_motd
     save_server_state(d_dir, st, user=user)
     if style == "nerd":
         ui.dim(t("card_font_tip"))
@@ -134,24 +199,45 @@ def action_change_timezone(data_dir: Path = REPO_ROOT) -> None:
 def action_git_deploy_key(data_dir: Path = REPO_ROOT) -> None:
     key_name = ui.prompt_text("Deploy key name", default="serverup", validator=lambda v: None if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", v) else "Invalid key name.")
     user = get_server_user(data_dir)
-    ssh_dir = ((get_user_home(user) if user else None) or Path.home()) / ".ssh"
-    if ssh_dir.is_symlink():
-        ui.err(f"Refusing symlink: {ssh_dir}")
-        return
-    ssh_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(ssh_dir, 0o700)
-    chown_to_server_user(ssh_dir, user=user)
-    key_path = ssh_dir / key_name
-    pub_path = Path(f"{key_path}.pub")
-    if key_path.is_symlink() or pub_path.is_symlink():
-        ui.err(f"Refusing symlink: {key_path}")
-        return
-    if not key_path.exists():
-        run_cmd(["ssh-keygen", "-t", "ed25519", "-C", f"serverup-{key_name}-{socket.gethostname()}", "-f", str(key_path), "-N", ""], capture=True)
-        os.chmod(key_path, 0o600)
-        chown_to_server_user(key_path, user=user)
-    pub = subprocess.check_output(["ssh-keygen", "-y", "-P", "", "-f", str(key_path)], text=True).strip()
-    atomic_write_text(pub_path, pub + "\n", mode=0o644, user=user)
+    user_home = get_user_home(user) if user else None
+    comment = f"serverup-{key_name}-{socket.gethostname()}"
+
+    if os.geteuid() == 0 and user and user_home:
+        # Drop privileges to target user so root never creates/chmods/chowns inside user-owned ~/.ssh
+        script = (
+            'set -euo pipefail; '
+            'ssh_dir="$HOME/.ssh"; '
+            '[ ! -L "$ssh_dir" ] || { echo "Refusing symlink: $ssh_dir" >&2; exit 1; }; '
+            'mkdir -p "$ssh_dir" && chmod 700 "$ssh_dir"; '
+            'key="$ssh_dir/$1"; pub="${key}.pub"; '
+            '[ ! -L "$key" ] && [ ! -L "$pub" ] || { echo "Refusing symlink: $key" >&2; exit 1; }; '
+            'if [ ! -e "$key" ]; then ssh-keygen -q -t ed25519 -C "$2" -f "$key" -N ""; chmod 600 "$key"; fi; '
+            'ssh-keygen -y -P "" -f "$key" > "${pub}.tmp" && chmod 644 "${pub}.tmp" && mv "${pub}.tmp" "$pub"; '
+            'cat "$pub"'
+        )
+        res = run_cmd([
+            "runuser", "-u", user, "--", "env", "-i",
+            f"HOME={user_home}", f"USER={user}", "PATH=/usr/local/bin:/usr/bin:/bin",
+            "bash", "-c", script, "--", key_name, comment,
+        ], capture=True)
+        pub = res.stdout.strip()
+    else:
+        ssh_dir = (user_home or Path.home()) / ".ssh"
+        if ssh_dir.is_symlink():
+            ui.err(f"Refusing symlink: {ssh_dir}")
+            return
+        ssh_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(ssh_dir, 0o700)
+        key_path = ssh_dir / key_name
+        pub_path = Path(f"{key_path}.pub")
+        if key_path.is_symlink() or pub_path.is_symlink():
+            ui.err(f"Refusing symlink: {key_path}")
+            return
+        if not key_path.exists():
+            run_cmd(["ssh-keygen", "-t", "ed25519", "-C", comment, "-f", str(key_path), "-N", ""], capture=True)
+            os.chmod(key_path, 0o600)
+        pub = subprocess.check_output(["ssh-keygen", "-y", "-P", "", "-f", str(key_path)], text=True).strip()
+        atomic_write_text(pub_path, pub + "\n", mode=0o644, chown_owner=False)
     ui.note_box("Read-only GitHub Deploy Key", [pub, "", "GitHub -> Repo -> Settings -> Deploy keys (keep write access OFF)."])
 
 
@@ -296,13 +382,21 @@ def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
 
 def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
     d_dir = data_dir or resolve_data_dir(repo_root)
-    opts = [("doctor", t("health_doctor"))]
+    opts = [
+        ("doctor", t("health_doctor")),
+        ("lynis", t("health_lynis")),
+        ("bench", t("health_bench")),
+    ]
     if shutil.which("docker"):
         opts.extend([("stats", t("health_stats")), ("clean", t("health_clean"))])
     opts.extend([("report", t("health_report")), ("back", t("back"))])
     choice = ui.select(t("health_menu"), opts, allow_cancel=True)
     if choice == "doctor":
         run_doctor(repo_root, d_dir)
+    elif choice == "lynis":
+        action_security_audit()
+    elif choice == "bench":
+        action_benchmark()
     elif choice == "stats":
         run_cmd(["docker", "ps", "--format", "table {{.Names}}\t{{.Status}}\t{{.Ports}}"], check=False)
         print()

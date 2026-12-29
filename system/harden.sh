@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # ==============================================================================
-# serverup — OS Hardening, BBR, zram + Disk-Checked Swap, Reaction/Fail2Ban,
-#            UFW + DOCKER-USER & Kernel Runtime Verification
+# serverup — OS Hardening, BBR, zram + Disk-Checked Swap, UFW + DOCKER-USER
+#            Kernel Verification, Native Fail2Ban Default & Opt-In CrowdSec
 # ==============================================================================
 
 if [ "$EUID" -ne 0 ]; then
@@ -60,10 +60,23 @@ for SSH_PORT in $SSH_PORTS; do
   [[ "$SSH_PORT" =~ ^[0-9]+$ ]] && ((SSH_PORT >= 1 && SSH_PORT <= 65535)) || { echo "Invalid SSH port: ${SSH_PORT}" >&2; exit 1; }
 done
 
-# Read active profiles and ports from DATA_DIR/.env if present
+# Read active profiles and ports from DATA_DIR/.env and canonical security settings from state.json
 DATA_DIR="${SERVERUP_DATA_DIR:-$(python3 "${ROOT_DIR}/cli/state.py" --resolve-data-dir "$ROOT_DIR" 2>/dev/null || printf '%s' "$ROOT_DIR")}"
 ENV_FILE="${SERVER_ENV_FILE:-${DATA_DIR}/.env}"
 [ -f "$ENV_FILE" ] || ENV_FILE="${ROOT_DIR}/.env"
+
+SEC_JSON=$(python3 "${ROOT_DIR}/cli/state.py" --security-json "$DATA_DIR" 2>/dev/null || printf '{"ips_engine":"fail2ban","ssh_auth_mode":"key","ssh_tailscale_only":false,"ssh_port":0}')
+state_sec_val() {
+  python3 -c 'import json,sys; d=json.loads(sys.argv[1]); v=d.get(sys.argv[2], sys.argv[3]); print("1" if v is True else ("0" if v is False else v))' "$SEC_JSON" "$1" "$2"
+}
+
+IPS_ENGINE="${IPS_ENGINE:-$(state_sec_val ips_engine fail2ban)}"
+SSH_AUTH_MODE="${SSH_AUTH_MODE:-$(state_sec_val ssh_auth_mode key)}"
+SSH_TAILSCALE_ONLY="${SSH_TAILSCALE_ONLY:-$(state_sec_val ssh_tailscale_only 0)}"
+STATE_SSH_PORT=$(state_sec_val ssh_port 0)
+if [[ "$STATE_SSH_PORT" =~ ^[0-9]+$ ]] && (( STATE_SSH_PORT >= 1 && STATE_SSH_PORT <= 65535 )); then
+  SSH_PORTS=$(printf '%s\n%s\n' "$SSH_PORTS" "$STATE_SSH_PORT" | awk '/^[0-9]+$/ && !seen[$1]++ {print $1}')
+fi
 
 get_env_val() {
   local val=""
@@ -146,10 +159,15 @@ if [ "${SWAP_SIZE_KB:-0}" -lt 1500000 ]; then
 fi
 
 echo "[3/5] Installing security packages, zram & unattended-upgrades..."
-while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
-  sleep 3
-done
+wait_for_apt() {
+  if command -v fuser >/dev/null 2>&1; then
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
+      sleep 3
+    done
+  fi
+}
 
+wait_for_apt
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null
 BASE_PKGS=(sudo ufw nano curl wget git ca-certificates gnupg lsb-release python3 unattended-upgrades)
@@ -176,122 +194,7 @@ EOF
 fi
 systemctl enable --now unattended-upgrades >/dev/null 2>&1 || true
 
-echo "[4/5] Configuring intrusion prevention (Reaction Rust, fallback Fail2Ban)..."
-install_reaction() {
-  mkdir -p /usr/share/keyrings &&
-  curl -fsSL --connect-timeout 10 --max-time 30 https://azlux.fr/repo.gpg -o /usr/share/keyrings/azlux-archive-keyring.gpg &&
-  cat > /etc/apt/preferences.d/azlux.pref <<'PREF' &&
-Package: *
-Pin: origin packages.azlux.fr
-Pin-Priority: 100
-
-Package: reaction
-Pin: origin packages.azlux.fr
-Pin-Priority: 500
-PREF
-  cat > /etc/apt/sources.list.d/azlux.sources <<'SRC' &&
-Types: deb
-URIs: https://packages.azlux.fr/debian/
-Suites: stable
-Components: main
-Signed-By: /usr/share/keyrings/azlux-archive-keyring.gpg
-SRC
-  apt-get update -y &&
-  apt-get install -y reaction || {
-    rm -f /etc/apt/sources.list.d/azlux.sources /etc/apt/preferences.d/azlux.pref /usr/share/keyrings/azlux-archive-keyring.gpg
-    return 1
-  }
-}
-
-if command -v reaction >/dev/null 2>&1 || install_reaction >/dev/null 2>&1; then
-  mkdir -p /etc/reaction
-  REACTION_TMP=$(mktemp)
-  cat > "$REACTION_TMP" <<'EOF'
-start:
-  - ['sh', '-c', 'iptables -w -N reaction 2>/dev/null || iptables -w -F reaction']
-  - ['sh', '-c', 'iptables -w -A reaction -i lo -j RETURN']
-  - ['sh', '-c', 'iptables -w -C INPUT -j reaction 2>/dev/null || iptables -w -I INPUT -j reaction']
-  - ['sh', '-c', 'ip6tables -w -N reaction 2>/dev/null || ip6tables -w -F reaction || true']
-  - ['sh', '-c', 'ip6tables -w -A reaction -i lo -j RETURN || true']
-  - ['sh', '-c', 'ip6tables -w -C INPUT -j reaction 2>/dev/null || ip6tables -w -I INPUT -j reaction || true']
-stop:
-  - ['sh', '-c', 'iptables -w -D INPUT -j reaction 2>/dev/null || true']
-  - ['sh', '-c', 'iptables -w -F reaction 2>/dev/null || true']
-  - ['sh', '-c', 'iptables -w -X reaction 2>/dev/null || true']
-  - ['sh', '-c', 'ip6tables -w -D INPUT -j reaction 2>/dev/null || true']
-  - ['sh', '-c', 'ip6tables -w -F reaction 2>/dev/null || true']
-  - ['sh', '-c', 'ip6tables -w -X reaction 2>/dev/null || true']
-patterns:
-  ipv4:
-    regex: '(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)'
-  ipv6:
-    regex: '(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}'
-streams:
-  ssh:
-    cmd: ['journalctl', '-n0', '-f', '-o', 'cat', '_UID=0', '_COMM=sshd']
-    filters:
-      failedlogin_v4:
-        regex:
-          - '^Failed (?:password|publickey) for (?:invalid user )?.* from <ipv4> port [0-9]+(?: ssh2)?$'
-          - '^Invalid user .* from <ipv4> port [0-9]+$'
-          - '^Connection closed by (?:authenticating|invalid) user .* <ipv4> port [0-9]+(?: \[preauth\])?$'
-          - '^Disconnected from (?:authenticating|invalid) user .* <ipv4> port [0-9]+(?: \[preauth\])?$'
-        retry: 5
-        retryperiod: 10m
-        actions:
-          ban:
-            cmd: ['iptables', '-w', '-A', 'reaction', '-s', '<ipv4>', '-j', 'DROP']
-          unban:
-            after: 1h
-            cmd: ['iptables', '-w', '-D', 'reaction', '-s', '<ipv4>', '-j', 'DROP']
-      failedlogin_v6:
-        regex:
-          - '^Failed (?:password|publickey) for (?:invalid user )?.* from <ipv6> port [0-9]+(?: ssh2)?$'
-          - '^Invalid user .* from <ipv6> port [0-9]+$'
-          - '^Connection closed by (?:authenticating|invalid) user .* <ipv6> port [0-9]+(?: \[preauth\])?$'
-          - '^Disconnected from (?:authenticating|invalid) user .* <ipv6> port [0-9]+(?: \[preauth\])?$'
-        retry: 5
-        retryperiod: 10m
-        actions:
-          ban:
-            cmd: ['sh', '-c', 'ip6tables -w -A reaction -s "$1" -j DROP || true', 'sh', '<ipv6>']
-          unban:
-            after: 1h
-            cmd: ['sh', '-c', 'ip6tables -w -D reaction -s "$1" -j DROP || true', 'sh', '<ipv6>']
-EOF
-  systemctl enable reaction >/dev/null 2>&1
-  if ! [ -f /etc/reaction/config.yml ] || ! cmp -s "$REACTION_TMP" /etc/reaction/config.yml; then
-    install -m 644 "$REACTION_TMP" /etc/reaction/config.yml
-    systemctl restart reaction
-  elif ! systemctl is-active --quiet reaction; then
-    systemctl restart reaction
-  fi
-  rm -f "$REACTION_TMP"
-  sleep 1
-  systemctl is-active --quiet reaction
-else
-  apt-get install -y fail2ban python3-systemd >/dev/null
-  mkdir -p /etc/fail2ban/jail.d
-  cat > /etc/fail2ban/jail.d/99-serverup.local <<EOF
-[sshd]
-enabled = true
-bantime = 3600
-findtime = 600
-maxretry = 5
-port = $(tr '\n' ',' <<< "$SSH_PORTS" | sed 's/,$//')
-backend = systemd
-EOF
-  fail2ban-client -t >/dev/null
-  systemctl enable --now fail2ban >/dev/null
-  systemctl restart fail2ban
-  for ((attempt = 0; attempt < 15; attempt++)); do
-    fail2ban-client status sshd >/dev/null 2>&1 && break
-    sleep 1
-  done
-  fail2ban-client status sshd >/dev/null
-fi
-
-echo "[5/5] Configuring UFW + DOCKER-USER & verifying kernel chains..."
+echo "[4/5] Configuring UFW + DOCKER-USER & verifying kernel chains..."
 
 # Resolve canonical systemd unit to avoid alias blind spots (inspired by vps-secure-script)
 canonical_unit() {
@@ -316,9 +219,43 @@ for unit in netfilter-persistent.service iptables-persistent.service nftables.se
   fi
 done
 
-for SSH_PORT in $SSH_PORTS; do
-  ufw allow "${SSH_PORT}/tcp" comment 'SSH' >/dev/null
-done
+TAILSCALE_SSH_VERIFIED=0
+if [ "$SSH_TAILSCALE_ONLY" = "1" ]; then
+  if ip -4 addr show dev tailscale0 2>/dev/null | grep -Eq 'inet 100\.[0-9]+\.[0-9]+\.[0-9]+/'; then
+    TAILSCALE_SSH_VERIFIED=1
+    for SSH_PORT in $SSH_PORTS; do
+      ufw allow in on tailscale0 to any port "${SSH_PORT}" proto tcp comment 'SSH via Tailscale' >/dev/null
+      ufw delete allow "${SSH_PORT}/tcp" >/dev/null 2>&1 || true
+      ufw delete allow "${SSH_PORT}" >/dev/null 2>&1 || true
+      ufw delete limit "${SSH_PORT}/tcp" >/dev/null 2>&1 || true
+      ufw delete limit "${SSH_PORT}" >/dev/null 2>&1 || true
+    done
+    ufw delete allow 22/tcp >/dev/null 2>&1 || true
+    ufw delete allow 22 >/dev/null 2>&1 || true
+    ufw delete limit 22/tcp >/dev/null 2>&1 || true
+    ufw delete limit 22 >/dev/null 2>&1 || true
+    ufw delete allow OpenSSH >/dev/null 2>&1 || true
+    ufw delete limit OpenSSH >/dev/null 2>&1 || true
+    # Sweep any remaining public numbered rules for SSH ports or OpenSSH (highest index first)
+    PORT_ALT=$(printf '%s' "$SSH_PORTS" | tr '\n' '|' | sed 's/|$//')
+    REM_NUMS=$(ufw status numbered 2>/dev/null | awk -v pat="^\\[[[:space:]]*[0-9]+\\][[:space:]]+(${PORT_ALT}|22|OpenSSH)(/tcp)?([[:space:]]|$)" '
+      $0 ~ pat && $0 ~ /(ALLOW|LIMIT)/ && $0 !~ /tailscale0/ {
+        gsub(/[\[\]]/, "", $1); print $1
+      }' | sort -rn || true)
+    for num in $REM_NUMS; do
+      [[ "$num" =~ ^[0-9]+$ ]] && ufw --force delete "$num" >/dev/null 2>&1 || true
+    done
+  else
+    echo "Warning: SSH_TAILSCALE_ONLY=1 requested, but tailscale0 has no active 100.x IPv4; keeping public SSH open." >&2
+  fi
+fi
+
+if [ "$TAILSCALE_SSH_VERIFIED" -eq 0 ]; then
+  for SSH_PORT in $SSH_PORTS; do
+    ufw allow "${SSH_PORT}/tcp" comment 'SSH' >/dev/null
+  done
+fi
+
 ufw default deny incoming >/dev/null
 ufw default allow outgoing >/dev/null
 
@@ -394,10 +331,25 @@ ufw reload >/dev/null
 # Verify real kernel firewall state (do not trust `ufw status` alone)
 if command -v iptables >/dev/null 2>&1; then
   for SSH_PORT in $SSH_PORTS; do
-    iptables -S ufw-user-input 2>/dev/null | grep -Eq -- "-p tcp .*--dport ${SSH_PORT} .*-j ACCEPT" || {
-      echo "Kernel iptables verification failed: SSH port ${SSH_PORT}/tcp missing in ufw-user-input." >&2
-      exit 1
-    }
+    if [ "$TAILSCALE_SSH_VERIFIED" -eq 1 ]; then
+      iptables -S ufw-user-input 2>/dev/null | grep -Eq -- "-i tailscale0 .*-p tcp .*--dport ${SSH_PORT} .*-j ACCEPT" || {
+        echo "Kernel iptables verification failed: Tailscale SSH port ${SSH_PORT}/tcp missing in ufw-user-input." >&2
+        exit 1
+      }
+      if iptables -S ufw-user-input 2>/dev/null | grep -v -- "-i tailscale0 " | grep -Eq -- "-p tcp .*--dport ${SSH_PORT} .*-j (ACCEPT|ufw-user-limit)"; then
+        echo "Kernel iptables verification failed: public SSH rule for port ${SSH_PORT}/tcp survived in ufw-user-input." >&2
+        exit 1
+      fi
+      if command -v ip6tables >/dev/null 2>&1 && ip6tables -S ufw6-user-input 2>/dev/null | grep -v -- "-i tailscale0 " | grep -Eq -- "-p tcp .*--dport ${SSH_PORT} .*-j (ACCEPT|ufw6-user-limit)"; then
+        echo "Kernel ip6tables verification failed: public IPv6 SSH rule for port ${SSH_PORT}/tcp survived in ufw6-user-input." >&2
+        exit 1
+      fi
+    else
+      iptables -S ufw-user-input 2>/dev/null | grep -Eq -- "-p tcp .*--dport ${SSH_PORT} .*-j ACCEPT" || {
+        echo "Kernel iptables verification failed: SSH port ${SSH_PORT}/tcp missing in ufw-user-input." >&2
+        exit 1
+      }
+    fi
   done
   iptables -S DOCKER-USER 2>/dev/null | grep -Fqx -- "-A DOCKER-USER -j DROP" || {
     echo "Kernel iptables verification failed: DOCKER-USER default DROP rule missing." >&2
@@ -405,4 +357,145 @@ if command -v iptables >/dev/null 2>&1; then
   }
 fi
 
-echo "OK OS hardened (BBR, zram/swap, IPS, UFW + DOCKER-USER verified in kernel)"
+echo "[5/5] Configuring intrusion prevention (${IPS_ENGINE}) after UFW reload..."
+
+disable_ips_units() {
+  local unit
+  for unit in "$@"; do
+    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+  done
+}
+
+configure_crowdsec_bouncer_yaml() {
+  local yaml_path="$1" disable_v6="${2:-0}"
+  python3 - "$yaml_path" "$disable_v6" <<'PY'
+import os, pathlib, sys, tempfile
+
+path = pathlib.Path(sys.argv[1])
+disable_v6 = sys.argv[2] == "1"
+if not path.is_file() or path.is_symlink():
+    raise SystemExit(f"Missing or unsafe bouncer config: {path}")
+
+lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+out = []
+in_chains = False
+saw_chains = False
+has_docker_user = False
+saw_disable_v6 = False
+
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("disable_ipv6:"):
+        saw_disable_v6 = True
+        out.append(f"disable_ipv6: {'true' if disable_v6 else 'false'}")
+        continue
+    if stripped.startswith("iptables_chains:"):
+        saw_chains = True
+        in_chains = True
+        out.append(line)
+        continue
+    if in_chains:
+        if stripped.startswith("- "):
+            if "DOCKER-USER" in stripped:
+                has_docker_user = True
+            out.append(line)
+            continue
+        if stripped and not stripped.startswith("#"):
+            if not has_docker_user:
+                out.append("  - DOCKER-USER")
+                has_docker_user = True
+            in_chains = False
+    out.append(line)
+
+if in_chains and not has_docker_user:
+    out.append("  - DOCKER-USER")
+elif not saw_chains:
+    out.extend(["iptables_chains:", "  - INPUT", "  - DOCKER-USER"])
+
+if not saw_disable_v6 and disable_v6:
+    out.append("disable_ipv6: true")
+
+fd, tmp_name = tempfile.mkstemp(prefix=".cs-bouncer.", dir=str(path.parent))
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    os.replace(tmp_name, path)
+except Exception:
+    pathlib.Path(tmp_name).unlink(missing_ok=True)
+    raise
+PY
+}
+
+setup_fail2ban() {
+  disable_ips_units reaction crowdsec-firewall-bouncer crowdsec
+  wait_for_apt
+  apt-get install -y fail2ban python3-systemd >/dev/null
+  mkdir -p /etc/fail2ban/jail.d
+  local maxretry=5
+  [ "$SSH_AUTH_MODE" = "password" ] && maxretry=3
+  cat > /etc/fail2ban/jail.d/99-serverup.local <<EOF
+[sshd]
+enabled = true
+bantime = 3600
+findtime = 600
+maxretry = ${maxretry}
+port = $(tr '\n' ',' <<< "$SSH_PORTS" | sed 's/,$//')
+backend = systemd
+EOF
+  fail2ban-client -t >/dev/null
+  systemctl enable --now fail2ban >/dev/null
+  systemctl restart fail2ban
+  local attempt
+  for ((attempt = 0; attempt < 15; attempt++)); do
+    fail2ban-client status sshd >/dev/null 2>&1 && break
+    sleep 1
+  done
+  fail2ban-client status sshd >/dev/null
+}
+
+setup_crowdsec() {
+  if ! command -v cscli >/dev/null 2>&1 || ! [ -f /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml ]; then
+    local cs_tmp
+    cs_tmp=$(mktemp)
+    if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 https://install.crowdsec.net -o "$cs_tmp"; then
+      rm -f "$cs_tmp"
+      return 1
+    fi
+    if ! bash "$cs_tmp" >/dev/null 2>&1; then
+      rm -f "$cs_tmp"
+      return 1
+    fi
+    rm -f "$cs_tmp"
+    wait_for_apt
+    apt-get install -y crowdsec crowdsec-firewall-bouncer-iptables >/dev/null || return 1
+  fi
+
+  local bouncer_cfg="/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml"
+  [ -f "$bouncer_cfg" ] || return 1
+
+  local disable_v6=0
+  if ! command -v ip6tables >/dev/null 2>&1 || ! ip6tables -L DOCKER-USER >/dev/null 2>&1; then
+    disable_v6=1
+  fi
+  configure_crowdsec_bouncer_yaml "$bouncer_cfg" "$disable_v6" || return 1
+
+  disable_ips_units reaction fail2ban
+  systemctl enable --now crowdsec >/dev/null 2>&1 || return 1
+  systemctl enable crowdsec-firewall-bouncer >/dev/null 2>&1 || return 1
+  # Always restart bouncer AFTER ufw reload so UFW never wipes CrowdSec iptables chains
+  systemctl restart crowdsec-firewall-bouncer >/dev/null 2>&1 || return 1
+  sleep 1
+  systemctl is-active --quiet crowdsec && systemctl is-active --quiet crowdsec-firewall-bouncer
+}
+
+if [ "$IPS_ENGINE" = "crowdsec" ]; then
+  if ! setup_crowdsec; then
+    echo "CrowdSec setup or bouncer check failed; falling back to native Fail2Ban..." >&2
+    setup_fail2ban
+  fi
+else
+  setup_fail2ban
+fi
+
+echo "OK OS hardened (BBR, zram/swap, UFW + DOCKER-USER verified in kernel, IPS active)"

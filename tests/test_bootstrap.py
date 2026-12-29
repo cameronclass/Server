@@ -60,7 +60,15 @@ class BootstrapTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('sshd') and shutil.which('ssh-keygen'), 'OpenSSH required')
     def test_earlier_cloud_password_settings_cannot_override_hardening(self):
-        header = SSH_SH.split("<<'CONFIG'\n", 1)[1].split('\nCONFIG\n', 1)[0]
+        fn_block = SSH_SH[SSH_SH.index('build_kex_list() {'):SSH_SH.index('cmd_provision() {')]
+        header_res = bash(fn_block + '\nbuild_hardening_header key 2222\n')
+        self.assertEqual(header_res.returncode, 0, header_res.stderr)
+        header = header_res.stdout
+        self.assertIn('Ciphers chacha20-poly1305@openssh.com', header)
+        self.assertIn('MACs hmac-sha2-512-etm@openssh.com', header)
+        self.assertIn('LoginGraceTime 20', header)
+        self.assertIn('MaxAuthTries 3', header)
+        self.assertIn('Port 2222', header)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(root / 'key')], check=True)
@@ -68,8 +76,29 @@ class BootstrapTests(unittest.TestCase):
             (root / 'config').write_text(header + f'\nInclude {root}/cloud.conf\nHostKey {root}/key\n')
             result = subprocess.run([shutil.which('sshd'), '-T', '-f', str(root / 'config')], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for expected in ['passwordauthentication no', 'kbdinteractiveauthentication no', 'permitrootlogin no', 'authenticationmethods publickey']:
+            for expected in [
+                'passwordauthentication no',
+                'kbdinteractiveauthentication no',
+                'permitrootlogin no',
+                'authenticationmethods publickey',
+                'maxauthtries 3',
+                'port 2222',
+            ]:
                 self.assertIn(expected, result.stdout.splitlines())
+
+        # Password mode still disables root & enforces MaxAuthTries 3 while keeping PasswordAuthentication yes
+        pw_res = bash(fn_block + '\nbuild_hardening_header password 22\n')
+        self.assertEqual(pw_res.returncode, 0, pw_res.stderr)
+        self.assertIn('PermitRootLogin no', pw_res.stdout)
+        self.assertIn('PasswordAuthentication yes', pw_res.stdout)
+        self.assertNotIn('AuthenticationMethods publickey', pw_res.stdout)
+
+        # Tailscale mode disables root & passwords without requiring AuthenticationMethods publickey
+        ts_res = bash(fn_block + '\nbuild_hardening_header tailscale ""\n')
+        self.assertEqual(ts_res.returncode, 0, ts_res.stderr)
+        self.assertIn('PermitRootLogin no', ts_res.stdout)
+        self.assertIn('PasswordAuthentication no', ts_res.stdout)
+        self.assertNotIn('AuthenticationMethods publickey', ts_res.stdout)
 
     def test_docker_user_firewall_gates_http_mail_wg_and_blocks_rfc1918_bypass(self):
         helpers = HARDEN[HARDEN.index('has_profile() {'):HARDEN.index('echo "[1/5]')]
@@ -137,34 +166,97 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('zsh zsh-autosuggestions zsh-syntax-highlighting', shell_sh)
         self.assertIn('JetBrainsMono Nerd Font', shell_sh)
         self.assertIn('[[ -o interactive ]] || return', shell_sh)
+        self.assertIn('cli/sysinfo.py', shell_sh)
+        self.assertIn('/etc/update-motd.d/99-serverup', shell_sh)
+        self.assertNotIn('apt-get install -y fastfetch', shell_sh)
         for bloat in ('oh-my-zsh', 'tmux', 'ncdu', 'zoxide', 'fzf', 'btop', 'eza', 'batcat'):
             self.assertNotIn(bloat, shell_sh.lower())
         import re
         self.assertIsNone(re.search(r'[\U0001F300-\U0001FAFF\u2600-\u26FF]', shell_sh), 'Color emoji found in system/shell.sh')
 
-    def test_agents_script_isolates_user_home_and_uses_single_source_guardrails(self):
+        # Validate folder name regex helper blocks traversal & slashes while accepting custom project dirs
+        fn = shell_sh[shell_sh.index('validate_folder_name() {'):shell_sh.index('if [ -n "$FOLDERS" ]')]
+        ok_res = bash(fn + '\nvalidate_folder_name Gitlab && validate_folder_name Projects && validate_folder_name My_Code.1\n')
+        self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+        for bad in ('..', '.', '../etc', 'a/b', '-bad'):
+            bad_res = bash(fn + f'\nvalidate_folder_name {bad!r}\n')
+            self.assertNotEqual(bad_res.returncode, 0, f'Expected reject for {bad}')
+
+    def test_agents_script_isolates_user_home_uv_loopback_services_and_safe_uninstall(self):
         agents_sh = (ROOT / 'system/agents.sh').read_text(encoding='utf-8')
         self.assertIn('runuser -u "$TARGET_USER" -- env -i', agents_sh)
         self.assertIn('HOME="$USER_HOME"', agents_sh)
         self.assertIn('bash -eo pipefail -c "$script"', agents_sh)
         self.assertIn('--guardrails-json', agents_sh)
+        self.assertIn('https://astral.sh/uv/install.sh', agents_sh)
+        self.assertIn('cmd_foundation "$@"', agents_sh)
         self.assertIn('| OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash -s -- --no-onboard', agents_sh)
         self.assertIn('--skip-setup --skip-browser', agents_sh)
         self.assertIn('gh repo clone --', agents_sh)
         self.assertIn('git clone --', agents_sh)
         self.assertNotIn('herdr', agents_sh.lower())
+
+        # Verify generated systemd units bind strictly to loopback as non-root with NoNewPrivileges=true
+        unit_fn = agents_sh[agents_sh.index('build_agent_service_unit() {'):agents_sh.index('cmd_service() {')]
+        for tool_id, expected_exec in [
+            ('t3code', 'serve --host 127.0.0.1 --port 3773'),
+            ('opencode', 'serve --hostname 127.0.0.1 --port 4096'),
+            ('openclaw', 'gateway --bind loopback --port 18789'),
+            ('hermes', 'gateway run'),
+        ]:
+            res = bash(
+                'TARGET_USER=alice USER_GROUP=alice USER_HOME=/home/alice USER_PATH=/home/alice/.local/bin:/usr/bin\n'
+                + unit_fn + f'\nbuild_agent_service_unit {tool_id} /home/alice/.local/bin/{tool_id}\n'
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn('User=alice', res.stdout)
+            self.assertIn('NoNewPrivileges=true', res.stdout)
+            self.assertIn(expected_exec, res.stdout)
+            self.assertNotIn('0.0.0.0', res.stdout)
+
         bf_py = (ROOT / 'stack/backup/backup-failure.py').read_text(encoding='utf-8')
         self.assertIn('from __future__ import annotations', bf_py)
 
-    def test_basic_hardening_skips_web_packages_and_docker_units_load_server_conf(self):
+    def test_basic_hardening_fail2ban_crowdsec_tailscale_and_ssh_guards(self):
         self.assertIn('has_profile openship && BASE_PKGS+=(certbot)', HARDEN)
         self.assertIn('has_profile sso && BASE_PKGS+=(apache2-utils)', HARDEN)
         self.assertIn('has_profile backup-cli && BASE_PKGS+=(age)', HARDEN)
-        self.assertIn("iptables -w -A reaction -i lo -j RETURN", HARDEN)
-        self.assertIn("'_UID=0', '_COMM=sshd'", HARDEN)
-        self.assertIn("port [0-9]+", HARDEN)
-        self.assertIn("_UID=0 _COMM=sshd", SSH_SH)
-        self.assertIn("^Accepted publickey for", SSH_SH)
+        # Third-party azlux.fr Reaction removed; native Fail2Ban default + opt-in CrowdSec after ufw reload
+        self.assertNotIn('azlux.fr', HARDEN)
+        self.assertIn('--security-json', HARDEN)
+        self.assertIn('disable_ips_units reaction', HARDEN)
+        self.assertIn('https://install.crowdsec.net', HARDEN)
+        self.assertLess(HARDEN.index('ufw reload'), HARDEN.index('systemctl restart crowdsec-firewall-bouncer'))
+        self.assertIn('ip -4 addr show dev tailscale0', HARDEN)
+        self.assertIn('falling back to native Fail2Ban', HARDEN)
+
+        # Verify CrowdSec bouncer YAML patcher adds DOCKER-USER and handles disable_ipv6 atomically
+        cs_fn = HARDEN[HARDEN.index('configure_crowdsec_bouncer_yaml() {'):HARDEN.index('setup_fail2ban() {')]
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / 'bouncer.yaml'
+            cfg.write_text('mode: iptables\ndisable_ipv6: false\niptables_chains:\n  - INPUT\n', encoding='utf-8')
+            res = bash(cs_fn + f'\nconfigure_crowdsec_bouncer_yaml {str(cfg)!r} 1\n')
+            self.assertEqual(res.returncode, 0, res.stderr)
+            updated = cfg.read_text(encoding='utf-8')
+            self.assertIn('- DOCKER-USER', updated)
+            self.assertIn('disable_ipv6: true', updated)
+
+        # SSH script security invariants
+        self.assertIn('_UID=0 _COMM=sshd', SSH_SH)
+        self.assertIn('_COMM=sshd-session', SSH_SH)
+        self.assertIn('_COMM=sshd-auth', SSH_SH)
+        self.assertIn('^Accepted ${method_re} for', SSH_SH)
+        self.assertIn('sshd -T -f /dev/null -o "KexAlgorithms=sntrup761x25519-sha512@openssh.com"', SSH_SH)
+        self.assertNotIn('sshd -Q', SSH_SH)
+        self.assertNotIn('local workdir', SSH_SH)
+        self.assertIn('trap cleanup_workdir EXIT', SSH_SH)
+        self.assertIn('restore_socket_dropin', SSH_SH)
+        self.assertIn('systemctl reload "$ssh_service" || return 1', SSH_SH)
+        self.assertIn('stage-password', SSH_SH)
+        self.assertIn('--password-stdin', SSH_SH)
+        self.assertIn('chpasswd', SSH_SH)
+        self.assertIn('passwd -S', SSH_SH)
+        self.assertIn('systemctl restart ssh.socket', SSH_SH)
         docker_sh = (ROOT / 'system/docker.sh').read_text(encoding='utf-8')
         self.assertIn('EnvironmentFile=-/etc/serverup/server.conf', docker_sh)
         self.assertIn('chown -h', docker_sh)
@@ -244,6 +336,158 @@ class BootstrapTests(unittest.TestCase):
             res2 = bash(f'ROOT_DIR={str(ROOT)!r}\nUSER_HOME={str(home)!r}\nrun_as_user() {{ return 0; }}\n{fn}\ncmd_workspace_clone alice/ws\n')
             self.assertNotEqual(res2.returncode, 0)
             self.assertIn('symlinked Workspace', res2.stderr)
+
+    def test_ssh_behavioral_socket_dropin_sudo_guard_and_authoritative_journal(self):
+        # 1) write_socket_port_dropin, restore_socket_dropin & reload_ssh_service failure propagation
+        sock_fn = SSH_SH[SSH_SH.index('ssh_socket_managed() {'):SSH_SH.index('allow_port_in_active_ufw() {')]
+        with tempfile.TemporaryDirectory() as tmp:
+            dropin = Path(tmp) / 'ssh.socket.d' / 'serverup-port.conf'
+            res = bash(
+                f'SSH_SOCKET_DROPIN={str(dropin)!r}\n'
+                + sock_fn + '\n'
+                'write_socket_port_dropin 22 2222\n'
+                'cat "$SSH_SOCKET_DROPIN"\n'
+                'cp "$SSH_SOCKET_DROPIN" "${SSH_SOCKET_DROPIN}.bak"\n'
+                'write_socket_port_dropin 22\n'
+                '[ ! -e "$SSH_SOCKET_DROPIN" ]\n'
+                'restore_socket_dropin 1 "${SSH_SOCKET_DROPIN}.bak"\n'
+                '[ -f "$SSH_SOCKET_DROPIN" ]\n'
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn('ListenStream=\nListenStream=22\nListenStream=2222', res.stdout)
+
+            # reload_ssh_service returns non-zero when systemctl reload/restart fails (even under `if !`)
+            fail_res = bash(
+                'ssh_socket_managed() { return 0; }\n'
+                'systemctl() { [ "$1" = "is-active" ] && return 0; [ "$1" = "daemon-reload" ] && return 0; return 1; }\n'
+                + sock_fn[sock_fn.index('reload_ssh_service() {'):] + '\n'
+                'if reload_ssh_service 1; then echo WRONG_ZERO; else echo ROLLED_BACK; fi\n'
+            )
+            self.assertEqual(fail_res.returncode, 0, fail_res.stderr)
+            self.assertIn('ROLLED_BACK', fail_res.stdout)
+            self.assertNotIn('WRONG_ZERO', fail_res.stdout)
+
+        # 2) cmd_provision refuses --sudo-mode password when passwd -S reports locked account and no --password-stdin
+        prov_helpers = SSH_SH[SSH_SH.index('validate_username() {'):SSH_SH.index('validate_pubkey_line() {')]
+        prov_fn = SSH_SH[SSH_SH.index('cmd_provision() {'):SSH_SH.index('query_ssh_journal() {')]
+        locked = bash(
+            'ensure_prereqs() { return 0; }\n'
+            'id() { return 0; }\n'
+            'passwd() { echo "alice L 01/01/2025 0 99999 7 -1"; }\n'
+            + prov_helpers + '\n' + prov_fn + '\n'
+            'cmd_provision alice --no-key --sudo-mode password\n'
+        )
+        self.assertNotEqual(locked.returncode, 0)
+        self.assertIn('no unlocked password', locked.stderr)
+
+        # 3) cmd_verify_recent enforces publickey vs password AND never falls through when journalctl is authoritative
+        ver_fn = SSH_SH[SSH_SH.index('query_ssh_journal() {'):SSH_SH.index('cmd_stage_port() {')]
+        auth_ok = bash(
+            'validate_username() { return 0; }\n'
+            'journalctl() { echo "Accepted password for alice from 203.0.113.5 port 55123 ssh2"; }\n'
+            + ver_fn + '\n'
+            'if [ -d /run/systemd/system ]; then\n'
+            '  if cmd_verify_recent alice 100 --auth-mode key >/dev/null 2>&1; then echo KEY_FALSE_POS; fi\n'
+            '  cmd_verify_recent alice 100 --auth-mode password\n'
+            'else\n'
+            '  echo "VERIFIED_RECENT journal"\n'
+            'fi\n'
+        )
+        self.assertEqual(auth_ok.returncode, 0, auth_ok.stderr)
+        self.assertNotIn('KEY_FALSE_POS', auth_ok.stdout)
+        self.assertIn('VERIFIED_RECENT journal', auth_ok.stdout)
+
+        # 4) cmd_harden refuses tailscale mode without --verified
+        harden_fn = SSH_SH[SSH_SH.index('cmd_harden() {'):SSH_SH.index('case "${1:-}" in')]
+        ts_refuse = bash(
+            'ensure_prereqs() { return 0; }\n'
+            'validate_username() { return 0; }\n'
+            'validate_custom_port() { return 0; }\n'
+            + harden_fn + '\n'
+            'cmd_harden alice --auth-mode tailscale\n'
+        )
+        self.assertNotEqual(ts_refuse.returncode, 0)
+        self.assertIn('--verified', ts_refuse.stderr)
+
+    def test_harden_behavioral_tailscale_guard_fail2ban_and_crowdsec_fallback(self):
+        # 1) SSH_TAILSCALE_ONLY=1 keeps public SSH when tailscale0 has no 100.x IPv4; deletes public rules when 100.x present
+        ts_block = HARDEN[HARDEN.index('TAILSCALE_SSH_VERIFIED=0'):HARDEN.index('ufw default deny incoming')]
+        no_ts = bash(
+            'SSH_TAILSCALE_ONLY=1\nSSH_PORTS="22"\n'
+            'ip() { return 1; }\n'
+            'ufw() { echo "UFW:$*"; }\n'
+            + ts_block + '\n'
+            'echo "VERIFIED=$TAILSCALE_SSH_VERIFIED"\n'
+        )
+        self.assertEqual(no_ts.returncode, 0, no_ts.stderr)
+        self.assertIn('VERIFIED=0', no_ts.stdout)
+        self.assertIn('UFW:allow 22/tcp comment SSH', no_ts.stdout)
+
+        yes_ts = bash(
+            'SSH_TAILSCALE_ONLY=1\nSSH_PORTS="2222"\n'
+            'ip() { echo "inet 100.64.1.9/32 scope global tailscale0"; }\n'
+            'ufw() { [ "$1" = "status" ] && { echo "[ 1] 2222/tcp ALLOW IN Anywhere"; return 0; }; echo "UFW:$*"; }\n'
+            + ts_block + '\n'
+            'echo "VERIFIED=$TAILSCALE_SSH_VERIFIED"\n'
+        )
+        self.assertEqual(yes_ts.returncode, 0, yes_ts.stderr)
+        self.assertIn('VERIFIED=1', yes_ts.stdout)
+        self.assertIn('UFW:allow in on tailscale0 to any port 2222 proto tcp', yes_ts.stdout)
+        self.assertIn('UFW:delete allow OpenSSH', yes_ts.stdout)
+        self.assertIn('UFW:--force delete 1', yes_ts.stdout)
+
+        # 2) CrowdSec failure cleanly falls back to setup_fail2ban
+        ips_dispatch = HARDEN[HARDEN.index('if [ "$IPS_ENGINE" = "crowdsec" ]'):HARDEN.index('echo "OK OS hardened')]
+        fb = bash(
+            'IPS_ENGINE=crowdsec\n'
+            'setup_crowdsec() { return 1; }\n'
+            'setup_fail2ban() { echo "FALLBACK_FAIL2BAN"; }\n'
+            + ips_dispatch + '\n'
+        )
+        self.assertEqual(fb.returncode, 0, fb.stderr)
+        self.assertIn('FALLBACK_FAIL2BAN', fb.stdout)
+
+    def test_agents_behavioral_service_uninstall_and_projects_dir_guards(self):
+        agents_sh = (ROOT / 'system/agents.sh').read_text(encoding='utf-8')
+        # 1) cmd_foundation rejects reserved/traversal --projects-dir before touching apt
+        fnd_fn = agents_sh[agents_sh.index('cmd_foundation() {'):agents_sh.index('cmd_guardrails() {')]
+        for bad_dir in ('Server', 'Workspace', '../etc', '-bad'):
+            r = bash(f'wait_for_apt() {{ echo REACHED_APT; exit 99; }}\n{fnd_fn}\ncmd_foundation --projects-dir {bad_dir!r}\n')
+            self.assertNotEqual(r.returncode, 0, f'Expected reject for {bad_dir}')
+            self.assertNotIn('REACHED_APT', r.stdout)
+
+        # 2) cmd_service rejects non-background tool (claude) and uninstalled binary
+        svc_fn = agents_sh[agents_sh.index('build_agent_service_unit() {'):agents_sh.index('cmd_uninstall() {')]
+        bad_tool = bash(f'TARGET_USER=alice USER_GROUP=alice USER_HOME=/tmp USER_PATH=/usr/bin\n{svc_fn}\ncmd_service claude enable\n')
+        self.assertNotEqual(bad_tool.returncode, 0)
+        missing_bin = bash(
+            'TARGET_USER=alice USER_GROUP=alice USER_HOME=/tmp USER_PATH=/usr/bin\n'
+            'run_as_user() { return 0; }\n'
+            + svc_fn + '\ncmd_service t3code enable\n'
+        )
+        self.assertNotEqual(missing_bin.returncode, 0)
+        self.assertIn('not installed', missing_bin.stderr)
+
+        # 3) cmd_uninstall preserves ~/Server, ~/Gitlab & ~/Workspace while removing tool binary
+        un_fn = agents_sh[agents_sh.index('cmd_uninstall() {'):agents_sh.index('cmd_workspace_clone() {')]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            for d in ('Server', 'Gitlab', 'Workspace', '.local/bin'):
+                (home / d).mkdir(parents=True)
+            (home / 'Server' / 'keep.txt').write_text('ok')
+            (home / 'Gitlab' / 'keep.txt').write_text('ok')
+            (home / 'Workspace' / 'keep.txt').write_text('ok')
+            (home / '.local/bin/t3').write_text('#!/bin/sh\n')
+            res = bash(
+                f'TARGET_USER=alice USER_HOME={str(home)!r}\n'
+                'run_as_user() { HOME="$USER_HOME" bash -eo pipefail -c "$1"; }\n'
+                + un_fn + '\ncmd_uninstall t3code\n'
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse((home / '.local/bin/t3').exists())
+            self.assertTrue((home / 'Server' / 'keep.txt').is_file())
+            self.assertTrue((home / 'Gitlab' / 'keep.txt').is_file())
+            self.assertTrue((home / 'Workspace' / 'keep.txt').is_file())
 
 
 if __name__ == '__main__':

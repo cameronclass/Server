@@ -2,12 +2,15 @@
 set -euo pipefail
 
 # ==============================================================================
-# serverup — Modular AI Agent Hub Installer, RAM Guardrails & Safe Workspace
+# serverup — Modular AI Agent Hub Installer, RAM Guardrails, Loopback 24/7
+#            systemd Services, Clean Uninstall & Safe Workspace
 # ==============================================================================
 # Usage:
-#   sudo system/agents.sh foundation <user>
+#   sudo system/agents.sh foundation <user> [--projects-dir <name>]
 #   sudo system/agents.sh guardrails <user>
 #   sudo system/agents.sh install <user> <tool_id>
+#   sudo system/agents.sh uninstall <user> <tool_id>
+#   sudo system/agents.sh service <user> <tool_id> <enable|disable|status>
 #   sudo system/agents.sh workspace-clone <user> <repo_spec>
 #   sudo system/agents.sh workspace-run-installer <user>
 #   sudo system/agents.sh skillshare-sync <user>
@@ -41,6 +44,8 @@ USER_GROUP=$(id -gn "$TARGET_USER")
   exit 1
 }
 
+USER_PATH="${USER_HOME}/.local/bin:${USER_HOME}/.npm-global/bin:${USER_HOME}/.cargo/bin:${USER_HOME}/.hermes/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 wait_for_apt() {
   if command -v fuser >/dev/null 2>&1; then
     while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
@@ -58,7 +63,7 @@ run_as_user() {
     USER="$TARGET_USER" \
     LOGNAME="$TARGET_USER" \
     TERM="${TERM:-xterm-256color}" \
-    PATH="${USER_HOME}/.local/bin:${USER_HOME}/.npm-global/bin:${USER_HOME}/.cargo/bin:${USER_HOME}/.hermes/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    PATH="$USER_PATH" \
     bash -eo pipefail -c "$script" -- "$@"
 }
 
@@ -101,6 +106,25 @@ PY
 }
 
 cmd_foundation() {
+  local projects_dir="Github"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --projects-dir) projects_dir="${2:-Github}"; shift 2 ;;
+      *) echo "Unknown option for foundation: $1" >&2; exit 1 ;;
+    esac
+  done
+
+  [[ "$projects_dir" != "." && "$projects_dir" != ".." && "$projects_dir" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || {
+    echo "Invalid projects directory name: ${projects_dir}" >&2
+    exit 1
+  }
+  case "${projects_dir,,}" in
+    server|workspace)
+      echo "Reserved folder name cannot be used as projects dir: ${projects_dir}" >&2
+      exit 1
+      ;;
+  esac
+
   wait_for_apt
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -y >/dev/null
@@ -137,7 +161,7 @@ EOF
     apt-get install -y gh >/dev/null
   fi
 
-  for dir in "${USER_HOME}/Github" "${USER_HOME}/.local" "${USER_HOME}/.local/bin" "${USER_HOME}/.npm-global" "${USER_HOME}/.npm-global/bin"; do
+  for dir in "${USER_HOME}/${projects_dir}" "${USER_HOME}/.local" "${USER_HOME}/.local/bin" "${USER_HOME}/.npm-global" "${USER_HOME}/.npm-global/bin"; do
     [[ ! -L "$dir" ]] || { echo "Refusing symlink: ${dir}" >&2; exit 1; }
     mkdir -p "$dir"
     chown -h "${TARGET_USER}:${USER_GROUP}" "$dir"
@@ -145,12 +169,15 @@ EOF
 
   run_as_user 'npm config set prefix "$HOME/.npm-global" >/dev/null 2>&1 || true'
 
+  # uv — fast Python package & MCP server runtime installed strictly as TARGET_USER
+  run_as_user 'if ! command -v uv >/dev/null 2>&1; then curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 120 https://astral.sh/uv/install.sh | sh >/dev/null; fi'
+
   # Wire PATH for bash, login shells, and non-interactive zsh
   upsert_path_block "${USER_HOME}/.profile"
   upsert_path_block "${USER_HOME}/.bashrc"
   upsert_path_block "${USER_HOME}/.zshenv"
 
-  echo "OK agent foundation ready for ${TARGET_USER}"
+  echo "OK agent foundation ready for ${TARGET_USER} (Node.js, gh, uv, ~/${projects_dir})"
 }
 
 cmd_guardrails() {
@@ -253,6 +280,139 @@ cmd_install() {
   echo "OK installed ${tool_id} for ${TARGET_USER}"
 }
 
+build_agent_service_unit() {
+  local tool_id="$1" bin_path="$2"
+  local exec_args=""
+  case "$tool_id" in
+    t3code)   exec_args="serve --host 127.0.0.1 --port 3773" ;;
+    opencode) exec_args="serve --hostname 127.0.0.1 --port 4096" ;;
+    openclaw) exec_args="gateway --bind loopback --port 18789" ;;
+    hermes)   exec_args="gateway run" ;;
+    *) echo "Tool does not support 24/7 background service: ${tool_id}" >&2; return 1 ;;
+  esac
+
+  cat <<EOF
+# Managed by serverup — strictly loopback-bound 24/7 AI service (no public firewall ports)
+[Unit]
+Description=serverup 24/7 AI service (${tool_id})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${TARGET_USER}
+Group=${USER_GROUP}
+WorkingDirectory=${USER_HOME}
+Environment="HOME=${USER_HOME}"
+Environment="USER=${TARGET_USER}"
+Environment="PATH=${USER_PATH}"
+ExecStart=${bin_path} ${exec_args}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+cmd_service() {
+  local tool_id="${1:-}" action="${2:-}"
+  local bin_name=""
+  case "$tool_id" in
+    t3code)   bin_name="t3" ;;
+    opencode) bin_name="opencode" ;;
+    openclaw) bin_name="openclaw" ;;
+    hermes)   bin_name="hermes" ;;
+    *)
+      echo "Tool does not support 24/7 service: ${tool_id}" >&2
+      exit 1
+      ;;
+  esac
+
+  local unit_name="serverup-agent-${tool_id}.service"
+  local unit_path="/etc/systemd/system/${unit_name}"
+
+  case "$action" in
+    status)
+      if [ ! -f "$unit_path" ]; then
+        echo "not-configured"
+      elif systemctl is-active --quiet "$unit_name" 2>/dev/null; then
+        echo "active"
+      else
+        echo "inactive"
+      fi
+      return 0
+      ;;
+    disable)
+      if [ -d /run/systemd/system ]; then
+        systemctl disable --now "$unit_name" >/dev/null 2>&1 || true
+      fi
+      rm -f "$unit_path"
+      if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+      fi
+      echo "OK disabled 24/7 service ${unit_name}"
+      return 0
+      ;;
+    enable)
+      local bin_path=""
+      bin_path=$(run_as_user 'command -v "$1" || true' "$bin_name" | tail -n 1)
+      if [ -z "$bin_path" ] || [ ! -x "$bin_path" ]; then
+        echo "Cannot enable 24/7 service: ${tool_id} (${bin_name}) is not installed for ${TARGET_USER}." >&2
+        exit 1
+      fi
+      build_agent_service_unit "$tool_id" "$bin_path" > "$unit_path"
+      chmod 644 "$unit_path"
+      if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        systemctl enable --now "$unit_name"
+      fi
+      echo "OK enabled 24/7 loopback service ${unit_name}"
+      return 0
+      ;;
+    *)
+      echo "Usage: $0 service <user> <tool_id> <enable|disable|status>" >&2
+      exit 1
+      ;;
+  esac
+}
+
+cmd_uninstall() {
+  local tool_id="${1:-}"
+  case "$tool_id" in
+    claude|codex|opencode|agy|agy-swap|t3code|happy|hermes|openclaw|skillshare|rtk) ;;
+    *)
+      echo "Unknown tool_id: ${tool_id}" >&2
+      exit 1
+      ;;
+  esac
+
+  local unit_name="serverup-agent-${tool_id}.service"
+  local unit_path="/etc/systemd/system/${unit_name}"
+  if [ -f "$unit_path" ]; then
+    [ -d /run/systemd/system ] && systemctl disable --now "$unit_name" >/dev/null 2>&1 || true
+    rm -f "$unit_path"
+    [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+
+  case "$tool_id" in
+    codex)      run_as_user 'npm uninstall -g @openai/codex >/dev/null 2>&1 || true' ;;
+    opencode)   run_as_user 'npm uninstall -g opencode-ai >/dev/null 2>&1 || true' ;;
+    happy)      run_as_user 'npm uninstall -g happy >/dev/null 2>&1 || true' ;;
+    openclaw)   run_as_user 'npm uninstall -g openclaw >/dev/null 2>&1 || true; rm -f "$HOME/.local/bin/openclaw"' ;;
+    claude)     run_as_user 'rm -f "$HOME/.local/bin/claude"' ;;
+    agy)        run_as_user 'rm -f "$HOME/.local/bin/agy"' ;;
+    agy-swap)   run_as_user 'rm -f "$HOME/.local/bin/agy-swap"' ;;
+    t3code)     run_as_user 'rm -f "$HOME/.local/bin/t3" "$HOME/.local/bin/t3code"' ;;
+    hermes)     run_as_user 'rm -f "$HOME/.local/bin/hermes" "$HOME/.hermes/bin/hermes"' ;;
+    skillshare) run_as_user 'rm -f "$HOME/.local/bin/skillshare"' ;;
+    rtk)        run_as_user 'rm -f "$HOME/.local/bin/rtk" "$HOME/.cargo/bin/rtk"' ;;
+  esac
+
+  echo "OK uninstalled ${tool_id} for ${TARGET_USER} (user data folders untouched)"
+}
+
 cmd_workspace_clone() {
   local repo_spec="${1:-}"
   python3 - "$ROOT_DIR" "$repo_spec" <<'PY'
@@ -314,9 +474,11 @@ cmd_skillshare_sync() {
 }
 
 case "$CMD" in
-  foundation)              cmd_foundation ;;
+  foundation)              cmd_foundation "$@" ;;
   guardrails)              cmd_guardrails ;;
   install)                 cmd_install "${1:-}" ;;
+  uninstall)               cmd_uninstall "${1:-}" ;;
+  service)                 cmd_service "${1:-}" "${2:-}" ;;
   workspace-clone)         cmd_workspace_clone "${1:-}" ;;
   workspace-run-installer) cmd_workspace_run_installer ;;
   skillshare-sync)         cmd_skillshare_sync ;;

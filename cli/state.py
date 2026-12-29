@@ -36,7 +36,9 @@ from cli.catalog import (
     is_temp_domain,
     is_valid_avoid_extra,
     is_valid_bucket,
+    is_valid_custom_ssh_port,
     is_valid_domain,
+    is_valid_folder_name,
     is_valid_github_user,
     is_valid_host,
     is_valid_linux_user,
@@ -51,7 +53,8 @@ __all__ = [
     "ALL_MODULES", "DOMAIN_REQUIRED_PROFILES", "PRESETS", "PRESET_ALIASES", "SERVER_ROLES",
     "WEB_PRESETS", "REPO_ROOT", "SERVER_CONF_PATH", "USER_CONFIG_DIR", "USER_CONFIG_FILE",
     "SECRET_SPECS", "ip_to_sslip", "is_safe_abs_dir", "is_temp_domain", "is_valid_avoid_extra",
-    "is_valid_bucket", "is_valid_domain", "is_valid_github_user", "is_valid_host",
+    "is_valid_bucket", "is_valid_custom_ssh_port", "is_valid_domain", "is_valid_folder_name",
+    "is_valid_github_user", "is_valid_host",
     "is_valid_linux_user", "is_valid_pg_ident", "is_valid_port", "is_valid_repo_spec",
     "is_valid_ssh_pubkey", "resolve_preset_name",
 ]
@@ -290,6 +293,31 @@ def compute_effective_role(*, has_web: bool, has_agents: bool) -> str:
     return "web" if has_web else ("agents" if has_agents else "security")
 
 
+def get_security_settings(data_dir: Path) -> dict[str, object]:
+    """Return normalized canonical security & layout settings from DATA_DIR/state.json."""
+    st = load_server_state(data_dir)
+    ips_engine = str(st.get("ips_engine", "fail2ban")).strip().lower()
+    if ips_engine not in ("fail2ban", "crowdsec"):
+        ips_engine = "fail2ban"
+    ssh_auth_mode = str(st.get("ssh_auth_mode", "key")).strip().lower()
+    if ssh_auth_mode not in ("key", "password", "tailscale"):
+        ssh_auth_mode = "key"
+    raw_port = str(st.get("ssh_port", "")).strip()
+    ssh_port = int(raw_port) if (raw_port and is_valid_custom_ssh_port(raw_port)) else 0
+    sudo_mode = "password" if str(st.get("sudo_mode", "nopasswd")).strip().lower() == "password" else "nopasswd"
+    raw_proj = str(st.get("projects_dir", "Github")).strip()
+    projects_dir = raw_proj if is_valid_folder_name(raw_proj) else "Github"
+    return {
+        "ips_engine": ips_engine,
+        "ssh_auth_mode": ssh_auth_mode,
+        "ssh_tailscale_only": bool(st.get("ssh_tailscale_only", False)),
+        "ssh_port": ssh_port,
+        "sudo_mode": sudo_mode,
+        "projects_dir": projects_dir,
+        "motd_enabled": bool(st.get("motd_enabled", False)),
+    }
+
+
 def load_user_config(config_file: Path = USER_CONFIG_FILE) -> dict:
     defaults = {"lang": None, "github_user": "", "default_admin": "admin", "servers": []}
     if not config_file.is_file():
@@ -477,6 +505,10 @@ def _cli_main(argv: list[str]) -> int:
         return 0
     if len(argv) >= 1 and argv[0] == "--resolve-data-dir":
         print(str(resolve_data_dir(Path(argv[1]) if len(argv) > 1 else REPO_ROOT)))
+        return 0
+    if len(argv) >= 1 and argv[0] == "--security-json":
+        target = Path(argv[1]) if len(argv) > 1 else resolve_data_dir(REPO_ROOT)
+        print(json.dumps(get_security_settings(target)))
         return 0
     return 1
 

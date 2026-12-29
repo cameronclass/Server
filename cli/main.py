@@ -30,6 +30,7 @@ from cli.menus import (
 )
 from cli.onboard import run_onboard
 from cli.remote import run_pc_dashboard
+from cli.sysinfo import collect_server_passport, format_passport_lines
 from cli.state import (
     REPO_ROOT,
     active_profiles,
@@ -237,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_docker_hygiene(data_dir)
     if args.command == "status":
         ui.intro(f"{APP_NAME} v{VERSION}", _server_status_banner(data_dir))
+        ui.note_box(t("passport_title"), format_passport_lines(collect_server_passport(), get_lang(), include_hint=False))
         show_access_card(REPO_ROOT, data_dir)
         return 0
 

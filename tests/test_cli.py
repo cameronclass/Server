@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from cli import actions, agents, catalog, i18n, main, menus, onboard, remote, state, ui
+from cli import actions, agents, catalog, i18n, main, menus, onboard, remote, state, sysinfo, ui
 
 _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2704\u2708-\u270D\u2728\u274C\u2753-\u2755\u2757]")
 
@@ -35,6 +35,8 @@ class CliUnitTests(unittest.TestCase):
                 self.assertIsNone(_EMOJI_RE.search(val), f"Emoji found in i18n[{lang}][{key}]: {val}")
         ui_src = (ROOT / "cli/ui.py").read_text(encoding="utf-8")
         self.assertIsNone(_EMOJI_RE.search(ui_src), "Emoji found in cli/ui.py")
+        sysinfo_src = (ROOT / "cli/sysinfo.py").read_text(encoding="utf-8")
+        self.assertIsNone(_EMOJI_RE.search(sysinfo_src), "Emoji found in cli/sysinfo.py")
 
         # Every static t("...") key referenced in cli/*.py must exist in both languages
         key_re = re.compile(r'\bt\(\s*["\']([a-z0-9_]+)["\']')
@@ -470,6 +472,254 @@ class CliUnitTests(unittest.TestCase):
         self.assertEqual(ui._unpack_option(("a", "Title")), ("a", "Title", ""))
         self.assertEqual(ui._unpack_option(("a", "Title", "Hint")), ("a", "Title", "Hint"))
         self.assertEqual(ui._visible_len("\033[36mhello\033[0m"), 5)
+
+    def test_sysinfo_passport_motd_and_benchmark(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            os_rel = root / "os-release"
+            os_rel.write_text('PRETTY_NAME="Ubuntu 24.04.1 LTS"\nID=ubuntu\nVERSION_ID="24.04"\n', encoding="utf-8")
+            cpuinfo = root / "cpuinfo"
+            cpuinfo.write_text("processor : 0\nmodel name : AMD EPYC 7763 64-Core Processor\n", encoding="utf-8")
+            meminfo = root / "meminfo"
+            meminfo.write_text("MemTotal: 2048000 kB\nMemAvailable: 1536000 kB\nSwapTotal: 2097152 kB\n", encoding="utf-8")
+
+            with patch.object(sysinfo, "_detect_virt", return_value="kvm"), \
+                 patch.object(sysinfo, "_probe_local_ip", side_effect=lambda fam: "203.0.113.10" if fam == "4" else ""):
+                info = sysinfo.collect_server_passport(os_release=os_rel, cpuinfo=cpuinfo, meminfo=meminfo, root_path=tmp)
+            self.assertEqual(info["os"], "Ubuntu 24.04.1 LTS")
+            self.assertIn("AMD EPYC", str(info["cpu_model"]))
+            self.assertEqual(info["virt"], "kvm")
+            self.assertEqual(info["ipv4"], "203.0.113.10")
+            self.assertFalse(info["ipv6"])
+
+            for lang in ("en", "ru"):
+                rows = sysinfo.format_passport_lines(info, lang=lang)
+                text = "\n".join(rows)
+                self.assertIsNone(_EMOJI_RE.search(text), f"Emoji in passport ({lang})")
+                self.assertIn("203.0.113.10", text)
+                self.assertGreaterEqual(len(rows), 6)  # 5 rows + low-RAM hint
+
+            # Graceful unknown degradation when system files are missing
+            missing = root / "does-not-exist"
+            with patch.object(sysinfo, "_detect_virt", return_value="unknown"), \
+                 patch.object(sysinfo, "_probe_local_ip", return_value=""):
+                empty = sysinfo.collect_server_passport(os_release=missing, cpuinfo=missing, meminfo=missing, root_path=tmp)
+            self.assertEqual(empty["ram_total_mb"], 0)
+            self.assertIn("unknown", "\n".join(sysinfo.format_passport_lines(empty, "en")))
+
+            # MOTD text has zero emojis
+            motd = sysinfo.render_motd_text("en")
+            self.assertIn("serverup", motd)
+            self.assertIsNone(_EMOJI_RE.search(motd))
+
+            # Benchmark validates mode, stops on curl error (unlinking temp file), and supports YABS
+            with self.assertRaises(ValueError):
+                sysinfo.run_benchmark("invalid")
+            with patch.object(sysinfo.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as mrun:
+                self.assertEqual(sysinfo.run_benchmark("quick"), 0)
+                self.assertEqual(mrun.call_count, 2)
+                self.assertIn("https://bench.sh", mrun.call_args_list[0].args[0])
+            with patch.object(sysinfo.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as mrun_full:
+                self.assertEqual(sysinfo.run_benchmark("full"), 0)
+                self.assertIn("https://yabs.sh", mrun_full.call_args_list[0].args[0])
+            seen_tmp: list[Path] = []
+            def fake_curl_fail(cmd, **_kw):
+                seen_tmp.append(Path(cmd[-1]))
+                return subprocess.CompletedProcess(cmd, 22, "", "404")
+            with patch.object(sysinfo.subprocess, "run", side_effect=fake_curl_fail) as mfail:
+                self.assertEqual(sysinfo.run_benchmark("quick"), 22)
+                self.assertEqual(mfail.call_count, 1)
+                self.assertFalse(seen_tmp[0].exists())
+
+    def test_v41_validators_security_state_and_ai_catalog(self):
+        # Folder name validator
+        for good in ("Github", "Gitlab", "Projects", "My_Code.1", "dev-apps"):
+            self.assertTrue(catalog.is_valid_folder_name(good), good)
+        for bad in ("", ".", "..", "Server", "server", "Workspace", "a/b", "-bad", "my code"):
+            self.assertFalse(catalog.is_valid_folder_name(bad), bad)
+
+        # Custom SSH port validator
+        for good_p in ("22", "1024", "2222", "65535"):
+            self.assertTrue(catalog.is_valid_custom_ssh_port(good_p), good_p)
+        for bad_p in ("0", "80", "443", "1023", "65536", "abc"):
+            self.assertFalse(catalog.is_valid_custom_ssh_port(bad_p), bad_p)
+
+        # _folders_for_role keeps security Server-only even with custom projects_dir
+        self.assertEqual(onboard._folders_for_role("security", False, "Gitlab"), ["Server"])
+        self.assertEqual(onboard._folders_for_role("web", False, "Gitlab"), ["Server", "Gitlab"])
+        self.assertEqual(onboard._folders_for_role("agents", True, "Projects"), ["Server", "Projects", "Workspace"])
+
+        # Canonical state.json --security-json CLI helper
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            state.save_server_state(d, {
+                "role": "security",
+                "ips_engine": "crowdsec",
+                "ssh_auth_mode": "password",
+                "ssh_tailscale_only": False,
+                "ssh_port": 2222,
+                "sudo_mode": "password",
+                "projects_dir": "Gitlab",
+                "motd_enabled": True,
+            })
+            res = subprocess.run(
+                [sys.executable, str(ROOT / "cli/state.py"), "--security-json", str(d)],
+                capture_output=True, text=True, check=True,
+            )
+            sec = json.loads(res.stdout)
+            self.assertEqual(sec["ips_engine"], "crowdsec")
+            self.assertEqual(sec["ssh_auth_mode"], "password")
+            self.assertEqual(sec["ssh_port"], 2222)
+            self.assertEqual(sec["projects_dir"], "Gitlab")
+            self.assertTrue(sec["motd_enabled"])
+
+            # Absent ssh_port returns 0 so harden.sh does not force port 22 on non-22 hosts
+            state.save_server_state(d, {"role": "security"})
+            sec_default = state.get_security_settings(d)
+            self.assertEqual(sec_default["ssh_port"], 0)
+            self.assertEqual(sec_default["ips_engine"], "fail2ban")
+
+        # Background AI tools strictly bind loopback / local gateway
+        bg = {t.id: t for t in catalog.background_tools()}
+        self.assertEqual(set(bg), {"t3code", "opencode", "hermes", "openclaw"})
+        self.assertIn("127.0.0.1", bg["t3code"].service_cmd)
+        self.assertIn("127.0.0.1", bg["opencode"].service_cmd)
+        self.assertIn("loopback", bg["openclaw"].service_cmd)
+        self.assertEqual(bg["hermes"].service_cmd, ("gateway", "run"))
+
+    def test_lynis_summary_parser_and_ai_uninstall_preserves_data(self):
+        # Real Lynis stdout format (integer BEFORE progress bar)
+        sample_out = (
+            "  Hardening index : 68 [##############      ]\n"
+            "  * Install a PAM module for password strength testing\n"
+            "  ! Found pending security updates\n"
+        )
+        score, sugg = menus.parse_lynis_summary(sample_out, report_path=Path("/nonexistent"))
+        self.assertEqual(score, "68")
+        self.assertEqual(len(sugg), 2)
+
+        # Fallback to /var/log/lynis-report.dat
+        with tempfile.TemporaryDirectory() as tmp:
+            dat = Path(tmp) / "lynis-report.dat"
+            dat.write_text("lynis_version=3.0.9\nhardening_index=74\n", encoding="utf-8")
+            score2, _ = menus.parse_lynis_summary("no score on stdout", report_path=dat)
+            self.assertEqual(score2, "74")
+
+        # apply_ai_setup passes configured projects_dir & action_uninstall_tool updates state.json cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            data_dir.mkdir()
+            state.save_server_state(data_dir, {"role": "agents", "projects_dir": "Gitlab", "ai_tools": ["claude", "t3code"]})
+            seen = []
+            with patch.object(agents, "_run_agents_sh", side_effect=lambda _r, a, **_k: seen.append(a)):
+                agents.apply_ai_setup(root, data_dir, "alice", [], interactive=False)
+            self.assertIn(["foundation", "alice", "--projects-dir", "Gitlab"], seen)
+
+            with patch.object(agents, "get_user_home", return_value=None), \
+                 patch.object(agents.ui, "select", return_value="t3code"), \
+                 patch.object(agents.ui, "confirm", return_value=True), \
+                 patch.object(agents, "_run_agents_sh") as m_un:
+                agents.action_uninstall_tool(root, data_dir, "alice")
+                m_un.assert_called_once_with(root, ["uninstall", "alice", "t3code"], capture=True)
+            st = state.load_server_state(data_dir)
+            self.assertEqual(st["ai_tools"], ["claude"])
+
+            # action_manage_services dispatches enable when off and disable when active
+            svc_calls = []
+            with patch.object(agents, "get_user_home", return_value=None), \
+                 patch.object(agents, "get_service_state", side_effect=["off", "off", "active", "active"]), \
+                 patch.object(agents.ui, "select", side_effect=["t3code", "t3code", "back"]), \
+                 patch.object(agents.ui, "confirm", return_value=True), \
+                 patch.object(agents, "_run_agents_sh", side_effect=lambda _r, a, **_k: svc_calls.append(a)):
+                state.save_server_state(data_dir, {"role": "agents", "ai_tools": ["t3code"]})
+                agents.action_manage_services(root, data_dir, "alice")
+            self.assertEqual(svc_calls, [
+                ["service", "alice", "t3code", "enable"],
+                ["service", "alice", "t3code", "disable"],
+            ])
+
+    def test_local_ssh_setup_tailscale_password_and_custom_port_flows(self):
+        # 1) Tailscale unconfirmed -> NEVER calls ssh.sh harden, returns tailscale_only=False
+        cmds_ts_fail = []
+        with patch.object(onboard, "_ssh_is_hardened", return_value=False), \
+             patch.object(onboard, "_detect_ssh_port", return_value="22"), \
+             patch.object(onboard.ui, "confirm", side_effect=[True, False]), \
+             patch.object(onboard.ui, "prompt_text", return_value="alice"), \
+             patch.object(onboard.ui, "select", side_effect=["tailscale", "nopasswd", "skip"]), \
+             patch.object(onboard, "_run_provision_with_stdin") as m_prov, \
+             patch.object(onboard, "install_tailscale", return_value=True) as m_ts, \
+             patch.object(onboard, "_detect_tailscale_ipv4", return_value="100.64.0.9"), \
+             patch.object(onboard, "run_cmd", side_effect=lambda c, **_k: cmds_ts_fail.append(c)):
+            res = onboard._local_ssh_setup(ROOT, "alice")
+            self.assertFalse(res["tailscale_only"])
+            self.assertFalse(res["changed"])
+            m_ts.assert_called_once_with(ssh=True)
+            self.assertIn("--no-key", m_prov.call_args.args[1])
+            self.assertFalse(any("harden" in c for c in cmds_ts_fail))
+
+        # 2) Tailscale confirmed -> calls harden --auth-mode tailscale --verified & sets tailscale_only=True
+        cmds_ts_ok = []
+        with patch.object(onboard, "_ssh_is_hardened", return_value=False), \
+             patch.object(onboard, "_detect_ssh_port", return_value="22"), \
+             patch.object(onboard.ui, "confirm", side_effect=[True, True]), \
+             patch.object(onboard.ui, "prompt_text", return_value="alice"), \
+             patch.object(onboard.ui, "select", side_effect=["tailscale", "nopasswd"]), \
+             patch.object(onboard, "_run_provision_with_stdin"), \
+             patch.object(onboard, "install_tailscale", return_value=True), \
+             patch.object(onboard, "_detect_tailscale_ipv4", return_value="100.64.0.9"), \
+             patch.object(onboard, "run_cmd", side_effect=lambda c, **_k: cmds_ts_ok.append(c)):
+            res = onboard._local_ssh_setup(ROOT, "alice")
+            self.assertTrue(res["tailscale_only"])
+            self.assertTrue(res["changed"])
+            self.assertEqual(res["auth_mode"], "tailscale")
+            self.assertTrue(any("--auth-mode" in c and "tailscale" in c and "--verified" in c for c in cmds_ts_ok))
+
+        # 3) Password mode + revert custom port (2222 -> 22): password via stdin only, stage-password + stage-port + harden
+        cmds_pw = []
+        with patch.object(onboard, "_ssh_is_hardened", return_value=False), \
+             patch.object(onboard, "_detect_ssh_port", return_value="2222"), \
+             patch.object(onboard.ui, "confirm", side_effect=[True, True]), \
+             patch.object(onboard.ui, "prompt_text", side_effect=["alice", "Str0ngPass!", "Str0ngPass!", "22"]), \
+             patch.object(onboard.ui, "select", return_value="password"), \
+             patch.object(onboard.ui, "pause"), \
+             patch.object(onboard, "detect_public_ipv4", return_value="203.0.113.5"), \
+             patch.object(onboard, "_run_provision_with_stdin") as m_prov, \
+             patch.object(onboard, "run_cmd", side_effect=lambda c, **_k: (cmds_pw.append(c), subprocess.CompletedProcess(c, 0, "", ""))[1]):
+            res = onboard._local_ssh_setup(ROOT, "alice")
+            prov_args, prov_pw = m_prov.call_args.args[1], m_prov.call_args.args[2]
+            self.assertEqual(prov_pw, "Str0ngPass!")
+            self.assertNotIn("Str0ngPass!", prov_args)
+            self.assertIn("--password-stdin", prov_args)
+            self.assertTrue(any("stage-password" in c for c in cmds_pw))
+            self.assertTrue(any("stage-port" in c and "22" in c and "2222" in c for c in cmds_pw))
+            self.assertTrue(any("harden" in c and "--port" in c and "22" in c for c in cmds_pw))
+            self.assertEqual(res["ssh_port"], 22)
+
+    def test_action_security_audit_lynis_root_and_on_demand_install(self):
+        # Non-root aborts cleanly
+        with patch.object(menus, "require_root", return_value=False), \
+             patch.object(menus, "run_cmd") as mrun:
+            menus.action_security_audit()
+            mrun.assert_not_called()
+
+        # When lynis is already installed -> skips apt-get, runs --quick --no-colors
+        cmds_present = []
+        with patch.object(menus, "require_root", return_value=True), \
+             patch.object(menus.shutil, "which", return_value="/usr/sbin/lynis"), \
+             patch.object(menus, "run_cmd", side_effect=lambda c, **_k: (cmds_present.append(c), subprocess.CompletedProcess(c, 0, "Hardening index : 72 [####]\n", ""))[1]):
+            menus.action_security_audit()
+        self.assertEqual(cmds_present, [["lynis", "audit", "system", "--quick", "--no-colors"]])
+
+        # When lynis is absent -> installs from apt then runs audit
+        cmds_absent = []
+        with patch.object(menus, "require_root", return_value=True), \
+             patch.object(menus.shutil, "which", return_value=None), \
+             patch.object(menus, "run_cmd", side_effect=lambda c, **_k: (cmds_absent.append(c), subprocess.CompletedProcess(c, 0, "Hardening index : 70 [####]\n", ""))[1]):
+            menus.action_security_audit()
+        self.assertEqual(cmds_absent[0][:2], ["apt-get", "update"])
+        self.assertEqual(cmds_absent[1], ["apt-get", "install", "-y", "lynis"])
+        self.assertEqual(cmds_absent[2], ["lynis", "audit", "system", "--quick", "--no-colors"])
 
 
 if __name__ == "__main__":

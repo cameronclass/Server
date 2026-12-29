@@ -11,6 +11,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import urllib.request
 
 from cli import APP_NAME, VERSION, ui
@@ -152,7 +153,8 @@ def show_access_card(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) 
             lines.append(t("card_web_heading"))
             lines.extend(f"  {u}" for u in urls)
     elif st.get("web_preset") == "docker-only":
-        lines.append(t("card_docker_only"))
+        proj_dir = str(st.get("projects_dir") or "Github")
+        lines.append(t("card_docker_only", projects_dir=proj_dir))
     elif role == "security":
         lines.append(t("card_security_only"))
 
@@ -338,16 +340,31 @@ def create_project_database(
     if target_dir.is_symlink() or cred_dir.is_symlink():
         raise RuntimeError(f"Refusing symlinked credentials path: {cred_dir}")
     cred_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(cred_dir, 0o700)
+    dir_fd = os.open(str(cred_dir), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.fchmod(dir_fd, 0o700)
+    finally:
+        os.close(dir_fd)
     chown_to_server_user(cred_dir)
     secret_file = cred_dir / f"{db_name}.env"
     if secret_file.is_symlink():
         raise RuntimeError(f"Refusing symlinked secret file: {secret_file}")
 
-    lock_file = cred_dir / ".create.lock"
-    if lock_file.is_symlink():
-        raise RuntimeError(f"Refusing symlinked lock file: {lock_file}")
-    with open(lock_file, "w", encoding="utf-8") as lock_fh:
+    lock_override = os.environ.get("SERVER_DB_LOCK_FILE", "").strip()
+    if lock_override:
+        lock_file = Path(lock_override)
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        run_lock_dir = Path("/run/serverup")
+        try:
+            run_lock_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(run_lock_dir, 0o700)
+            lock_file = run_lock_dir / "db-create.lock"
+        except OSError:
+            lock_file = Path(tempfile.gettempdir()) / f"serverup-db-{os.getuid()}.lock"
+
+    lock_fd = os.open(str(lock_file), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(lock_fd, "w", encoding="utf-8") as lock_fh:
         try:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
@@ -412,7 +429,8 @@ def create_s3_bucket(bucket: str) -> None:
     running = set(run_cmd(["docker", "ps", "--format", "{{.Names}}"], capture=True).stdout.splitlines())
     if "data-rustfs" in running:
         run_cmd(["docker", "exec", "data-rustfs", "sh", "-ec",
-                 'export HOME=/tmp; rc alias set local http://127.0.0.1:9000 "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" >/dev/null; '
+                 'HOME=$(mktemp -d); chmod 700 "$HOME"; trap \'rm -rf "$HOME"\' EXIT; export HOME; '
+                 'rc alias set local http://127.0.0.1:9000 "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" >/dev/null; '
                  'rc ls "local/$1" >/dev/null 2>&1 || rc mb "local/$1"', "sh", bucket], capture=True)
     elif "data-backup" in running:
         run_cmd(["docker", "exec", "data-backup", "sh", "-ec",
@@ -480,8 +498,11 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
         ui.ok("Kernel DOCKER-USER chain active") if (ipt.returncode == 0 and "-A DOCKER-USER -j DROP" in ipt.stdout.splitlines()) else (ui.err("Kernel DOCKER-USER default DROP missing"), (failures := failures + 1))
     ips_ok = False
     try:
-        if subprocess.run(["systemctl", "is-active", "--quiet", "reaction"], capture_output=True, timeout=10).returncode == 0:
-            ui.ok("Reaction IPS active")
+        if (
+            subprocess.run(["systemctl", "is-active", "--quiet", "crowdsec"], capture_output=True, timeout=10).returncode == 0
+            and subprocess.run(["systemctl", "is-active", "--quiet", "crowdsec-firewall-bouncer"], capture_output=True, timeout=10).returncode == 0
+        ):
+            ui.ok("CrowdSec IPS + firewall bouncer active")
             ips_ok = True
     except OSError:
         pass
@@ -489,6 +510,13 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
         try:
             if shutil.which("fail2ban-client") and subprocess.run(["fail2ban-client", "status", "sshd"], capture_output=True, timeout=10).returncode == 0:
                 ui.ok("Fail2Ban sshd jail active")
+                ips_ok = True
+        except OSError:
+            pass
+    if not ips_ok:
+        try:
+            if subprocess.run(["systemctl", "is-active", "--quiet", "reaction"], capture_output=True, timeout=10).returncode == 0:
+                ui.ok("Reaction IPS active (legacy)")
                 ips_ok = True
         except OSError:
             pass

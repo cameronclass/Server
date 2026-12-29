@@ -117,6 +117,27 @@ class ServiceActionsTests(unittest.TestCase):
             self.assertEqual(rc, 0, buf.getvalue())
             self.assertNotIn('Docker daemon', buf.getvalue())
 
+            # Doctor passes when only Fail2Ban is active (CrowdSec & legacy Reaction inactive)
+            def fake_f2b(cmd, **kwargs):
+                if cmd[0] == 'ufw':
+                    return subprocess.CompletedProcess(cmd, 0, 'Status: active\n', '')
+                if cmd[0] == 'iptables':
+                    return subprocess.CompletedProcess(cmd, 0, '-N DOCKER-USER\n-A DOCKER-USER -j DROP\n', '')
+                if cmd[:2] == ['systemctl', 'is-active'] and cmd[-1] in ('crowdsec', 'crowdsec-firewall-bouncer', 'reaction'):
+                    return subprocess.CompletedProcess(cmd, 3, '', '')
+                if cmd[0] == 'fail2ban-client':
+                    return subprocess.CompletedProcess(cmd, 0, 'Status for the jail: sshd\n', '')
+                return subprocess.CompletedProcess(cmd, 0, 'ok\n', '')
+
+            buf2 = io.StringIO()
+            with patch.object(actions.os, 'geteuid', return_value=0), \
+                 patch.object(actions.shutil, 'which', return_value='/usr/bin/fail2ban-client'), \
+                 patch.object(actions.subprocess, 'run', side_effect=fake_f2b), \
+                 contextlib.redirect_stdout(buf2):
+                rc2 = actions.run_doctor(root, root)
+            self.assertEqual(rc2, 0, buf2.getvalue())
+            self.assertIn('Fail2Ban sshd jail active', buf2.getvalue())
+
     def test_toggle_modules_prompts_domain_strips_mail_on_temp_and_updates_role(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

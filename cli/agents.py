@@ -1,4 +1,4 @@
-"""AI Agent Hub operations: 4-layer catalog installation, skillshare & safe two-phase Workspace linking."""
+"""AI Agent Hub operations: 4-layer catalog, 24/7 loopback services, uninstall & safe Workspace."""
 
 from __future__ import annotations
 
@@ -7,12 +7,21 @@ from pathlib import Path
 import subprocess
 
 from cli import ui
-from cli.catalog import AI_TOOLS, detect_installed_tools, get_tool, tools_by_layer
+from cli.catalog import (
+    AI_TOOLS,
+    ToolSpec,
+    background_tools,
+    detect_installed_tools,
+    get_tool,
+    resolve_tool_binary,
+    tools_by_layer,
+)
 from cli.i18n import get_lang, t
 from cli.state import (
     REPO_ROOT,
     active_profiles,
     compute_effective_role,
+    get_security_settings,
     get_server_user,
     get_user_home,
     is_valid_repo_spec,
@@ -30,23 +39,55 @@ def _run_agents_sh(repo_root: Path, args: list[str], *, capture: bool = True) ->
     return res
 
 
+def _user_env_prefix(user: str, user_home: Path) -> list[str]:
+    return [
+        "runuser", "-u", user, "--", "env", "-i",
+        f"HOME={user_home}", f"USER={user}", f"LOGNAME={user}",
+        f"TERM={os.environ.get('TERM', 'xterm-256color')}",
+        f"PATH={user_home}/.local/bin:{user_home}/.npm-global/bin:{user_home}/.cargo/bin:{user_home}/.hermes/bin:/usr/local/bin:/usr/bin:/bin",
+    ]
+
+
 def ensure_gh_auth(user: str) -> bool:
     """Ensure GitHub CLI is authenticated as <user>; runs interactive login outside spinners."""
     user_home = get_user_home(user)
     if not user_home:
         return False
-    env_prefix = [
-        "runuser", "-u", user, "--", "env", "-i",
-        f"HOME={user_home}", f"USER={user}", f"LOGNAME={user}",
-        f"TERM={os.environ.get('TERM', 'xterm-256color')}",
-        f"PATH={user_home}/.local/bin:/usr/local/bin:/usr/bin:/bin",
-    ]
+    env_prefix = _user_env_prefix(user, user_home)
     chk = subprocess.run([*env_prefix, "gh", "auth", "status"], capture_output=True, text=True)
     if chk.returncode == 0:
         return True
     ui.info(t("ai_gh_login_hint"))
     res = subprocess.run([*env_prefix, "gh", "auth", "login", "--web", "-p", "https"])
     return res.returncode == 0
+
+
+def get_tool_version(user: str, tool: ToolSpec) -> str:
+    """Return short 1-line version string for an installed tool, or '' on timeout/error."""
+    user_home = get_user_home(user) if user else None
+    bin_path = resolve_tool_binary(tool, user_home)
+    if not bin_path or not tool.version_cmd:
+        return ""
+    cmd = [*_user_env_prefix(user, user_home), str(bin_path), *tool.version_cmd] if (user and user_home and os.geteuid() == 0) else [str(bin_path), *tool.version_cmd]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=False)
+        raw = (res.stdout or res.stderr or "").strip()
+        first = raw.splitlines()[0].strip() if raw else ""
+        return first[:48]
+    except Exception:
+        return ""
+
+
+def get_service_state(tool_id: str) -> str:
+    """Return 'active', 'inactive', or 'off' for serverup-agent-<tool_id>.service."""
+    unit = f"serverup-agent-{tool_id}.service"
+    if not Path(f"/etc/systemd/system/{unit}").is_file():
+        return "off"
+    try:
+        res = subprocess.run(["systemctl", "is-active", "--quiet", unit], capture_output=True, timeout=5, check=False)
+        return "active" if res.returncode == 0 else "inactive"
+    except Exception:
+        return "inactive"
 
 
 def link_workspace_two_phase(
@@ -112,11 +153,12 @@ def apply_ai_setup(
     *,
     interactive: bool = True,
 ) -> tuple[list[str], list[str]]:
-    """Install agent foundation, RAM guardrails, selected tools & optional Workspace.
+    """Install agent foundation (including uv), RAM guardrails, selected tools & optional Workspace.
     Returns (installed_ids, failed_ids). Never aborts whole run if one external installer fails.
     """
+    projects_dir = str(get_security_settings(data_dir)["projects_dir"])
     with ui.Spinner(t("ai_step_foundation")):
-        _run_agents_sh(repo_root, ["foundation", user], capture=True)
+        _run_agents_sh(repo_root, ["foundation", user, "--projects-dir", projects_dir], capture=True)
 
     with ui.Spinner(t("ai_step_guardrails")):
         _run_agents_sh(repo_root, ["guardrails", user], capture=True)
@@ -167,7 +209,6 @@ def prompt_ai_selection(preselected: list[str] | None = None) -> tuple[list[str]
     lang = get_lang()
     pre = set(preselected or [])
 
-    # Screen 1: CLI coding agents
     cli_opts = [
         (tool.id, tool.title_ru if lang == "ru" else tool.title_en, tool.hint_ru if lang == "ru" else tool.hint_en)
         for tool in tools_by_layer("cli")
@@ -177,7 +218,6 @@ def prompt_ai_selection(preselected: list[str] | None = None) -> tuple[list[str]
         if ui.confirm(t("ai_pick_agy_swap"), default=("agy-swap" in pre or True)):
             picked_cli.append("agy-swap")
 
-    # Screen 2: Phone/web apps & 24/7 assistants
     app_tools = tools_by_layer("ui") + tools_by_layer("assistant")
     app_opts = [
         (tool.id, tool.title_ru if lang == "ru" else tool.title_en, tool.hint_ru if lang == "ru" else tool.hint_en)
@@ -185,7 +225,6 @@ def prompt_ai_selection(preselected: list[str] | None = None) -> tuple[list[str]
     ]
     picked_apps = ui.multiselect(t("ai_pick_apps"), app_opts, selected=[x for x in pre if x in {o[0] for o in app_opts}])
 
-    # Screen 3: Shared skills (skillshare), personal Workspace & RTK
     picked_skills: list[str] = []
     if ui.confirm(t("ai_pick_skillshare"), default=True):
         picked_skills.append("skillshare")
@@ -205,8 +244,8 @@ def prompt_ai_selection(preselected: list[str] | None = None) -> tuple[list[str]
     return all_picked, workspace_repo, needs_private_net
 
 
-def agent_usage_lines(data_dir: Path, user: str = "") -> list[str]:
-    """Return concise 'how to start' lines for installed AI tools."""
+def agent_usage_lines(data_dir: Path, user: str = "", *, with_status: bool = False) -> list[str]:
+    """Return concise 'how to start' lines for installed AI tools (optionally with versions & 24/7 state)."""
     lang = get_lang()
     target_user = user or get_server_user(data_dir)
     user_home = get_user_home(target_user) if target_user else None
@@ -214,11 +253,88 @@ def agent_usage_lines(data_dir: Path, user: str = "") -> list[str]:
     found = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
     lines: list[str] = []
     for tool in AI_TOOLS:
-        if tool.id in found:
-            lines.append("  " + (tool.usage_ru if lang == "ru" else tool.usage_en))
+        if tool.id not in found:
+            continue
+        base = tool.usage_ru if lang == "ru" else tool.usage_en
+        if with_status:
+            badges: list[str] = []
+            ver = get_tool_version(target_user, tool)
+            if ver:
+                badges.append(ver)
+            if tool.service_cmd:
+                svc = get_service_state(tool.id)
+                port_tag = f"127.0.0.1:{tool.service_port}" if tool.service_port else "loopback"
+                badges.append(f"24/7: {svc} ({port_tag})")
+            suffix = f"  [{' · '.join(badges)}]" if badges else ""
+            lines.append("  " + base + suffix)
+        else:
+            lines.append("  " + base)
     if st.get("workspace_repo"):
         lines.append("  " + t("card_workspace_line", repo=st["workspace_repo"]))
     return lines
+
+
+def action_manage_services(repo_root: Path, data_dir: Path, user: str) -> None:
+    """Enable or disable loopback-only 24/7 systemd services for installed background AI tools."""
+    user_home = get_user_home(user)
+    st = load_server_state(data_dir)
+    installed = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
+    available = [tool for tool in background_tools() if tool.id in installed]
+    if not available:
+        ui.info(t("ai_svc_none"))
+        return
+
+    lang = get_lang()
+    while True:
+        opts: list[tuple[str, str, str]] = []
+        for tool in available:
+            state_lbl = get_service_state(tool.id)
+            title = tool.title_ru if lang == "ru" else tool.title_en
+            port_info = f"127.0.0.1:{tool.service_port}" if tool.service_port else "loopback"
+            opts.append((tool.id, f"{title} [{state_lbl}]", t("ai_svc_hint", addr=port_info)))
+        opts.append(("back", t("back"), ""))
+
+        picked = ui.select(t("ai_svc_title"), opts, allow_cancel=True)
+        if picked in (None, "back"):
+            return
+        cur = get_service_state(picked)
+        if cur == "active":
+            if ui.confirm(t("ai_svc_confirm_stop", name=picked), default=True):
+                with ui.Spinner(t("ai_svc_disabling", name=picked)):
+                    _run_agents_sh(repo_root, ["service", user, picked, "disable"], capture=True)
+                ui.ok(t("ai_svc_disabled", name=picked))
+        else:
+            with ui.Spinner(t("ai_svc_enabling", name=picked)):
+                _run_agents_sh(repo_root, ["service", user, picked, "enable"], capture=True)
+            ui.ok(t("ai_svc_enabled", name=picked))
+
+
+def action_uninstall_tool(repo_root: Path, data_dir: Path, user: str) -> None:
+    """Cleanly uninstall one AI tool and its systemd unit without deleting user data folders."""
+    user_home = get_user_home(user)
+    st = load_server_state(data_dir)
+    installed = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
+    lang = get_lang()
+    opts: list[tuple[str, str]] = [
+        (tool.id, tool.title_ru if lang == "ru" else tool.title_en)
+        for tool in AI_TOOLS if tool.id in installed
+    ]
+    if not opts:
+        ui.info(t("ai_none_installed"))
+        return
+    opts.append(("back", t("back")))
+
+    picked = ui.select(t("ai_remove_prompt"), opts, allow_cancel=True)
+    if picked in (None, "back"):
+        return
+    proj_dir = str(get_security_settings(data_dir)["projects_dir"])
+    if not ui.confirm(t("ai_remove_confirm", name=picked, projects_dir=proj_dir), default=False):
+        return
+    with ui.Spinner(t("ai_removing_tool", name=picked)):
+        _run_agents_sh(repo_root, ["uninstall", user, picked], capture=True)
+    st["ai_tools"] = [x for x in st.get("ai_tools", []) if x != picked]
+    save_server_state(data_dir, st, user=user)
+    ui.ok(t("ai_removed_ok", name=picked))
 
 
 def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
@@ -234,8 +350,10 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
     while True:
         choice = ui.select(t("ai_menu_title"), [
             ("install", t("ai_menu_install"), t("ai_menu_install_hint")),
+            ("services", t("ai_menu_services"), t("ai_menu_services_hint")),
             ("sync", t("ai_menu_sync"), t("ai_menu_sync_hint")),
             ("workspace", t("ai_menu_ws"), t("ai_menu_ws_hint")),
+            ("remove", t("ai_menu_remove"), t("ai_menu_remove_hint")),
             ("status", t("ai_menu_status"), t("ai_menu_status_hint")),
             ("back", t("back")),
         ], allow_cancel=True)
@@ -247,6 +365,8 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             if picked or ws_repo:
                 apply_ai_setup(repo_root, data_dir, user, picked, ws_repo, interactive=True)
                 ui.ok(t("ai_updated"))
+        elif choice == "services":
+            action_manage_services(repo_root, data_dir, user)
         elif choice == "sync":
             with ui.Spinner(t("ai_skillshare_syncing")):
                 _run_agents_sh(repo_root, ["skillshare-sync", user], capture=True)
@@ -266,6 +386,8 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             if ok:
                 st["workspace_repo"] = repo_spec
                 save_server_state(data_dir, st, user=user)
+        elif choice == "remove":
+            action_uninstall_tool(repo_root, data_dir, user)
         elif choice == "status":
-            lines = agent_usage_lines(data_dir, user)
+            lines = agent_usage_lines(data_dir, user, with_status=True)
             ui.note_box(t("ai_status_title"), lines or [t("ai_none_installed")])

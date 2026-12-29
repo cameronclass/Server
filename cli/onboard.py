@@ -1,9 +1,10 @@
-"""Interactive Approach-A VPS onboarding wizard (security, web, agents, full)."""
+"""Interactive Approach-A VPS onboarding wizard (passport, flexible security, shell, web, agents)."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -24,7 +25,14 @@ from cli.actions import (
     show_access_card,
 )
 from cli.agents import apply_ai_setup, prompt_ai_selection
-from cli.catalog import ALL_MODULES, DOMAIN_REQUIRED_PROFILES, PRESETS, resolve_preset_name
+from cli.catalog import (
+    ALL_MODULES,
+    DOMAIN_REQUIRED_PROFILES,
+    PRESETS,
+    is_valid_custom_ssh_port,
+    is_valid_folder_name,
+    resolve_preset_name,
+)
 from cli.i18n import get_lang, t
 from cli.menus import install_tailscale
 from cli.state import (
@@ -33,6 +41,7 @@ from cli.state import (
     ensure_env_file,
     ensure_secrets,
     ensure_tinyauth_password,
+    get_security_settings,
     get_server_user,
     get_user_home,
     ip_to_sslip,
@@ -41,6 +50,7 @@ from cli.state import (
     is_valid_github_user,
     is_valid_linux_user,
     is_valid_ssh_pubkey,
+    load_server_state,
     normalize_profiles,
     read_env,
     resolve_data_dir,
@@ -48,6 +58,7 @@ from cli.state import (
     set_env_vars,
     write_server_conf,
 )
+from cli.sysinfo import collect_server_passport, format_passport_lines, run_benchmark
 
 
 def _ssh_is_hardened() -> bool:
@@ -73,6 +84,15 @@ def _detect_ssh_port() -> str:
     return "22"
 
 
+def _detect_tailscale_ipv4() -> str:
+    try:
+        out = subprocess.check_output(["ip", "-4", "addr", "show", "dev", "tailscale0"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+        m = re.search(r"inet\s+(100\.[0-9]+\.[0-9]+\.[0-9]+)/", out)
+        return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
 def _list_regular_users() -> list[str]:
     if pwd is None:
         return []
@@ -84,86 +104,219 @@ def _list_regular_users() -> list[str]:
     return sorted(out)
 
 
-def _local_ssh_setup(repo_root: Path, default_user: str = "") -> str:
-    """Provision user with GitHub or manual SSH key, verify login, then lock SSH. Returns provisioned user or ''."""
+def _prompt_unix_password(prompt_key: str) -> str:
+    while True:
+        pw1 = ui.prompt_text(t(prompt_key), secret=True, validator=lambda v: None if len(v) >= 8 else t("ob_pw_short"))
+        pw2 = ui.prompt_text(t("ob_pw_confirm"), secret=True)
+        if pw1 == pw2:
+            return pw1
+        ui.warn(t("ob_pw_mismatch"))
+
+
+def _prompt_custom_ssh_port(current_port: int = 22) -> int | None:
+    if not ui.confirm(t("ob_ssh_port_ask"), default=False):
+        return None
+    default_p = "2222" if current_port == 22 else str(current_port)
+    raw = ui.prompt_text(
+        t("ob_ssh_port_prompt"),
+        default=default_p,
+        validator=lambda v: None if is_valid_custom_ssh_port(v) else t("ob_ssh_port_err"),
+    )
+    picked = int(raw)
+    return None if picked == current_port else picked
+
+
+def _run_provision_with_stdin(repo_root: Path, args: list[str], password: str = "") -> None:
+    res = subprocess.run(
+        args,
+        cwd=str(repo_root),
+        input=(password + "\n") if password else None,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or "").strip() or (res.stdout or "").strip() or f"Exit code {res.returncode}"
+        raise RuntimeError(detail)
+
+
+def _local_ssh_setup(repo_root: Path, default_user: str = "") -> dict[str, object]:
+    """Configure flexible SSH (4 modes + custom port + sudo choice) with strict anti-lockout."""
+    cur_port = int(_detect_ssh_port())
+    result: dict[str, object] = {
+        "changed": False,
+        "user": "",
+        "auth_mode": "key",
+        "ssh_port": cur_port,
+        "sudo_mode": "nopasswd",
+        "tailscale_only": False,
+    }
     if _ssh_is_hardened():
-        return ""
+        return result
     if not ui.confirm(t("ob_ssh_check"), default=True):
-        return ""
+        return result
 
     user = ui.prompt_text(
         t("rem_user_prompt"),
         default=default_user or "admin",
         validator=lambda v: None if is_valid_linux_user(v) else t("ob_user_err"),
     )
-
-    key_mode = ui.select(t("ob_ssh_key_mode"), [
-        ("github", t("ob_ssh_mode_gh"), t("ob_ssh_mode_gh_hint")),
-        ("paste", t("ob_ssh_mode_paste"), t("ob_ssh_mode_paste_hint")),
-    ], default=0)
-
-    provision_args = ["bash", str(repo_root / "system/ssh.sh"), "provision", user]
-    if key_mode == "paste":
-        pubkey = ui.prompt_text(
-            t("ob_ssh_paste_prompt"),
-            validator=lambda v: None if is_valid_ssh_pubkey(v) else t("ob_ssh_paste_err"),
-        )
-        provision_args += ["--key", pubkey]
-    else:
-        gh = ui.prompt_text(
-            t("rem_gh_prompt"),
-            validator=lambda v: None if is_valid_github_user(v) else t("rem_gh_err"),
-        )
-        try:
-            with ui.Spinner(t("rem_fetching_keys", gh=gh)):
-                keys = fetch_github_keys(gh)
-            if not keys:
-                ui.err(t("rem_no_keys", gh=gh))
-                return ""
-            ui.ok(t("rem_keys_found", count=len(keys), gh=gh))
-        except Exception as exc:
-            ui.error_box(t("err_title"), str(exc))
-            return ""
-        provision_args += ["--github", gh]
-
-    with ui.Spinner(t("rem_provisioning", user=user)):
-        run_cmd(provision_args, cwd=repo_root, capture=True)
-
-    since_ts = max(0, int(time.time()) - 2)
-    pub_ip = detect_public_ipv4() or "<VPS_IP>"
-    ssh_port = _detect_ssh_port()
-    ssh_cmd = f"ssh -p {ssh_port} {user}@{pub_ip}" if ssh_port != "22" else f"ssh {user}@{pub_ip}"
-
-    ui.note_box(t("ob_ssh_test_title"), [t("ob_ssh_test_line1"), f"  {ssh_cmd}", t("ob_ssh_test_line2")])
+    result["user"] = user
 
     while True:
-        ui.pause()
-        verified = False
-        try:
-            with ui.Spinner(t("ob_ssh_checking_log")):
-                res = run_cmd(
-                    ["bash", str(repo_root / "system/ssh.sh"), "verify-recent", user, str(since_ts)],
-                    cwd=repo_root, check=False, capture=True,
-                )
-                verified = res.returncode == 0
-                if not verified:
-                    raise RuntimeError("not seen")
-        except Exception:
+        mode = ui.select(t("ob_ssh_key_mode"), [
+            ("github", t("ob_ssh_mode_gh"), t("ob_ssh_mode_gh_hint")),
+            ("create", t("ob_ssh_mode_create"), t("ob_ssh_mode_create_hint")),
+            ("tailscale", t("ob_ssh_mode_ts"), t("ob_ssh_mode_ts_hint")),
+            ("password", t("ob_ssh_mode_pw"), t("ob_ssh_mode_pw_hint")),
+        ], default=0) or "github"
+
+        provision_args = ["bash", str(repo_root / "system/ssh.sh"), "provision", user]
+        unix_pw = ""
+        sudo_mode = "nopasswd"
+
+        if mode == "github":
+            gh = ui.prompt_text(t("rem_gh_prompt"), validator=lambda v: None if is_valid_github_user(v) else t("rem_gh_err"))
+            try:
+                with ui.Spinner(t("rem_fetching_keys", gh=gh)):
+                    keys = fetch_github_keys(gh)
+                if not keys:
+                    ui.err(t("rem_no_keys", gh=gh))
+                    continue
+                ui.ok(t("rem_keys_found", count=len(keys), gh=gh))
+            except Exception as exc:
+                ui.error_box(t("err_title"), str(exc))
+                continue
+            provision_args += ["--github", gh]
+        elif mode == "create":
+            ui.note_box(t("ob_ssh_create_title"), [
+                t("ob_ssh_create_line1"),
+                "  ssh-keygen -t ed25519 && cat ~/.ssh/id_ed25519.pub",
+                t("ob_ssh_create_line2"),
+            ])
+            pubkey = ui.prompt_text(
+                t("ob_ssh_paste_prompt"),
+                validator=lambda v: None if is_valid_ssh_pubkey(v) else t("ob_ssh_paste_err"),
+            )
+            provision_args += ["--key", pubkey]
+        elif mode == "tailscale":
+            provision_args += ["--no-key"]
+        elif mode == "password":
+            ui.warn(t("ob_ssh_pw_warn"))
+            unix_pw = _prompt_unix_password("ob_pw_prompt")
+            sudo_mode = "password"
+            provision_args += ["--password-stdin"]
+
+        if mode != "password":
+            sudo_pick = ui.select(t("ob_sudo_prompt"), [
+                ("nopasswd", t("ob_sudo_nopass"), t("ob_sudo_nopass_hint")),
+                ("password", t("ob_sudo_pass"), t("ob_sudo_pass_hint")),
+            ], default=0) or "nopasswd"
+            sudo_mode = sudo_pick
+            if sudo_mode == "password":
+                unix_pw = _prompt_unix_password("ob_sudo_pw_prompt")
+                provision_args += ["--password-stdin"]
+
+        provision_args += ["--sudo-mode", sudo_mode]
+        with ui.Spinner(t("rem_provisioning", user=user)):
+            _run_provision_with_stdin(repo_root, provision_args, unix_pw)
+
+        result["sudo_mode"] = sudo_mode
+
+        if mode == "tailscale":
+            ui.step_header(t("ob_step_tailscale"))
+            ts_ok = install_tailscale(ssh=True)
+            ts_ip = _detect_tailscale_ipv4() if ts_ok else ""
+            if ts_ip:
+                ui.note_box(t("ob_ssh_ts_test_title"), [
+                    t("ob_ssh_test_line1"),
+                    f"  ssh {user}@{ts_ip}",
+                    t("ob_ssh_ts_test_line2"),
+                ])
+                if ui.confirm(t("ob_ssh_ts_confirm"), default=True):
+                    with ui.Spinner(t("rem_hardening_ssh")):
+                        run_cmd(
+                            ["bash", str(repo_root / "system/ssh.sh"), "harden", user, "--auth-mode", "tailscale", "--verified"],
+                            cwd=repo_root, capture=True,
+                        )
+                    ui.ok(t("ob_ssh_ts_locked_ok"))
+                    result.update({"changed": True, "auth_mode": "tailscale", "tailscale_only": True, "ssh_port": cur_port})
+                    return result
+            ui.warn(t("ob_ssh_ts_fallback"))
+            fb = ui.select(t("ob_ssh_ts_next"), [("other", t("ob_ssh_ts_pick_other")), ("skip", t("ob_ssh_skip"))], default=0)
+            if fb == "other":
+                continue
+            return result
+
+        # Stage PasswordAuthentication yes temporarily if base image disabled it (cloud-init hosts)
+        if mode == "password":
+            run_cmd(["bash", str(repo_root / "system/ssh.sh"), "stage-password"], cwd=repo_root, capture=True)
+
+        # Custom SSH port staging for github / create / password modes (None = preserve current port)
+        custom_port = _prompt_custom_ssh_port(cur_port)
+        if custom_port is not None:
+            with ui.Spinner(t("ob_ssh_staging_port", port=custom_port)):
+                run_cmd(["bash", str(repo_root / "system/ssh.sh"), "stage-port", str(custom_port), str(cur_port)], cwd=repo_root, capture=True)
+
+        since_ts = max(0, int(time.time()) - 2)
+        pub_ip = detect_public_ipv4() or "<VPS_IP>"
+        test_port = str(custom_port) if custom_port is not None else str(cur_port)
+        ssh_cmd = f"ssh -p {test_port} {user}@{pub_ip}" if test_port != "22" else f"ssh {user}@{pub_ip}"
+        auth_arg = "password" if mode == "password" else "key"
+
+        ui.note_box(t("ob_ssh_test_title"), [t("ob_ssh_test_line1"), f"  {ssh_cmd}", t("ob_ssh_test_line2")])
+
+        while True:
+            ui.pause()
             verified = False
+            try:
+                with ui.Spinner(t("ob_ssh_checking_log")):
+                    res = run_cmd(
+                        ["bash", str(repo_root / "system/ssh.sh"), "verify-recent", user, str(since_ts), "--auth-mode", auth_arg],
+                        cwd=repo_root, check=False, capture=True,
+                    )
+                    verified = res.returncode == 0
+                    if not verified:
+                        raise RuntimeError("not seen")
+            except Exception:
+                verified = False
 
-        if verified:
-            with ui.Spinner(t("rem_hardening_ssh")):
-                run_cmd(["bash", str(repo_root / "system/ssh.sh"), "harden", user, "--verified"], cwd=repo_root, capture=True)
-            ui.ok(t("ob_ssh_locked_ok"))
-            return user
+            if verified:
+                harden_cmd = ["bash", str(repo_root / "system/ssh.sh"), "harden", user, "--auth-mode", auth_arg]
+                if custom_port is not None:
+                    harden_cmd += ["--port", str(custom_port)]
+                harden_cmd.append("--verified")
+                with ui.Spinner(t("rem_hardening_ssh")):
+                    run_cmd(harden_cmd, cwd=repo_root, capture=True)
+                ui.ok(t("ob_ssh_pw_locked_ok") if auth_arg == "password" else t("ob_ssh_locked_ok"))
+                result.update({"changed": True, "auth_mode": auth_arg, "ssh_port": int(test_port), "tailscale_only": False})
+                return result
 
-        next_step = ui.select(
-            t("ob_ssh_not_seen", user=user),
-            [("retry", t("ob_ssh_retry")), ("skip", t("ob_ssh_skip"))],
-            default=0,
-        )
-        if next_step != "retry":
-            return user
+            next_step = ui.select(
+                t("ob_ssh_not_seen", user=user),
+                [("retry", t("ob_ssh_retry")), ("skip", t("ob_ssh_skip"))],
+                default=0,
+            )
+            if next_step != "retry":
+                run_cmd(["bash", str(repo_root / "system/ssh.sh"), "unstage"], cwd=repo_root, check=False, capture=True)
+                result.update({"changed": False, "auth_mode": auth_arg, "ssh_port": cur_port})
+                return result
+
+
+def _prompt_projects_dir() -> str:
+    pick = ui.select(t("ob_proj_dir_prompt"), [
+        ("Github", "~/Github", t("ob_proj_dir_gh_hint")),
+        ("Gitlab", "~/Gitlab", t("ob_proj_dir_gl_hint")),
+        ("Projects", "~/Projects", t("ob_proj_dir_gen_hint")),
+        ("__custom__", t("ob_proj_dir_custom"), t("ob_proj_dir_custom_hint")),
+    ], default=0) or "Github"
+    if pick != "__custom__":
+        return pick
+    return ui.prompt_text(
+        t("ob_proj_dir_enter"),
+        default="Projects",
+        validator=lambda v: None if is_valid_folder_name(v) else t("ob_proj_dir_err"),
+    )
 
 
 def _resolve_target_user(
@@ -211,12 +364,13 @@ def _trail_for_role(role: str) -> list[str]:
     return [t("trail_ssh"), t("trail_shell"), t("trail_web"), t("trail_ai"), t("trail_apply")]
 
 
-def _folders_for_role(role: str, has_workspace: bool) -> list[str]:
+def _folders_for_role(role: str, has_workspace: bool, projects_dir: str = "Github") -> list[str]:
     if role == "security":
         return ["Server"]
+    p_dir = projects_dir if is_valid_folder_name(projects_dir) else "Github"
     if role == "web":
-        return ["Server", "Github"]
-    folders = ["Server", "Github"]
+        return ["Server", p_dir]
+    folders = ["Server", p_dir]
     if has_workspace:
         folders.append("Workspace")
     return folders
@@ -238,6 +392,14 @@ def run_onboard(
     chosen_role = role or ("web" if preset else "")
     want_shell = False
     shell_style = "nerd"
+    want_motd = False
+    projects_dir = "Github"
+    ips_engine = "fail2ban"
+    ssh_changed = False
+    ssh_auth_mode = "key"
+    ssh_port = int(_detect_ssh_port())
+    sudo_mode = "nopasswd"
+    ssh_tailscale_only = False
     chosen_preset = resolve_preset_name(preset) if preset else ""
     profiles: list[str] = []
     domain = ""
@@ -248,12 +410,21 @@ def run_onboard(
     target_user = ""
 
     if not non_interactive:
-        os_info = ""
-        if Path("/etc/os-release").is_file():
-            kv = read_env(Path("/etc/os-release"))
-            os_info = f"{kv.get('ID', 'linux').title()} {kv.get('VERSION_ID', '')}".strip()
-        subtitle = " · ".join(p for p in (f"{ram_mb} MB RAM" if ram_mb else "", os_info) if p)
-        ui.intro(t("ob_title"), subtitle, clear=True)
+        passport = collect_server_passport()
+        ui.intro(t("ob_title"), clear=True)
+        ui.note_box(t("passport_title"), format_passport_lines(passport, get_lang()))
+
+        # Optional post-language hardware benchmark (defaults to skip)
+        bench_pick = ui.select(t("bench_ob_prompt"), [
+            ("skip", t("bench_skip_title"), t("bench_skip_hint")),
+            ("quick", t("bench_quick_title"), t("bench_quick_hint")),
+            ("full", t("bench_full_title"), t("bench_full_hint")),
+        ], default=0) or "skip"
+        if bench_pick in ("quick", "full"):
+            ui.step_header(t("bench_running"))
+            rc_b = run_benchmark(bench_pick)
+            ui.ok(t("bench_done")) if rc_b == 0 else ui.warn(t("bench_failed"))
+            ui.pause()
 
         # Screen 1: Server Role (Approach A)
         if not chosen_role:
@@ -268,28 +439,40 @@ def run_onboard(
         has_web = chosen_role in ("web", "full")
         has_agents = chosen_role in ("agents", "full")
 
-        # Step 1: Basic security & target user
+        # Step 1: Flexible security, SSH & IPS choice
         print(ui.bar())
         ui.progress_trail(trail, 0)
         default_ssh_user = user or get_server_user() or "admin"
-        provisioned = _local_ssh_setup(repo_root, default_user=default_ssh_user)
+        ssh_res = _local_ssh_setup(repo_root, default_user=default_ssh_user)
+        ssh_changed = bool(ssh_res["changed"])
+        ssh_auth_mode = str(ssh_res["auth_mode"])
+        ssh_port = int(ssh_res["ssh_port"])
+        sudo_mode = str(ssh_res["sudo_mode"])
+        ssh_tailscale_only = bool(ssh_res["tailscale_only"])
         target_user = _resolve_target_user(
-            provisioned_user=provisioned,
+            provisioned_user=str(ssh_res["user"]),
             cli_user=user,
             role=chosen_role,
             non_interactive=False,
         )
 
-        # Step 2: Clean terminal shell (only for web / agents / full)
+        ips_engine = ui.select(t("ob_ips_prompt"), [
+            ("fail2ban", t("ob_ips_f2b_title"), t("ob_ips_f2b_hint")),
+            ("crowdsec", t("ob_ips_cs_title"), t("ob_ips_cs_hint")),
+        ], default=0) or "fail2ban"
+
+        # Step 2: Projects folder & clean terminal shell (only for web / agents / full)
         if chosen_role != "security":
             print(ui.bar())
             ui.progress_trail(trail, 1)
+            projects_dir = _prompt_projects_dir()
             want_shell = ui.confirm(t("ob_shell_ask"), default=True)
             if want_shell:
-                shell_style = ui.select(t("ob_shell_style_prompt"), [
+                shell_style = ui.select(t("ob_shell_style_prompt", glyph="\uf07c"), [
                     ("nerd", t("ob_shell_nerd_title"), t("ob_shell_nerd_hint")),
                     ("plain", t("ob_shell_plain_title"), t("ob_shell_plain_hint")),
                 ], default=0) or "nerd"
+                want_motd = ui.confirm(t("ob_shell_motd_ask"), default=True)
 
         # Step 3: Web stack & domain (only for web / full)
         if has_web:
@@ -351,20 +534,24 @@ def run_onboard(
             print(ui.bar())
             ui.progress_trail(trail, 3 if chosen_role == "full" else 2)
             ai_tools, workspace_repo, needs_private_net = prompt_ai_selection()
-            if needs_private_net and not want_tailscale:
+            if needs_private_net and not want_tailscale and not ssh_tailscale_only:
                 want_tailscale = ui.confirm(t("ai_tailscale_offer"), default=True)
 
         # Final Plan Summary Card
         print(ui.bar())
         ui.progress_trail(trail, len(trail) - 1)
-        folders = _folders_for_role(chosen_role, bool(workspace_repo))
+        folders = _folders_for_role(chosen_role, bool(workspace_repo), projects_dir)
+        ips_lbl = "CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban"
+        ssh_lbl = f"{ssh_auth_mode} (port {ssh_port})" + (" · Tailscale-only" if ssh_tailscale_only else "")
         plan_lines = [
             f"{t('plan_role')}:    {t(f'role_{chosen_role}_title')}",
             f"{t('plan_user')}:    {target_user or 'root (fallback)'}",
+            f"{t('plan_security')}: {ssh_lbl} · {ips_lbl}",
             f"{t('plan_folders')}: {', '.join('~/' + f for f in folders) if target_user else str(repo_root)}",
         ]
         if want_shell:
-            plan_lines.append(f"{t('plan_shell')}:  zsh + Starship ({shell_style})")
+            motd_tag = " + MOTD" if want_motd else ""
+            plan_lines.append(f"{t('plan_shell')}:  zsh + Starship ({shell_style}{motd_tag})")
         if has_web:
             plan_lines.append(f"{t('plan_web')}:    {chosen_preset} ({', '.join(profiles) if profiles else 'docker'})")
             if domain:
@@ -373,7 +560,7 @@ def run_onboard(
             plan_lines.append(f"{t('plan_ai')}:      {', '.join(ai_tools) if ai_tools else 'foundation + RAM guard'}")
             if workspace_repo:
                 plan_lines.append(f"{t('plan_ws')}:     {workspace_repo}")
-        if want_tailscale:
+        if want_tailscale and not ssh_tailscale_only:
             plan_lines.append("+ Tailscale")
 
         ui.note_box(t("plan_title"), plan_lines)
@@ -397,7 +584,6 @@ def run_onboard(
         ui.err(t("ai_no_user"))
         return 1
 
-    # Resolve DATA_DIR (~/Server for non-root user, else repo_root fallback)
     user_home = get_user_home(target_user) if target_user else None
     if user_home and str(repo_root) in ("/opt/serverup", "/opt/server"):
         data_dir = user_home / "Server"
@@ -418,7 +604,7 @@ def run_onboard(
                 return 1
         acme_email = read_env(data_dir / ".env").get("ACME_EMAIL", "") or f"admin@{domain}"
 
-    folders = _folders_for_role(chosen_role, bool(workspace_repo))
+    folders = _folders_for_role(chosen_role, bool(workspace_repo), projects_dir)
     run_env = dict(os.environ, SERVERUP_DATA_DIR=str(data_dir), SERVER_ENV_FILE=str(data_dir / ".env"))
     if target_user:
         run_env["SERVERUP_USER"] = target_user
@@ -430,6 +616,31 @@ def run_onboard(
                     ["bash", str(repo_root / "system/shell.sh"), target_user, "--folders", ",".join(folders), "--folders-only"],
                     cwd=repo_root, capture=True,
                 )
+
+        # Persist canonical security & layout state BEFORE system/harden.sh executes
+        # Preserve existing state.json security fields & ai_tools on re-onboarding / already-hardened hosts
+        prev_st = load_server_state(data_dir)
+        prev_sec = get_security_settings(data_dir)
+        merged_state = {
+            **prev_st,
+            "role": chosen_role,
+            "user": target_user,
+            "projects_dir": prev_sec["projects_dir"] if (non_interactive and prev_st.get("projects_dir")) else projects_dir,
+            "ips_engine": prev_sec["ips_engine"] if (non_interactive and prev_st.get("ips_engine")) else ips_engine,
+            "ssh_auth_mode": ssh_auth_mode if ssh_changed else (prev_sec["ssh_auth_mode"] if prev_st.get("ssh_auth_mode") else ssh_auth_mode),
+            "ssh_port": ssh_port if ssh_changed else (prev_sec["ssh_port"] if prev_sec["ssh_port"] else 0),
+            "sudo_mode": sudo_mode if ssh_changed else (prev_sec["sudo_mode"] if prev_st.get("sudo_mode") else sudo_mode),
+            "ssh_tailscale_only": ssh_tailscale_only if ssh_changed else bool(prev_st.get("ssh_tailscale_only", False)),
+            "shell": want_shell if (not non_interactive or want_shell) else bool(prev_st.get("shell", False)),
+            "shell_style": (shell_style if want_shell else str(prev_st.get("shell_style", "none"))),
+            "motd_enabled": want_motd if not non_interactive else bool(prev_st.get("motd_enabled", False)),
+            "web_enabled": has_web,
+            "web_preset": chosen_preset if has_web else "",
+            "agents_enabled": has_agents,
+            "ai_tools": list(prev_st.get("ai_tools", [])),
+            "workspace_repo": workspace_repo or str(prev_st.get("workspace_repo", "")),
+        }
+        save_server_state(data_dir, merged_state, user=target_user)
 
         if has_web:
             with ui.Spinner(t("ob_step_secrets")):
@@ -446,11 +657,11 @@ def run_onboard(
             run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, capture=True, env=run_env)
 
         if want_shell and target_user:
+            shell_cmd = ["bash", str(repo_root / "system/shell.sh"), target_user, "--style", shell_style, "--folders", ",".join(folders)]
+            if want_motd:
+                shell_cmd.append("--motd")
             with ui.Spinner(t("ob_step_shell")):
-                run_cmd(
-                    ["bash", str(repo_root / "system/shell.sh"), target_user, "--style", shell_style, "--folders", ",".join(folders)],
-                    cwd=repo_root, capture=True,
-                )
+                run_cmd(shell_cmd, cwd=repo_root, capture=True)
 
         if has_web:
             if "sso" in profiles:
@@ -469,22 +680,10 @@ def run_onboard(
                     ui.warn(t("ob_routes_warn"))
                     ui.dim(str(exc).splitlines()[-1] if str(exc) else "")
 
-        save_server_state(data_dir, {
-            "role": chosen_role,
-            "user": target_user,
-            "shell": want_shell,
-            "shell_style": shell_style if want_shell else "none",
-            "web_enabled": has_web,
-            "web_preset": chosen_preset if has_web else "",
-            "agents_enabled": has_agents,
-            "ai_tools": [],
-            "workspace_repo": workspace_repo,
-        }, user=target_user)
-
         if has_agents and target_user:
             apply_ai_setup(repo_root, data_dir, target_user, ai_tools, workspace_repo, interactive=(not non_interactive))
 
-        if want_tailscale:
+        if want_tailscale and not ssh_tailscale_only:
             ui.step_header(t("ob_step_tailscale"))
             install_tailscale()
     except Exception as exc:

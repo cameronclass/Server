@@ -44,6 +44,20 @@ def is_valid_port(value: str) -> bool:
     return value.isdigit() and 1 <= int(value) <= 65535
 
 
+def is_valid_custom_ssh_port(value: str) -> bool:
+    return value.isdigit() and (int(value) == 22 or 1024 <= int(value) <= 65535)
+
+
+def is_valid_folder_name(value: str, *, allow_reserved: bool = False) -> bool:
+    """Validate single home folder name (no slashes, traversal, spaces, or leading dot/hyphen)."""
+    name = value.strip()
+    if not name or name in (".", "..") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", name):
+        return False
+    if not allow_reserved and name.lower() in ("server", "workspace"):
+        return False
+    return True
+
+
 def is_valid_pg_ident(value: str) -> bool:
     return 1 <= len(value) <= 63 and bool(re.fullmatch(r"[a-z_][a-z0-9_]*", value))
 
@@ -153,6 +167,9 @@ class ToolSpec:
     needs_private_net: bool = False
     conditional_on: str = ""
     extra_bins: tuple[str, ...] = ()
+    service_cmd: tuple[str, ...] = ()
+    service_port: int = 0
+    version_cmd: tuple[str, ...] = ("--version",)
 
 
 AI_TOOLS: tuple[ToolSpec, ...] = (
@@ -191,6 +208,8 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
         usage_en="opencode (or `opencode pair --remote` for browser/phone)",
         usage_ru="opencode (или `opencode pair --remote` для браузера/телефона)",
         requires_node=True,
+        service_cmd=("serve", "--hostname", "127.0.0.1", "--port", "4096"),
+        service_port=4096,
     ),
     ToolSpec(
         id="agy",
@@ -227,6 +246,8 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
         usage_en="t3 — start T3 Code server (connect via Tailscale or T3 Connect)",
         usage_ru="t3 — запустить сервер T3 Code (подключение через Tailscale или T3 Connect)",
         needs_private_net=True,
+        service_cmd=("serve", "--host", "127.0.0.1", "--port", "3773"),
+        service_port=3773,
     ),
     ToolSpec(
         id="happy",
@@ -253,6 +274,8 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
         usage_en="hermes setup — connect models and Telegram/WhatsApp",
         usage_ru="hermes setup — подключить модели и Telegram/WhatsApp",
         needs_private_net=True,
+        service_cmd=("gateway", "run"),
+        service_port=0,
     ),
     ToolSpec(
         id="openclaw",
@@ -266,6 +289,8 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
         usage_ru="openclaw onboard — привязать мессенджер и запустить ассистента 24/7",
         requires_node=True,
         needs_private_net=True,
+        service_cmd=("gateway", "--bind", "loopback", "--port", "18789"),
+        service_port=18789,
     ),
     # Layer 4 — Shared skills, rules, MCP & token optimization
     ToolSpec(
@@ -310,7 +335,11 @@ def get_tool(tool_id: str) -> ToolSpec | None:
     return AI_TOOLS_BY_ID.get(tool_id)
 
 
-def tool_binary_exists(tool: ToolSpec, user_home: Path | None = None) -> bool:
+def background_tools() -> list[ToolSpec]:
+    return [tool for tool in AI_TOOLS if tool.service_cmd]
+
+
+def resolve_tool_binary(tool: ToolSpec, user_home: Path | None = None) -> Path | None:
     candidates = [tool.binary, *tool.extra_bins]
     search_dirs: list[Path] = []
     if user_home:
@@ -324,10 +353,15 @@ def tool_binary_exists(tool: ToolSpec, user_home: Path | None = None) -> bool:
         for d in search_dirs:
             p = d / name
             if p.is_file() and p.stat().st_mode & 0o111:
-                return True
-        if shutil.which(name):
-            return True
-    return False
+                return p
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+    return None
+
+
+def tool_binary_exists(tool: ToolSpec, user_home: Path | None = None) -> bool:
+    return resolve_tool_binary(tool, user_home) is not None
 
 
 def detect_installed_tools(user_home: Path | None = None) -> list[str]:
