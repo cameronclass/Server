@@ -74,8 +74,11 @@ def _openship_env(data_dir: Path, user: str = "") -> dict[str, str]:
 def _find_openship_bin() -> str | None:
     ohome = get_openship_home()
     for candidate in (ohome / "bin" / "openship", Path("/usr/local/bin/openship")):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        except OSError:
+            continue
     return shutil.which("openship")
 
 
@@ -241,14 +244,17 @@ def _openship_ssh_args(data_dir: Path, user: str = "") -> tuple[str, str]:
 
 def _openship_install_exists(openship_home: Path) -> bool:
     """Return True if an existing Openship compose install or non-seed .env already exists."""
-    if (openship_home / "compose" / "docker-compose.yml").is_file():
-        return True
-    env_file = openship_home / "compose" / ".env"
-    if env_file.is_file() and not env_file.is_symlink():
-        for raw in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw.strip()
-            if line and not line.startswith("#") and not line.startswith("OPENSHIP_BIND_ADDR="):
-                return True
+    try:
+        if (openship_home / "compose" / "docker-compose.yml").is_file():
+            return True
+        env_file = openship_home / "compose" / ".env"
+        if env_file.is_file() and not env_file.is_symlink():
+            for raw in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = raw.strip()
+                if line and not line.startswith("#") and not line.startswith("OPENSHIP_BIND_ADDR="):
+                    return True
+    except OSError:
+        return False
     return False
 
 

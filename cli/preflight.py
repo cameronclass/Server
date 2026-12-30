@@ -264,12 +264,21 @@ def collect_preflight(repo_root: Path = REPO_ROOT, data_dir: Path | None = None)
     podman = bool(docker_ver and "podman" in (docker_ver.stdout + docker_ver.stderr).lower())
 
     user_ports, engines, swarm, running = discover_user_docker_ports()
-    if (get_openship_home() / "compose" / "docker-compose.yml").is_file() and "openship" not in engines:
-        engines.append("openship")
-    if Path("/data/coolify/source/docker-compose.yml").is_file() and "coolify" not in engines:
-        engines.append("coolify")
-    if Path("/etc/dokploy").is_dir() and "dokploy" not in engines:
-        engines.append("dokploy")
+    try:
+        if (get_openship_home() / "compose" / "docker-compose.yml").is_file() and "openship" not in engines:
+            engines.append("openship")
+    except OSError:
+        pass
+    try:
+        if Path("/data/coolify/source/docker-compose.yml").is_file() and "coolify" not in engines:
+            engines.append("coolify")
+    except OSError:
+        pass
+    try:
+        if Path("/etc/dokploy").is_dir() and "dokploy" not in engines:
+            engines.append("dokploy")
+    except OSError:
+        pass
 
     legacy_env = (repo_root / ".env").is_file() or (Path("/opt/server/.env").is_file() if str(repo_root) == "/opt/serverup" else False)
     existing_serverup = is_server_configured(d_dir) or legacy_env or SERVER_CONF_PATH.is_file()

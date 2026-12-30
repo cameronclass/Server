@@ -86,8 +86,8 @@ def get_openship_ports(openship_home: Path | None = None) -> tuple[int, int]:
     base = openship_home or get_openship_home()
     ports_file = base / "ports.json"
     api_port, dash_port = 4000, 3001
-    if ports_file.is_file() and not ports_file.is_symlink():
-        try:
+    try:
+        if ports_file.is_file() and not ports_file.is_symlink():
             data = json.loads(ports_file.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 raw_api = str(data.get("api", data.get("apiPort", ""))).strip()
@@ -96,8 +96,8 @@ def get_openship_ports(openship_home: Path | None = None) -> tuple[int, int]:
                     api_port = int(raw_api)
                 if is_valid_port(raw_dash):
                     dash_port = int(raw_dash)
-        except Exception:
-            pass
+    except Exception:
+        pass
     return api_port, dash_port
 
 
