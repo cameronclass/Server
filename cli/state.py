@@ -57,21 +57,22 @@ SECURITY_POLICY_PATH = Path(os.environ.get("SERVERUP_POLICY_FILE") or "/etc/serv
 USER_CONFIG_DIR = Path(os.environ.get("SERVERUP_CONFIG_DIR") or (Path.home() / ".config" / "serverup"))
 USER_CONFIG_FILE = USER_CONFIG_DIR / "config.json"
 
-_AUTHORITATIVE_SECURITY_KEYS: tuple[str, ...] = (
-    "ips_engine",
-    "ssh_auth_mode",
-    "ssh_tailscale_only",
-    "ssh_port",
-    "sudo_mode",
-    "deploy_engine",
-    "firewall_mode",
-    "docker_user_extra_ports",
-    "keep_existing_web_ports",
-    "panel_expose_until_utc",
-    "panel_expose_src_ip",
-    "open_mail_ports",
-    "openship_bootstrapped",
-)
+_AUTHORITATIVE_SECURITY_DEFAULTS: dict[str, object] = {
+    "ips_engine": "fail2ban",
+    "ssh_auth_mode": "key",
+    "ssh_tailscale_only": False,
+    "ssh_port": 0,
+    "sudo_mode": "nopasswd",
+    "deploy_engine": "none",
+    "firewall_mode": "ufw",
+    "docker_user_extra_ports": [],
+    "keep_existing_web_ports": True,
+    "panel_expose_until_utc": "",
+    "panel_expose_src_ip": "",
+    "open_mail_ports": False,
+    "openship_bootstrapped": False,
+}
+_AUTHORITATIVE_SECURITY_KEYS: tuple[str, ...] = tuple(_AUTHORITATIVE_SECURITY_DEFAULTS)
 
 
 def get_openship_home() -> Path:
@@ -332,10 +333,9 @@ def _sync_security_policy(data_dir: Path, payload: dict, policy_path: Path | Non
     if not env_override and policy_path is None:
         if os.geteuid() != 0 or not p.parent.is_dir():
             return
-    policy_doc = {"_data_dir": str(data_dir.resolve())}
-    for k in _AUTHORITATIVE_SECURITY_KEYS:
-        if k in payload:
-            policy_doc[k] = payload[k]
+    policy_doc: dict[str, object] = {"_data_dir": str(data_dir.resolve())}
+    for k, default_val in _AUTHORITATIVE_SECURITY_DEFAULTS.items():
+        policy_doc[k] = payload.get(k, list(default_val) if isinstance(default_val, list) else default_val)
     atomic_write_text(
         p,
         json.dumps(policy_doc, indent=2, ensure_ascii=False) + "\n",
@@ -434,9 +434,8 @@ def get_security_settings(data_dir: Path) -> dict[str, object]:
     st = dict(load_server_state(data_dir))
     policy = _read_security_policy(data_dir)
     if policy:
-        for k in _AUTHORITATIVE_SECURITY_KEYS:
-            if k in policy:
-                st[k] = policy[k]
+        for k, default_val in _AUTHORITATIVE_SECURITY_DEFAULTS.items():
+            st[k] = policy.get(k, list(default_val) if isinstance(default_val, list) else default_val)
     ips_engine = str(st.get("ips_engine", "fail2ban")).strip().lower()
     if ips_engine not in ("fail2ban", "crowdsec"):
         ips_engine = "fail2ban"

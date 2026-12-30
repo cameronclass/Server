@@ -286,7 +286,9 @@ class BootstrapV5Tests(unittest.TestCase):
             self.assertNotIn(removed_net, DOCKER_SH)
         self.assertIn("data-backup.timer", DOCKER_SH)
         self.assertIn("rm -f /etc/systemd/system/data-backup.timer", DOCKER_SH)
-        self.assertIn("caddy/Caddyfile", DOCKER_SH)
+        self.assertIn('base / "caddy" / "Caddyfile"', DOCKER_SH)
+        self.assertIn("O_NOFOLLOW", DOCKER_SH)
+        self.assertIn('runuser -u "$SERVER_USER"', DOCKER_SH)
         self.assertIn("EnvironmentFile=-/etc/serverup/server.conf", DOCKER_SH)
         # Stopped dockerd yields clean integer "0" under set -o pipefail
         rc_line = next(line for line in DOCKER_SH.splitlines() if line.startswith("RUNNING_CONTAINERS="))

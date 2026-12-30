@@ -204,8 +204,13 @@ class PreflightEngineSecurityV5Tests(unittest.TestCase):
             self.assertEqual(state.read_env(root / ".env")["SERVER_DOMAIN"], "")
 
             non_rl_attempts = []
+
+            def fake_non_rl(cmd, **kw):
+                non_rl_attempts.append(cmd[3])
+                raise RuntimeError("legacy serverup v4 collision")
+
             with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
-                 patch.object(engines, "_run", side_effect=lambda cmd, **kw: (non_rl_attempts.append(cmd[3]), (_ for _ in ()).throw(RuntimeError("legacy serverup v4 collision")))):
+                 patch.object(engines, "_run", side_effect=fake_non_rl):
                 with self.assertRaises(RuntimeError):
                     engines.start_openship_with_fallback(root, root, "203-0-113-10.sslip.io", "admin@203-0-113-10.sslip.io", user="alice")
             self.assertEqual(non_rl_attempts, ["https://203-0-113-10.sslip.io"])
