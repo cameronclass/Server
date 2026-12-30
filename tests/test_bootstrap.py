@@ -88,6 +88,7 @@ class BootstrapV5Tests(unittest.TestCase):
             for p in ("80", "443", "25", "465", "587", "993", "4190"):
                 self.assertIn(f"--ctorigdstport {p} -j RETURN", res.stdout)
             self.assertNotIn("10.0.0.0/8", res.stdout)
+            self.assertNotIn("! -m ", res.stdout)
             self.assertIn("-A DOCKER-USER -j DROP", res.stdout)
 
         # Base / none + OPEN_MAIL_PORTS=0 closes 80, 443, and mail ports
@@ -106,7 +107,8 @@ class BootstrapV5Tests(unittest.TestCase):
             + helpers + "\n" + builder + "\nbuild_docker_user_rules v4\n"
         )
         self.assertEqual(res_dk.returncode, 0, res_dk.stderr)
-        self.assertIn("-A DOCKER-USER -i docker_gwbridge ! -m conntrack --ctstate DNAT -j RETURN", res_dk.stdout)
+        self.assertIn("-A DOCKER-USER -i docker_gwbridge -m conntrack ! --ctstate DNAT -j RETURN", res_dk.stdout)
+        self.assertNotIn("! -m ", res_dk.stdout)
         self.assertIn("-s 198.51.100.7 -p tcp -m conntrack --ctstate DNAT --ctorigdstport 3000 -j RETURN", res_dk.stdout)
         self.assertIn("--ctorigdstport 8443 -j RETURN", res_dk.stdout)
         self.assertIn("--ctorigdst 198.51.100.5 --ctorigdstport 9000 -j RETURN", res_dk.stdout)
@@ -122,6 +124,7 @@ class BootstrapV5Tests(unittest.TestCase):
         self.assertEqual(res_v6.returncode, 0, res_v6.stderr)
         self.assertNotIn("198.51.100.7", res_v6.stdout)
         self.assertNotIn("198.51.100.5", res_v6.stdout)
+        self.assertNotIn("! -m ", res_v6.stdout)
         self.assertIn("--ctorigdstport 8443 -j RETURN", res_v6.stdout)
 
     def test_harden_mail_ufw_sweep_openship_bridge_and_trimmed_packages(self):
@@ -309,6 +312,7 @@ class BootstrapV5Tests(unittest.TestCase):
 
         install_sh = (ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertNotIn("stack/backup", install_sh)
+        self.assertIn(r"\033[2J\033[3J\033[H", install_sh)
         ref_fn = install_sh[install_sh.index("validate_git_ref() {"):install_sh.index("ensure_prereqs() {")]
         self.assertEqual(bash(ref_fn + "\nvalidate_git_ref v5.0.0 && validate_git_ref main\n").returncode, 0)
         for bad_ref in ("--upload-pack=x", "../etc", "a..b", ""):

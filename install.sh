@@ -7,7 +7,7 @@ set -euo pipefail
 # One-liner on a fresh VPS:
 #   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | sudo bash
 # Pinned release version:
-#   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.0.0/install.sh | sudo bash -s -- --version v5.0.0
+#   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.0.1/install.sh | sudo bash -s -- --version v5.0.1
 # One-liner on macOS / Linux PC:
 #   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | bash
 # Local repo install:
@@ -190,8 +190,11 @@ EOF
     echo "    export PATH=\"${target_dir}:\$PATH\""
   fi
 
-  # When run via `curl ... | bash` in a real terminal, launch the wizard immediately
+  # When run via `curl ... | bash` in a real terminal, clear installer noise and launch cleanly
   if [ "$local_mode" -eq 0 ] && [ "${SERVERUP_NO_RUN:-0}" != "1" ] && [ -t 1 ] && [ -r /dev/tty ]; then
+    if [ "${SERVERUP_NO_CLEAR:-0}" != "1" ]; then
+      printf '\033[2J\033[3J\033[H'
+    fi
     exec "$target_bin" </dev/tty
   fi
 }

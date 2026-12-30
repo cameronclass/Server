@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 Pin a specific release tag:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.0.0/install.sh | sudo bash -s -- --version v5.0.0
+curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.0.1/install.sh | sudo bash -s -- --version v5.0.1
 ```
 
 Manage **multiple servers from your Mac or Linux PC**:
@@ -42,7 +42,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 ## How It Works
 
 ```text
-┌  serverup v5.0.0
+┌  serverup v5.0.1
 │
 │  ╭─ Server passport ────────────────────────────────────────╮
 │  │ ◆ System   Ubuntu 24.04 · 6.8.0 (x86_64 · kvm)           │
@@ -107,7 +107,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 
 - **From your Mac / Linux PC (`serverup`):** onboard fresh VPS hosts with your local `~/.ssh/id_ed25519` key (no GitHub account required), GitHub keys, or password mode; add existing VPS hosts without re-onboarding; run remote `status`, `doctor`, `update`, `panel`, `ssh`, local port tunnels (`ssh -N -L`), or build-and-push Docker images.
 - **Day-2 Security (`sudo serverup` -> Settings -> Security & SSH):** switch `Fail2Ban` <-> `CrowdSec`, safely change SSH port with dual-port verification (re-syncs Openship/Coolify SSH bridges automatically), toggle mail ports (`25/465/587/993/4190`), or toggle the SSH MOTD banner.
-- **Direct CLI commands:** `sudo serverup --onboard --engine openship --domain server.example.org --non-interactive`, `sudo serverup status`, `sudo serverup doctor`, `sudo serverup urls`, `sudo serverup report`, `sudo serverup update --to v5.0.0`.
+- **Direct CLI commands:** `sudo serverup --onboard --engine openship --domain server.example.org --non-interactive`, `sudo serverup status`, `sudo serverup doctor`, `sudo serverup urls`, `sudo serverup report`, `sudo serverup update --to v5.0.1`.
 - **Safe on dirty hosts:** preserves pre-existing user Docker container ports (`DOCKER_USER_EXTRA_PORTS`), respects external firewalls (`firewalld`/`nftables`), refuses silent takeover of legacy v4 Openship containers/volumes, and scopes Docker hygiene strictly to `serverup` containers.
 
 ---

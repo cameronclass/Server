@@ -89,6 +89,17 @@ def _compose_cmd(repo_root: Path, data_dir: Path, extra: list[str], *, check: bo
 
 
 def detect_public_ipv4() -> str:
+    # Prefer a globally routable IPv4 directly on the host (instant & immune to outbound HTTP proxies)
+    try:
+        out = subprocess.check_output(["ip", "-4", "route", "get", "1.1.1.1"], text=True, timeout=3, stderr=subprocess.DEVNULL)
+        m = re.search(r"src\s+((?:[0-9]{1,3}\.){3}[0-9]{1,3})", out)
+        if m:
+            addr = ipaddress.IPv4Address(m.group(1))
+            if addr.is_global:
+                return str(addr)
+    except Exception:
+        pass
+    # NAT VPS (AWS / Alibaba / Oracle): local interface is RFC1918, so query external echo service
     for url in ("https://api.ipify.org", "https://ifconfig.me/ip"):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{VERSION}"})
@@ -98,13 +109,6 @@ def detect_public_ipv4() -> str:
                     return ip
         except Exception:
             continue
-    try:
-        out = subprocess.check_output(["ip", "-4", "route", "get", "1.1.1.1"], text=True, timeout=3)
-        m = re.search(r"src\s+((?:[0-9]{1,3}\.){3}[0-9]{1,3})", out)
-        if m:
-            return m.group(1)
-    except Exception:
-        pass
     return ""
 
 

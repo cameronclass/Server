@@ -24,13 +24,35 @@ jobs:
       - name: Install host check tools
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=120 update
-          sudo apt-get -o DPkg::Lock::Timeout=120 install -y shellcheck openssh-server
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y shellcheck openssh-server iptables
           sudo mkdir -p /run/sshd
 
       - name: Check shell and Python syntax
         run: |
           shellcheck --severity=warning install.sh system/*.sh
           python3 -m py_compile cli/*.py tests/*.py
+
+      - name: Verify generated DOCKER-USER rules with real iptables-restore
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess
+          h = pathlib.Path("system/harden.sh").read_text(encoding="utf-8")
+          helpers = h[h.index("has_profile() {"):h.index('echo "[1/5]')]
+          builder = h[h.index("build_docker_user_rules() {"):h.index("DOCKER_USER_RULES=$(")]
+          env_vars = (
+              'ACTIVE_PROFILES="" DEPLOY_ENGINE=dokploy DOCKER_SWARM_ACTIVE=1 '
+              'TAILSCALE_IFACE_ACTIVE=1 OPEN_MAIL_PORTS=1 PANEL_EXPOSE_ACTIVE=1 '
+              'PANEL_EXPOSE_SRC_IP="198.51.100.7" '
+              'DOCKER_USER_EXTRA_PORTS="8443/tcp,198.51.100.5:9000/udp"\n'
+          )
+          for fam, tool in (("v4", "iptables-restore"), ("v6", "ip6tables-restore")):
+              rules = subprocess.check_output(
+                  ["bash", "-ec", env_vars + helpers + "\n" + builder + f"\nbuild_docker_user_rules {fam}\n"],
+                  text=True,
+              )
+              subprocess.run(["sudo", tool, "--test", "--noflush"], input=rules, text=True, check=True)
+              print(f"OK {tool} --test ({fam})")
+          PY
 
       - name: Run full test suite
         run: |

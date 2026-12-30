@@ -1,4 +1,4 @@
-"""Interactive VPS onboarding wizard (passport, flexible security, shell, single engine, AI agents)."""
+"""Streamlined VPS onboarding wizard: passport, smart defaults, single hosting engine, AI agents."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from cli.catalog import (
     get_engine,
     ip_to_sslip,
     is_opsh_cloud_domain,
+    is_temp_domain,
     is_valid_custom_ssh_port,
     is_valid_domain,
     is_valid_email,
@@ -58,7 +59,7 @@ from cli.state import (
     set_env_vars,
     write_server_conf,
 )
-from cli.sysinfo import collect_server_passport, format_passport_lines, run_benchmark
+from cli.sysinfo import collect_server_passport, format_passport_lines
 
 
 def _ssh_is_hardened() -> bool:
@@ -290,16 +291,6 @@ def _resolve_target_user(*, provisioned_user: str, cli_user: str | None, role: s
     return pick
 
 
-def _trail_for_role(role: str) -> list[str]:
-    if role == "security":
-        return [t("trail_ssh"), t("trail_apply")]
-    if role == "web":
-        return [t("trail_ssh"), t("trail_shell"), t("trail_web"), t("trail_apply")]
-    if role == "agents":
-        return [t("trail_ssh"), t("trail_shell"), t("trail_ai"), t("trail_apply")]
-    return [t("trail_ssh"), t("trail_shell"), t("trail_web"), t("trail_ai"), t("trail_apply")]
-
-
 def _folders_for_role(role: str, has_workspace: bool, projects_dir: str = "Github") -> list[str]:
     if role == "security":
         return ["Server"]
@@ -323,6 +314,18 @@ def _prompt_deploy_engine(ram_mb: int) -> str:
         return picked
 
 
+def _prompt_terminal_style() -> tuple[bool, str, bool]:
+    """Single compact prompt replacing 3 separate terminal/font/MOTD questions."""
+    pick = ui.select(t("ob_term_prompt"), [
+        ("nerd", t("ob_term_nerd_title", glyph="\uf07c"), t("ob_term_nerd_hint")),
+        ("plain", t("ob_term_plain_title"), t("ob_term_plain_hint")),
+        ("no", t("ob_term_no_title"), t("ob_term_no_hint")),
+    ], default=0) or "nerd"
+    if pick == "no":
+        return False, "none", False
+    return True, pick, True
+
+
 def run_onboard(
     repo_root: Path = REPO_ROOT,
     role: str | None = None,
@@ -334,7 +337,6 @@ def run_onboard(
     if not require_root():
         return 1
 
-    # Validate explicit --domain BEFORE any host scan/mutation
     chosen_domain = ""
     if domain:
         norm = normalize_domain(domain)
@@ -378,16 +380,7 @@ def run_onboard(
             ui.warn(t("cancel"))
             return 0
 
-        bench_pick = ui.select(t("bench_ob_prompt"), [
-            ("skip", t("bench_skip_title"), t("bench_skip_hint")),
-            ("quick", t("bench_quick_title"), t("bench_quick_hint")),
-            ("full", t("bench_full_title"), t("bench_full_hint")),
-        ], default=0) or "skip"
-        if bench_pick in ("quick", "full"):
-            ui.step_header(t("bench_running"))
-            ui.ok(t("bench_done")) if run_benchmark(bench_pick) == 0 else ui.warn(t("bench_failed"))
-            ui.pause()
-
+        # Step 1: Role
         if not chosen_role:
             chosen_role = ui.select(t("ob_role_prompt"), [
                 ("security", t("role_security_title"), t("role_security_hint")),
@@ -396,11 +389,9 @@ def run_onboard(
                 ("full", t("role_full_title"), t("role_full_hint")),
             ], default=0) or "security"
 
-        trail = _trail_for_role(chosen_role)
         has_web, has_agents = chosen_role in ("web", "full"), chosen_role in ("agents", "full")
 
-        print(ui.bar())
-        ui.progress_trail(trail, 0)
+        # SSH setup ONLY when SSH is not already hardened (silent on already-hardened hosts)
         ssh_res = (
             {"changed": False, "user": "", "auth_mode": "key", "ssh_port": ssh_port, "sudo_mode": "nopasswd", "tailscale_only": False}
             if pf_decisions.get("keep_ssh_config")
@@ -410,28 +401,8 @@ def run_onboard(
         sudo_mode, ssh_tailscale_only = str(ssh_res["sudo_mode"]), bool(ssh_res["tailscale_only"])
         target_user = _resolve_target_user(provisioned_user=str(ssh_res["user"]), cli_user=user, role=chosen_role, non_interactive=False)
 
-        ips_engine = ui.select(t("ob_ips_prompt"), [
-            ("fail2ban", t("ob_ips_f2b_title"), t("ob_ips_f2b_hint")),
-            ("crowdsec", t("ob_ips_cs_title"), t("ob_ips_cs_hint")),
-        ], default=0) or "fail2ban"
-
-        if chosen_role != "security":
-            print(ui.bar())
-            ui.progress_trail(trail, 1)
-            projects_dir = _prompt_projects_dir()
-            want_shell = ui.confirm(t("ob_shell_ask"), default=True)
-            if want_shell:
-                shell_style = ui.select(t("ob_shell_style_prompt", glyph="\uf07c"), [
-                    ("nerd", t("ob_shell_nerd_title"), t("ob_shell_nerd_hint")),
-                    ("plain", t("ob_shell_plain_title"), t("ob_shell_plain_hint")),
-                ], default=0) or "nerd"
-                want_motd = ui.confirm(t("ob_shell_motd_ask"), default=True)
-
+        # Step 2: Single hosting platform + address (only for web / full)
         if has_web:
-            print(ui.bar())
-            ui.progress_trail(trail, 2)
-            if 0 < ram_mb < 3000:
-                ui.warn(t("ob_low_ram", ram=ram_mb))
             if pf_decisions.get("prefer_no_web_engine"):
                 chosen_engine = "none"
             elif not chosen_engine:
@@ -439,46 +410,88 @@ def run_onboard(
             if chosen_engine == "openship":
                 if not chosen_domain:
                     chosen_domain = prompt_domain_choice()
-                acme_email = ui.prompt_text(
-                    t("ob_email_prompt"),
-                    default=f"admin@{chosen_domain}",
-                    validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
-                )
+                if is_temp_domain(chosen_domain):
+                    acme_email = f"admin@{chosen_domain}"
+                else:
+                    acme_email = ui.prompt_text(
+                        t("ob_email_prompt"),
+                        default=f"admin@{chosen_domain}",
+                        validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
+                    )
 
+        # Step 3: AI Agents (only for agents / full)
         if has_agents:
-            print(ui.bar())
-            ui.progress_trail(trail, 3 if chosen_role == "full" else 2)
             ai_tools, workspace_repo, needs_private_net = prompt_ai_selection()
             if needs_private_net and not want_tailscale and not ssh_tailscale_only:
                 want_tailscale = ui.confirm(t("ai_tailscale_offer"), default=False)
 
-        print(ui.bar())
-        ui.progress_trail(trail, len(trail) - 1)
-        folders = _folders_for_role(chosen_role, bool(workspace_repo), projects_dir)
-        ips_lbl = "CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban"
-        ssh_lbl = f"{ssh_auth_mode} (port {ssh_port})" + (" · Tailscale-only" if ssh_tailscale_only else "")
-        plan_lines = [
-            f"{t('plan_role')}:    {t(f'role_{chosen_role}_title')}",
-            f"{t('plan_user')}:    {target_user or 'root (fallback)'}",
-            f"{t('plan_security')}: {ssh_lbl} · {ips_lbl}",
-            f"{t('plan_folders')}: {', '.join('~/' + f for f in folders) if target_user else str(repo_root)}",
-        ]
-        if want_shell:
-            plan_lines.append(f"{t('plan_shell')}:  zsh + Starship ({shell_style}{' + MOTD' if want_motd else ''})")
-        if has_web:
-            plan_lines.append(f"{t('plan_web')}:    {chosen_engine}")
-            if chosen_engine == "openship" and chosen_domain:
-                plan_lines.append(f"{t('plan_domain')}:   https://{chosen_domain}")
-        if has_agents:
-            plan_lines.append(f"{t('plan_ai')}:      {', '.join(ai_tools) if ai_tools else 'foundation + RAM guard'}")
-            if workspace_repo:
-                plan_lines.append(f"{t('plan_ws')}:     {workspace_repo}")
-        if want_tailscale and not ssh_tailscale_only:
-            plan_lines.append("+ Tailscale (opt-in)")
-        ui.note_box(t("plan_title"), plan_lines)
-        if not ui.confirm(t("plan_confirm"), default=True):
-            ui.warn(t("cancel"))
-            return 0
+        # Step 4: One-question clean terminal setup (only for web / agents / full)
+        if chosen_role != "security":
+            want_shell, shell_style, want_motd = _prompt_terminal_style()
+
+        # Final Plan Card with optional fine-tune submenu (zero extra screens by default)
+        while True:
+            folders = _folders_for_role(chosen_role, bool(workspace_repo), projects_dir)
+            ips_lbl = "CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban"
+            ssh_lbl = f"{ssh_auth_mode} (port {ssh_port})" + (" · Tailscale-only" if ssh_tailscale_only else "")
+            plan_lines = [
+                f"{t('plan_role')}:    {t(f'role_{chosen_role}_title')}",
+                f"{t('plan_user')}:    {target_user or 'root (fallback)'}",
+                f"{t('plan_security')}: {ssh_lbl} · {ips_lbl}",
+                f"{t('plan_folders')}: {', '.join('~/' + f for f in folders) if target_user else str(repo_root)}",
+            ]
+            if want_shell:
+                plan_lines.append(f"{t('plan_shell')}:  zsh + Starship ({shell_style}{' + MOTD' if want_motd else ''})")
+            if has_web:
+                plan_lines.append(f"{t('plan_web')}:    {chosen_engine}")
+                if chosen_engine == "openship" and chosen_domain:
+                    plan_lines.append(f"{t('plan_domain')}:   https://{chosen_domain}")
+                    plan_lines.append(f"Email:      {acme_email}")
+            if has_agents:
+                plan_lines.append(f"{t('plan_ai')}:      {', '.join(ai_tools) if ai_tools else 'foundation + RAM guard'}")
+                if workspace_repo:
+                    plan_lines.append(f"{t('plan_ws')}:     {workspace_repo}")
+            if want_tailscale and not ssh_tailscale_only:
+                plan_lines.append("+ Tailscale (opt-in)")
+            ui.note_box(t("plan_title"), plan_lines)
+
+            action = ui.select(t("plan_action_prompt"), [
+                ("go", t("plan_start")),
+                ("tune", t("plan_tune")),
+                ("cancel", t("cancel")),
+            ], default=0, allow_cancel=True)
+            if action == "go":
+                break
+            if action != "tune":
+                ui.warn(t("cancel"))
+                return 0
+
+            tune_opts: list[tuple[str, str]] = [
+                ("ips", t("plan_tune_ips", ips="CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban")),
+            ]
+            if chosen_role != "security":
+                tune_opts.append(("proj", t("plan_tune_proj", folder=projects_dir)))
+            if has_web and chosen_engine == "openship":
+                tune_opts.append(("email", t("plan_tune_email", email=acme_email)))
+            if want_shell:
+                tune_opts.append(("motd", t("sec_toggle_motd", state=t("sec_on") if want_motd else t("sec_off"))))
+            tune_opts.append(("back", t("back")))
+            t_pick = ui.select(t("plan_tune_title"), tune_opts, default=0, allow_cancel=True)
+            if t_pick == "ips":
+                ips_engine = ui.select(t("ob_ips_prompt"), [
+                    ("fail2ban", t("ob_ips_f2b_title"), t("ob_ips_f2b_hint")),
+                    ("crowdsec", t("ob_ips_cs_title"), t("ob_ips_cs_hint")),
+                ], default=0 if ips_engine == "fail2ban" else 1) or "fail2ban"
+            elif t_pick == "proj":
+                projects_dir = _prompt_projects_dir()
+            elif t_pick == "email":
+                acme_email = ui.prompt_text(
+                    t("ob_email_prompt"),
+                    default=acme_email,
+                    validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
+                )
+            elif t_pick == "motd":
+                want_motd = not want_motd
     else:
         chosen_role = chosen_role or "web"
         if chosen_role in ("web", "full"):

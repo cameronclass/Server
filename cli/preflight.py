@@ -365,9 +365,6 @@ def format_preflight_warnings(pf: dict[str, object], lang: str = "en") -> list[s
         lines.append(f"◆ Нестандартный конфиг SSH ({d_str}) — лучше оставить без изменений." if ru else f"◆ Custom SSH policy ({d_str}) — safest to keep untouched.")
     if pf.get("container_virt"):
         lines.append(f"◆ Контейнерный VPS ({pf['container_virt']}): swap/zram будут пропущены безопасно." if ru else f"◆ Container VPS ({pf['container_virt']}): swap/zram will be skipped safely.")
-    mem_avail = int(pf.get("mem_avail_mb") or 0)
-    if 0 < mem_avail < 1500:
-        lines.append(f"▲ Свободно мало памяти: {mem_avail} МБ (для сайтов лучше Caddy или Чистый Docker)." if ru else f"▲ Low available RAM: {mem_avail} MB (prefer Caddy or Clean Docker for websites).")
     disk_mb = int(pf.get("disk_free_mb") or 0)
     if 0 < disk_mb < 5120:
         lines.append(f"▲ Свободно мало места на диске: {disk_mb / 1024:.1f} ГБ." if ru else f"▲ Low free disk space: {disk_mb / 1024:.1f} GB.")
@@ -386,6 +383,10 @@ def resolve_preflight_interactive(pf: dict[str, object]) -> dict[str, object]:
         "earlyoom_avoid_extra": "",
         "abort": False,
     }
+    ssh = pf.get("ssh") or {}
+    if isinstance(ssh, dict) and (ssh.get("hardened_externally") or ssh.get("hardened_by_serverup")) and not ssh.get("has_match_or_allow"):
+        decisions["keep_ssh_config"] = True
+
     warnings = format_preflight_warnings(pf, get_lang())
     if not warnings:
         return decisions
@@ -434,8 +435,7 @@ def resolve_preflight_interactive(pf: dict[str, object]) -> dict[str, object]:
             if pick_b == "none":
                 decisions["prefer_no_web_engine"] = True
 
-    ssh = pf.get("ssh") or {}
-    if isinstance(ssh, dict) and (ssh.get("has_match_or_allow") or ssh.get("hardened_externally")):
+    if isinstance(ssh, dict) and ssh.get("has_match_or_allow"):
         decisions["keep_ssh_config"] = ui.confirm(t("pf_ssh_keep_ask"), default=True)
 
     if pf.get("running_app_procs"):

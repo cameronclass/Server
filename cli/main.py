@@ -63,7 +63,7 @@ def _ensure_language(cli_lang: str | None) -> None:
     if not sys.stdin.isatty():
         set_lang("en")
         return
-    ui.intro(f"{APP_NAME} v{VERSION}")
+    ui.intro(f"{APP_NAME} v{VERSION}", clear=True)
     chosen = ui.select(t("lang_prompt"), [("en", "English"), ("ru", "Русский")], default=0) or "en"
     set_lang(chosen)
     cfg["lang"] = chosen

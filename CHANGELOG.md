@@ -2,6 +2,17 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.0.1] - 2026-12-30
+
+### Fixed
+- **Ubuntu 24.04 `iptables-restore` (`nf_tables` v1.8.10) crash in `system/harden.sh`:** fixed negated conntrack syntax from `! -m conntrack --ctstate DNAT` to `-m conntrack ! --ctstate DNAT` across `docker0`, `br-+`, and `docker_gwbridge`, and added real `iptables-restore --test` / `ip6tables-restore --test` verification to GitHub Actions CI.
+- **Public IPv4 detection on proxied VPS (`cli/engines.py`):** `detect_public_ipv4()` now prefers a globally routable host IPv4 (`ip -4 route get 1.1.1.1`) before querying external echo services, keeping `sslip.io` aligned with the server's real public IP.
+
+### Improved (Onboarding UX & Visual Polish)
+- **Clean full-screen launch (`install.sh`, `cli/ui.py`, `cli/main.py`):** clears scrollback (`\033[2J\033[3J\033[H`) right before launching `serverup` so installer output disappears cleanly.
+- **Airy visual spacing (`cli/ui.py`):** adds vertical breathing lines between prompts, boxes, and multi-line options so questions and answers never visually collide.
+- **4-step streamlined wizard (`cli/onboard.py`, `cli/preflight.py`):** cut first-run onboarding from 12 prompts down to 4 crisp steps by removing upfront benchmark/IPS/projects-folder/temp-email friction, collapsing 3 terminal/font/MOTD prompts into 1 single choice, silently preserving already-hardened SSH, suppressing false-alarm conflict boxes on clean hosts, and exposing optional tweaks (`CrowdSec`, custom folder, email, MOTD) behind a single **Customize details** button on the final Plan Card.
+
 ## [5.0.0] - 2026-12-30
 
 ### Changed (Breaking — Streamlined Single-Engine Architecture)

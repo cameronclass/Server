@@ -456,6 +456,48 @@ class PreflightEngineSecurityV5Tests(unittest.TestCase):
                 self.assertFalse(security.toggle_mail_ports(root, root, False, user="alice"))
                 mrun.assert_not_called()
 
+    def test_public_ipv4_prefers_local_global_and_streamlined_preflight_and_terminal_prompt(self):
+        # 1) Global host IPv4 from local routing table wins over outbound HTTP proxy IP
+        with patch.object(engines.subprocess, "check_output", return_value="1.1.1.1 via 185.216.202.1 dev eth0 src 185.216.202.167 uid 0\n"), \
+             patch.object(engines.urllib.request, "urlopen") as m_http:
+            self.assertEqual(engines.detect_public_ipv4(), "185.216.202.167")
+            m_http.assert_not_called()
+
+        # 2) Private RFC1918 route IP falls back to external echo service (NAT VPS support)
+        class _FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *_a): return False
+            def read(self): return b"203.0.113.55\n"
+
+        with patch.object(engines.subprocess, "check_output", return_value="1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.5 uid 0\n"), \
+             patch.object(engines.urllib.request, "urlopen", return_value=_FakeResp()):
+            self.assertEqual(engines.detect_public_ipv4(), "203.0.113.55")
+
+        # 3) Low RAM alone does NOT trigger misleading "existing services" warning box
+        self.assertEqual(preflight.format_preflight_warnings({"mem_avail_mb": 1419}, "ru"), [])
+
+        # 4) Already-hardened SSH without Match/AllowUsers silently preserves SSH without asking
+        pf_hardened = {"ssh": {"hardened_externally": True, "hardened_by_serverup": False, "has_match_or_allow": False}}
+        with patch.object(preflight.ui, "confirm") as m_conf:
+            dec = preflight.resolve_preflight_interactive(pf_hardened)
+        self.assertTrue(dec["keep_ssh_config"])
+        m_conf.assert_not_called()
+
+        # 5) Complex Match/AllowUsers SSH still asks explicitly
+        pf_match = {"ssh": {"hardened_externally": True, "hardened_by_serverup": False, "has_match_or_allow": True}}
+        with patch.object(preflight.ui, "confirm", return_value=False) as m_conf2:
+            dec2 = preflight.resolve_preflight_interactive(pf_match)
+        self.assertFalse(dec2["keep_ssh_config"])
+        m_conf2.assert_called_once()
+
+        # 6) Single compact terminal prompt covers nerd / plain / no cleanly
+        with patch.object(onboard.ui, "select", return_value="nerd"):
+            self.assertEqual(onboard._prompt_terminal_style(), (True, "nerd", True))
+        with patch.object(onboard.ui, "select", return_value="plain"):
+            self.assertEqual(onboard._prompt_terminal_style(), (True, "plain", True))
+        with patch.object(onboard.ui, "select", return_value="no"):
+            self.assertEqual(onboard._prompt_terminal_style(), (False, "none", False))
+
 
 if __name__ == "__main__":
     unittest.main()

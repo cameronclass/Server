@@ -72,15 +72,14 @@ def bar() -> str:
 
 def clear_screen() -> None:
     if sys.stdout.isatty() and os.environ.get("SERVERUP_NO_CLEAR") != "1":
-        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.write("\033[2J\033[3J\033[H")
         sys.stdout.flush()
 
 
 def intro(title: str, subtitle: str = "", *, clear: bool = False) -> None:
     if clear:
         clear_screen()
-    else:
-        print()
+    print()
     print(f"{paint('┌', C.GRAY)}  {badge(title)}")
     if subtitle:
         for line in subtitle.splitlines():
@@ -92,21 +91,6 @@ def outro(message: str) -> None:
     print(bar())
     print(f"{paint('└', C.GRAY)}  {paint(message, C.BOLD, C.GREEN)}")
     print()
-
-
-def progress_trail(steps: Sequence[str], current_idx: int) -> None:
-    """Render a compact step progress trail: ● Security ── ◆ Shell ── ○ Done."""
-    parts: list[str] = []
-    for i, label in enumerate(steps):
-        if i < current_idx:
-            parts.append(f"{paint('●', C.GREEN)} {paint(label, C.DIM)}")
-        elif i == current_idx:
-            parts.append(f"{paint('◆', C.CYAN, C.BOLD)} {paint(label, C.BOLD, C.WHITE)}")
-        else:
-            parts.append(f"{paint('○', C.GRAY)} {paint(label, C.GRAY)}")
-    sep = paint(" ── ", C.GRAY)
-    print(f"{bar()}  {sep.join(parts)}")
-    print(bar())
 
 
 def step_header(title: str) -> None:
@@ -164,6 +148,7 @@ def _render_box(title: str, lines: Sequence[str], border_color: str, title_color
         pad = max(0, inner_w - _visible_len(line))
         print(f"{bar()}  {paint('│', border_color)} {line}{' ' * pad} {paint('│', border_color)}", file=out)
     print(f"{bar()}  {bot}", file=out)
+    print(bar(), file=out)
 
 
 def note_box(title: str, lines: Sequence[str]) -> None:
@@ -261,9 +246,11 @@ def select(
 
     rendered = 0
 
+    has_hints = any(h for _, _, h in items)
+
     def render() -> None:
         nonlocal rendered
-        out = [f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}"]
+        out = [f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}", bar()]
         for i, (_, label, hint) in enumerate(items):
             prefix = f"{paint(f'{i + 1}.', C.GRAY)} " if len(items) <= 9 else ""
             if i == idx:
@@ -274,6 +261,9 @@ def select(
                 out.append(f"{bar()}    {prefix}{paint(label, C.DIM)}")
                 if hint:
                     out.append(f"{bar()}      {paint(hint, C.GRAY)}")
+            if has_hints and i < len(items) - 1:
+                out.append(bar())
+        out.append(bar())
         out.append(f"{bar()}  {paint(t('nav_hint'), C.GRAY)}")
         rendered = _write_block(out, rendered)
 
@@ -295,6 +285,7 @@ def select(
                 _clear_block(rendered)
                 sys.stdout.write(f"{paint('◆', C.GREEN)}  {paint(title, C.BOLD)}\n")
                 sys.stdout.write(f"{bar()}  {paint(items[idx][1], C.DIM)}\n")
+                sys.stdout.write(f"{bar()}\n")
                 sys.stdout.flush()
                 return items[idx][0]
             elif key in ("QUIT", "ESC") and allow_cancel:
@@ -333,9 +324,11 @@ def multiselect(
 
     rendered = 0
 
+    has_hints = any(h for _, _, h in items)
+
     def render() -> None:
         nonlocal rendered
-        out = [f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}"]
+        out = [f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}", bar()]
         for i, (val, label, hint) in enumerate(items):
             dot = paint("●", C.GREEN) if val in chosen else paint("○", C.GRAY)
             if i == idx:
@@ -346,6 +339,9 @@ def multiselect(
                 out.append(f"{bar()}    {dot} {paint(label, C.DIM)}")
                 if hint:
                     out.append(f"{bar()}        {paint(hint, C.GRAY)}")
+            if has_hints and i < len(items) - 1:
+                out.append(bar())
+        out.append(bar())
         out.append(f"{bar()}  {paint(t('multi_hint'), C.GRAY)}")
         rendered = _write_block(out, rendered)
 
@@ -370,6 +366,7 @@ def multiselect(
                 _clear_block(rendered)
                 sys.stdout.write(f"{paint('◆', C.GREEN)}  {paint(title, C.BOLD)}\n")
                 sys.stdout.write(f"{bar()}  {paint(summary, C.DIM)}\n")
+                sys.stdout.write(f"{bar()}\n")
                 sys.stdout.flush()
                 return ordered
     finally:
@@ -393,6 +390,7 @@ def confirm(title: str, default: bool = True) -> bool:
         no_lbl = paint(f"● {t('no')}", C.CYAN, C.BOLD) if not val else paint(f"○ {t('no')}", C.DIM)
         out = [
             f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}",
+            bar(),
             f"{bar()}  {yes_lbl}   {paint('/', C.GRAY)}   {no_lbl}",
         ]
         rendered = _write_block(out, rendered)
@@ -416,6 +414,7 @@ def confirm(title: str, default: bool = True) -> bool:
                 chosen_text = t("yes") if val else t("no")
                 sys.stdout.write(f"{paint('◆', C.GREEN)}  {paint(title, C.BOLD)}\n")
                 sys.stdout.write(f"{bar()}  {paint(chosen_text, C.DIM)}\n")
+                sys.stdout.write(f"{bar()}\n")
                 sys.stdout.flush()
                 return val
     finally:
@@ -432,6 +431,7 @@ def prompt_text(
     while True:
         suffix = f" ({default})" if default and not secret else ""
         print(f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}{paint(suffix, C.DIM)}")
+        print(bar())
         val = (getpass.getpass(f"{bar()}  › ") if secret else input(f"{bar()}  › ")).strip()
         if not val and default:
             val = default
@@ -439,7 +439,9 @@ def prompt_text(
             error_msg = validator(val)
             if error_msg:
                 warn(error_msg)
+                print(bar())
                 continue
+        print(bar())
         return val
 
 

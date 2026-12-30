@@ -271,10 +271,10 @@ build_docker_user_rules() {
 :DOCKER-USER - [0:0]
 -F DOCKER-USER
 -A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
--A DOCKER-USER -i docker0 ! -m conntrack --ctstate DNAT -j RETURN
--A DOCKER-USER -i br-+ ! -m conntrack --ctstate DNAT -j RETURN
+-A DOCKER-USER -i docker0 -m conntrack ! --ctstate DNAT -j RETURN
+-A DOCKER-USER -i br-+ -m conntrack ! --ctstate DNAT -j RETURN
 $(if [ "$eng" = "dokploy" ] || [ "$swarm_on" = "1" ]; then printf '%s\n' \
-  "-A DOCKER-USER -i docker_gwbridge ! -m conntrack --ctstate DNAT -j RETURN"; fi)
+  "-A DOCKER-USER -i docker_gwbridge -m conntrack ! --ctstate DNAT -j RETURN"; fi)
 $(if [ "$ts_on" = "1" ]; then printf '%s\n' \
   "-A DOCKER-USER -i tailscale0 -j RETURN"; fi)
 $(if [ "$web_active" -eq 1 ]; then printf '%s\n' \

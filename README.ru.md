@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 Установка конкретной версии:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.0.0/install.sh | sudo bash -s -- --version v5.0.0
+curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.0.1/install.sh | sudo bash -s -- --version v5.0.1
 ```
 
 Управление **несколькими серверами с Mac или Linux-ПК**:
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 ## Как это работает
 
 ```text
-┌  serverup v5.0.0
+┌  serverup v5.0.1
 │
 │  ╭─ Паспорт сервера ────────────────────────────────────────╮
 │  │ ◆ Система  Ubuntu 24.04 · 6.8.0 (x86_64 · kvm)           │
@@ -107,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 
 - **С компьютера (`serverup`):** настройка нового VPS по локальному ключу `~/.ssh/id_ed25519` (GitHub не нужен), ключам GitHub или паролю; добавление уже настроенного сервера; удалённые `status`, `doctor`, `update`, SSH-туннель к локальной панели (`ssh -N -L`), сборка и отправка Docker-образа.
 - **Безопасность после установки (`sudo serverup` -> Настройки -> Безопасность и SSH):** переключение `Fail2Ban` ↔ `CrowdSec`, безопасная смена порта SSH с перепривязкой Openship/Coolify, включение почтовых портов, переключение приветствия MOTD.
-- **Обновление:** `sudo serverup update` (или `serverup update --to v5.0.0`) обновляет код на VPS и ПК, не трогая `~/Server`, ваши проекты и `~/Workspace`.
+- **Обновление:** `sudo serverup update` (или `serverup update --to v5.0.1`) обновляет код на VPS и ПК, не трогая `~/Server`, ваши проекты и `~/Workspace`.
 
 ---
 
