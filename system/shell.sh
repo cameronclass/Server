@@ -22,13 +22,17 @@ STYLE="nerd"
 FOLDERS=""
 FOLDERS_ONLY=0
 INSTALL_MOTD=0
+DISABLE_MOTD=0
+MOTD_ONLY=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --style)        STYLE="${2:-nerd}"; shift 2 ;;
     --folders)      FOLDERS="${2:-}"; shift 2 ;;
     --folders-only) FOLDERS_ONLY=1; shift ;;
-    --motd)         INSTALL_MOTD=1; shift ;;
+    --motd)         INSTALL_MOTD=1; DISABLE_MOTD=0; shift ;;
+    --no-motd)      DISABLE_MOTD=1; INSTALL_MOTD=0; shift ;;
+    --motd-only)    MOTD_ONLY=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -91,18 +95,38 @@ if [ "$FOLDERS_ONLY" -eq 1 ]; then
   exit 0
 fi
 
-wait_for_apt() {
-  if command -v fuser >/dev/null 2>&1; then
-    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
-      sleep 2
+apply_motd_state() {
+  local motd_script="/etc/update-motd.d/99-serverup"
+  if [ "$INSTALL_MOTD" -eq 1 ]; then
+    for spam in /etc/update-motd.d/50-motd-news /etc/update-motd.d/10-help-text; do
+      [ -e "$spam" ] && chmod -x "$spam" 2>/dev/null || true
     done
+    if [ -f /etc/motd ] && [ ! -L /etc/motd ]; then
+      : > /etc/motd
+    fi
+    mkdir -p /etc/update-motd.d
+    local sysinfo_script="${ROOT_DIR}/cli/sysinfo.py"
+    cat > "$motd_script" <<EOF
+#!/usr/bin/env bash
+if [ -r "${sysinfo_script}" ] && command -v python3 >/dev/null 2>&1; then
+  python3 "${sysinfo_script}" --motd 2>/dev/null || true
+fi
+EOF
+    chmod 755 "$motd_script"
+  elif [ "$DISABLE_MOTD" -eq 1 ]; then
+    rm -f "$motd_script"
   fi
 }
 
-wait_for_apt
+if [ "$MOTD_ONLY" -eq 1 ]; then
+  apply_motd_state
+  echo "OK SSH MOTD updated"
+  exit 0
+fi
+
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -y >/dev/null
-apt-get install -y zsh zsh-autosuggestions zsh-syntax-highlighting curl ca-certificates >/dev/null
+apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
+apt-get -o DPkg::Lock::Timeout=120 install -y zsh zsh-autosuggestions zsh-syntax-highlighting curl ca-certificates >/dev/null
 
 if ! command -v starship >/dev/null 2>&1; then
   tmp_installer=$(mktemp)
@@ -313,23 +337,7 @@ EOF
 )
 upsert_block "${USER_HOME}/.zshrc" "# BEGIN serverup shell" "# END serverup shell" "$ZSHRC_BLOCK"
 
-if [ "$INSTALL_MOTD" -eq 1 ]; then
-  for spam in /etc/update-motd.d/50-motd-news /etc/update-motd.d/10-help-text; do
-    [ -e "$spam" ] && chmod -x "$spam" 2>/dev/null || true
-  done
-  if [ -f /etc/motd ] && [ ! -L /etc/motd ]; then
-    : > /etc/motd
-  fi
-  mkdir -p /etc/update-motd.d
-  SYSINFO_SCRIPT="${ROOT_DIR}/cli/sysinfo.py"
-  cat > /etc/update-motd.d/99-serverup <<EOF
-#!/usr/bin/env bash
-if [ -r "${SYSINFO_SCRIPT}" ] && command -v python3 >/dev/null 2>&1; then
-  python3 "${SYSINFO_SCRIPT}" --motd 2>/dev/null || true
-fi
-EOF
-  chmod 755 /etc/update-motd.d/99-serverup
-fi
+apply_motd_state
 
 ZSH_BIN=$(command -v zsh)
 chsh -s "$ZSH_BIN" "$TARGET_USER" >/dev/null 2>&1 || usermod -s "$ZSH_BIN" "$TARGET_USER"

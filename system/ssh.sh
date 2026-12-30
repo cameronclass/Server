@@ -35,11 +35,8 @@ ensure_prereqs() {
     local bin_name="${pkg_bin%%:*}"
     local pkg_name="${pkg_bin##*:}"
     if ! command -v "$bin_name" >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
-      while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
-        sleep 2
-      done
-      DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null
-      DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg_name" >/dev/null
+      DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
+      DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$pkg_name" >/dev/null
     fi
   done
   for dep in sshd ssh-keygen sudo visudo python3; do
@@ -186,9 +183,13 @@ reload_ssh_service() {
 }
 
 allow_port_in_active_ufw() {
-  local port="$1"
+  local port="$1" ts_only="${2:-0}"
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow "${port}/tcp" comment 'SSH' >/dev/null
+    if [ "$ts_only" -eq 1 ]; then
+      ufw allow in on tailscale0 to any port "${port}" proto tcp comment 'SSH via Tailscale' >/dev/null
+    else
+      ufw allow "${port}/tcp" comment 'serverup:SSH' >/dev/null
+    fi
   fi
 }
 
@@ -425,37 +426,63 @@ cmd_verify_recent() {
     exit 1
   }
 
-  local auth_mode="key"
+  local auth_mode="key" expected_port=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --auth-mode) auth_mode="${2:-key}"; shift 2 ;;
+      --port)      expected_port="${2:-}"; shift 2 ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
   done
+  if [ -n "$expected_port" ]; then
+    [[ "$expected_port" =~ ^[0-9]+$ ]] && (( 10#$expected_port >= 1 && 10#$expected_port <= 65535 )) || {
+      echo "Invalid --port: ${expected_port}" >&2; exit 1
+    }
+  fi
 
   local method_re="publickey"
   [ "$auth_mode" = "password" ] && method_re="(password|publickey)"
 
   local pattern="^Accepted ${method_re} for ${username} from [0-9a-fA-F.:]+ port [0-9]+ ssh2"
+  local found_source=""
   if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     if query_ssh_journal "$since_ts" | grep -Eq -- "$pattern"; then
-      echo "VERIFIED_RECENT journal"
-      return 0
+      found_source="journal"
+    else
+      echo "No recent Accepted ${method_re} journal login found for ${username}." >&2
+      return 1
     fi
-    echo "No recent Accepted ${method_re} journal login found for ${username}." >&2
+  elif [ -r /var/log/auth.log ] && tail -n 200 /var/log/auth.log | grep -Eq -- "sshd(-session|-auth)?\\[[0-9]+\\]: Accepted ${method_re} for ${username} from [0-9a-fA-F.:]+ port [0-9]+ ssh2"; then
+    found_source="auth.log"
+  else
+    echo "No recent Accepted ${method_re} login found for ${username}." >&2
     return 1
   fi
-  if [ -r /var/log/auth.log ] && tail -n 200 /var/log/auth.log | grep -Eq -- "sshd(-session|-auth)?\\[[0-9]+\\]: Accepted ${method_re} for ${username} from [0-9a-fA-F.:]+ port [0-9]+ ssh2"; then
-    echo "VERIFIED_RECENT auth.log"
-    return 0
+
+  if [ -n "$expected_port" ] && command -v ss >/dev/null 2>&1; then
+    if ! ss -H -tnp state established "( sport = :${expected_port} )" 2>/dev/null | grep -Eq 'sshd'; then
+      echo "No active SSH connection detected on target port ${expected_port}; connect with -p ${expected_port} and keep that window open." >&2
+      return 1
+    fi
   fi
-  echo "No recent Accepted ${method_re} login found for ${username}." >&2
-  return 1
+  echo "VERIFIED_RECENT ${found_source}"
+  return 0
 }
 
 cmd_stage_port() {
   ensure_prereqs
-  local port="${1:-}" cur_port="${2:-22}"
+  local port="${1:-}" cur_port="22" ts_only=0
+  shift || true
+  if [ "$#" -gt 0 ] && [[ "$1" =~ ^[0-9]+$ ]]; then
+    cur_port="$1"
+    shift
+  fi
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --tailscale-only) ts_only=1; shift ;;
+      *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+  done
   validate_custom_port "$port" 1
   [[ "$cur_port" =~ ^[0-9]+$ ]] && (( cur_port >= 1 && cur_port <= 65535 )) || cur_port=22
 
@@ -466,7 +493,7 @@ cmd_stage_port() {
   sshd -t
   check_no_nested_match "$sshd_config"
 
-  allow_port_in_active_ufw "$port"
+  allow_port_in_active_ufw "$port" "$ts_only"
 
   {
     echo "# BEGIN serverup stage-port"
@@ -554,9 +581,13 @@ cmd_unstage() {
     had_dropin=1
   fi
   install -m 600 "${WORKDIR}/sshd_config" "$sshd_config"
-  if ssh_socket_managed && [ "$had_dropin" -eq 1 ]; then
-    rm -f "$SSH_SOCKET_DROPIN"
-    rmdir "$(dirname "$SSH_SOCKET_DROPIN")" 2>/dev/null || true
+  if ssh_socket_managed; then
+    local rem_ports=() p
+    while IFS= read -r p; do
+      [[ "$p" =~ ^[0-9]+$ ]] && rem_ports+=("$p")
+    done < <(sshd -T -f "${WORKDIR}/sshd_config" 2>/dev/null | awk '$1 == "port" {print $2}')
+    [ "${#rem_ports[@]}" -gt 0 ] || rem_ports=(22)
+    write_socket_port_dropin "${rem_ports[@]}"
     if ! reload_ssh_service 1; then
       cp -p "${WORKDIR}/original" "$sshd_config"
       restore_socket_dropin "$had_dropin" "${WORKDIR}/original.dropin"
@@ -579,12 +610,13 @@ cmd_harden() {
   shift || true
   validate_username "$username"
 
-  local pre_verified=0 auth_mode="key" custom_port=""
+  local pre_verified=0 auth_mode="key" custom_port="" ts_only=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --verified)  pre_verified=1; shift ;;
-      --auth-mode) auth_mode="${2:-key}"; shift 2 ;;
-      --port)      custom_port="${2:-}"; shift 2 ;;
+      --verified)       pre_verified=1; shift ;;
+      --auth-mode)      auth_mode="${2:-key}"; shift 2 ;;
+      --port)           custom_port="${2:-}"; shift 2 ;;
+      --tailscale-only) ts_only=1; shift ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
   done
@@ -614,7 +646,13 @@ cmd_harden() {
           echo "Current ${username} session is not proven in system logs; refusing to lock SSH." >&2
           exit 1
         }
+      else
+        echo "Malformed SSH_CONNECTION; verify login first or pass --verified." >&2
+        exit 1
       fi
+    else
+      echo "SSH_CONNECTION unavailable (stripped by sudo); verify login first and pass --verified." >&2
+      exit 1
     fi
   fi
 
@@ -626,10 +664,18 @@ cmd_harden() {
   check_no_nested_match "$sshd_config"
 
   build_hardening_header "$auth_mode" "$custom_port" > "${WORKDIR}/sshd_config"
-  sed '/^# BEGIN server-template hardening$/,/^# END server-template hardening$/d' "$sshd_config" \
-    | sed '/^# BEGIN serverup hardening$/,/^# END serverup hardening$/d' \
-    | sed '/^# BEGIN serverup stage-port$/,/^# END serverup stage-port$/d' \
-    | sed '/^# BEGIN serverup stage-auth$/,/^# END serverup stage-auth$/d' >> "${WORKDIR}/sshd_config"
+  if [ -n "$custom_port" ]; then
+    sed '/^# BEGIN server-template hardening$/,/^# END server-template hardening$/d' "$sshd_config" \
+      | sed '/^# BEGIN serverup hardening$/,/^# END serverup hardening$/d' \
+      | sed '/^# BEGIN serverup stage-port$/,/^# END serverup stage-port$/d' \
+      | sed '/^# BEGIN serverup stage-auth$/,/^# END serverup stage-auth$/d' \
+      | sed -E 's/^([[:space:]]*[Pp][Oo][Rr][Tt][[:space:]]+)/# serverup-retired: \1/' >> "${WORKDIR}/sshd_config"
+  else
+    sed '/^# BEGIN server-template hardening$/,/^# END server-template hardening$/d' "$sshd_config" \
+      | sed '/^# BEGIN serverup hardening$/,/^# END serverup hardening$/d' \
+      | sed '/^# BEGIN serverup stage-port$/,/^# END serverup stage-port$/d' \
+      | sed '/^# BEGIN serverup stage-auth$/,/^# END serverup stage-auth$/d' >> "${WORKDIR}/sshd_config"
+  fi
 
   sshd -t -f "${WORKDIR}/sshd_config"
   local effective expected expected_list=()
@@ -654,7 +700,7 @@ cmd_harden() {
   done
 
   if [ -n "$custom_port" ]; then
-    allow_port_in_active_ufw "$custom_port"
+    allow_port_in_active_ufw "$custom_port" "$ts_only"
   fi
 
   cp -p "$sshd_config" "${WORKDIR}/original"

@@ -12,7 +12,7 @@ RUN apk upgrade --no-cache && apk add --no-cache \
     tzdata \
     ca-certificates
 
-ENV TZ=Europe/Moscow
+ENV TZ=UTC
 
 COPY backup.sh /backup.sh
 COPY entrypoint.sh /entrypoint.sh

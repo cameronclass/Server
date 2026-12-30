@@ -20,6 +20,7 @@ from cli.actions import (
     show_access_card,
 )
 from cli.agents import action_agents_menu
+from cli.catalog import DEPLOY_ENGINES
 from cli.i18n import get_lang, set_lang, t
 from cli.menus import (
     action_features_menu,
@@ -166,26 +167,32 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
         choice = ui.select(t("srv_menu_prompt"), opts, allow_cancel=True)
         if choice in (None, "exit"):
             return 0
+        did_output = False
         try:
             if choice == "card":
                 show_access_card(repo_root, data_dir)
+                did_output = True
             elif choice == "web":
-                action_web_menu(repo_root, data_dir)
+                did_output = action_web_menu(repo_root, data_dir)
             elif choice == "ai":
                 action_agents_menu(repo_root, data_dir)
             elif choice == "features":
-                action_features_menu(repo_root, data_dir)
+                did_output = action_features_menu(repo_root, data_dir)
             elif choice == "health":
-                action_health_menu(repo_root, data_dir)
+                did_output = action_health_menu(repo_root, data_dir)
             elif choice == "settings":
-                action_settings_menu(repo_root, data_dir)
+                did_output = action_settings_menu(repo_root, data_dir)
         except KeyboardInterrupt:
             ui.warn(t("cancel"))
+            did_output = True
         except PermissionError:
             ui.warn(t("perm_hint"))
+            did_output = True
         except Exception as exc:
             ui.error_box(t("err_title"), str(exc))
-        ui.pause()
+            did_output = True
+        if did_output:
+            ui.pause()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -196,8 +203,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pc", action="store_true", help="Force PC server manager mode")
     p.add_argument("--onboard", action="store_true", help="Launch interactive VPS setup wizard")
     p.add_argument("--role", choices=("security", "web", "agents", "full"), help="Server role for --onboard")
-    p.add_argument("--preset", choices=("base", "lite", "app", "full", "standard", "maximum", "docker-only"), help="Web preset for --onboard")
+    p.add_argument("--preset", choices=("lean", "base", "lite", "app", "full", "standard", "maximum", "docker-only"), help="Web preset for --onboard")
+    p.add_argument("--engine", choices=DEPLOY_ENGINES, help="Deploy engine for --onboard")
     p.add_argument("--user", help="Target non-root Linux username for --onboard")
+    p.add_argument("--to", dest="target_ref", default="", help="Target git tag or branch for `serverup update`")
     p.add_argument("--non-interactive", action="store_true", help="Apply setup without prompts")
     p.add_argument("--internal", choices=("hygiene",), help=argparse.SUPPRESS)
     p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status", "update"), help="Direct command")
@@ -214,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     _ensure_language(args.lang)
 
     if args.command == "update":
-        return action_self_update(REPO_ROOT)
+        return action_self_update(REPO_ROOT, target_ref=args.target_ref)
 
     try:
         data_dir = resolve_data_dir(REPO_ROOT)
@@ -243,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.onboard:
-        return run_onboard(REPO_ROOT, role=args.role, preset=args.preset, user=args.user, non_interactive=args.non_interactive)
+        return run_onboard(REPO_ROOT, role=args.role, preset=args.preset, engine=args.engine, user=args.user, non_interactive=args.non_interactive)
 
     if _is_server_mode(args):
         return run_server_dashboard(REPO_ROOT)

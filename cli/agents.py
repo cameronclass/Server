@@ -28,11 +28,18 @@ from cli.state import (
     load_server_state,
     save_server_state,
 )
+from cli.tailscale import teardown_serve_for_ids
 
 
-def _run_agents_sh(repo_root: Path, args: list[str], *, capture: bool = True) -> subprocess.CompletedProcess:
+def _run_agents_sh(
+    repo_root: Path,
+    args: list[str],
+    *,
+    capture: bool = True,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
     cmd = ["bash", str(repo_root / "system/agents.sh"), *args]
-    res = subprocess.run(cmd, cwd=str(repo_root), capture_output=capture, text=True, check=False)
+    res = subprocess.run(cmd, cwd=str(repo_root), capture_output=capture, text=True, check=False, env=env)
     if res.returncode != 0:
         detail = (res.stderr or "").strip() or (res.stdout or "").strip() or f"Exit code {res.returncode}"
         raise RuntimeError(detail)
@@ -157,11 +164,15 @@ def apply_ai_setup(
     Returns (installed_ids, failed_ids). Never aborts whole run if one external installer fails.
     """
     projects_dir = str(get_security_settings(data_dir)["projects_dir"])
+    st_cur = load_server_state(data_dir)
+    guard_env = dict(os.environ, SERVERUP_DATA_DIR=str(data_dir), SERVER_ENV_FILE=str(data_dir / ".env"))
+    if st_cur.get("earlyoom_avoid_extra"):
+        guard_env["EARLYOOM_AVOID_EXTRA"] = str(st_cur["earlyoom_avoid_extra"])
     with ui.Spinner(t("ai_step_foundation")):
         _run_agents_sh(repo_root, ["foundation", user, "--projects-dir", projects_dir], capture=True)
 
     with ui.Spinner(t("ai_step_guardrails")):
-        _run_agents_sh(repo_root, ["guardrails", user], capture=True)
+        _run_agents_sh(repo_root, ["guardrails", user], capture=True, env=guard_env)
 
     installed: list[str] = []
     failed: list[str] = []
@@ -302,6 +313,7 @@ def action_manage_services(repo_root: Path, data_dir: Path, user: str) -> None:
             if ui.confirm(t("ai_svc_confirm_stop", name=picked), default=True):
                 with ui.Spinner(t("ai_svc_disabling", name=picked)):
                     _run_agents_sh(repo_root, ["service", user, picked, "disable"], capture=True)
+                teardown_serve_for_ids(data_dir, [picked], user=user)
                 ui.ok(t("ai_svc_disabled", name=picked))
         else:
             with ui.Spinner(t("ai_svc_enabling", name=picked)):
@@ -332,6 +344,8 @@ def action_uninstall_tool(repo_root: Path, data_dir: Path, user: str) -> None:
         return
     with ui.Spinner(t("ai_removing_tool", name=picked)):
         _run_agents_sh(repo_root, ["uninstall", user, picked], capture=True)
+    teardown_serve_for_ids(data_dir, [picked], user=user)
+    st = load_server_state(data_dir)
     st["ai_tools"] = [x for x in st.get("ai_tools", []) if x != picked]
     save_server_state(data_dir, st, user=user)
     ui.ok(t("ai_removed_ok", name=picked))

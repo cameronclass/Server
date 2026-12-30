@@ -11,7 +11,7 @@ import socket
 import subprocess
 import tempfile
 
-from cli import ui
+from cli import VERSION, ui
 from cli.actions import (
     _data_env,
     action_connect_passkeys,
@@ -29,7 +29,10 @@ from cli.actions import (
     show_access_card,
 )
 from cli.agents import apply_ai_setup, prompt_ai_selection
+from cli.catalog import is_valid_git_ref
+from cli.engines import action_switch_engine_menu
 from cli.i18n import set_lang, t
+from cli.security import action_security_menu
 from cli.sysinfo import run_benchmark
 from cli.state import (
     REPO_ROOT,
@@ -49,6 +52,7 @@ from cli.state import (
     save_user_config,
     set_env_vars,
 )
+from cli.tailscale import action_tailscale_menu
 
 DEFAULT_REPO_URL = "https://github.com/cameronclass/Server.git"
 
@@ -96,8 +100,8 @@ def action_security_audit() -> None:
     if not shutil.which("lynis"):
         with ui.Spinner(t("lynis_installing")):
             env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
-            run_cmd(["apt-get", "update", "-y"], capture=True, env=env)
-            run_cmd(["apt-get", "install", "-y", "lynis"], capture=True, env=env)
+            run_cmd(["apt-get", "-o", "DPkg::Lock::Timeout=120", "update", "-y"], capture=True, env=env)
+            run_cmd(["apt-get", "-o", "DPkg::Lock::Timeout=120", "install", "-y", "lynis"], capture=True, env=env)
     with ui.Spinner(t("lynis_running")):
         res = run_cmd(["lynis", "audit", "system", "--quick", "--no-colors"], check=False, capture=True)
     score, suggestions = parse_lynis_summary(res.stdout)
@@ -141,8 +145,7 @@ def action_install_shell(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
     ], default=0) or "nerd"
     want_motd = ui.confirm(t("ob_shell_motd_ask"), default=True)
     cmd = ["bash", str(repo_root / "system/shell.sh"), user, "--style", style]
-    if want_motd:
-        cmd.append("--motd")
+    cmd.append("--motd" if want_motd else "--no-motd")
     with ui.Spinner(t("ob_step_shell")):
         run_cmd(cmd, cwd=repo_root, capture=True)
     st = load_server_state(d_dir)
@@ -154,33 +157,90 @@ def action_install_shell(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         ui.dim(t("card_font_tip"))
 
 
-def action_self_update(repo_root: Path = REPO_ROOT) -> int:
-    """Update immutable code in /opt/serverup without touching DATA_DIR, ~/Github, or ~/Workspace."""
-    if not require_root():
+def _read_repo_version(repo_root: Path) -> str:
+    init_file = repo_root / "cli" / "__init__.py"
+    if init_file.is_file():
+        m = re.search(r'VERSION\s*=\s*["\']([^"\']+)["\']', init_file.read_text(encoding="utf-8", errors="ignore"))
+        if m:
+            return m.group(1)
+    return VERSION
+
+
+def action_self_update(repo_root: Path = REPO_ROOT, target_ref: str = "") -> int:
+    """Update code in /opt/serverup or ~/.serverup without touching DATA_DIR, ~/Github, or ~/Workspace."""
+    needs_root = str(repo_root).startswith("/opt/") or not os.access(repo_root, os.W_OK)
+    if needs_root and not require_root():
         return 1
+
     repo_url = os.environ.get("SERVERUP_REPO_URL", DEFAULT_REPO_URL)
-    branch = os.environ.get("SERVERUP_BRANCH", "main")
+    pinned = (target_ref or os.environ.get("SERVERUP_VERSION", "")).strip()
+    ref = pinned or os.environ.get("SERVERUP_BRANCH", "main").strip() or "main"
+    if not is_valid_git_ref(ref):
+        ui.err(t("set_bad_ref", ref=ref))
+        return 1
+
+    old_ver = _read_repo_version(repo_root)
+    code_items = (
+        "cli", "system", "stack", "compose.yml", ".env.example", "install.sh",
+        "README.md", "README.ru.md", "ADR.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE",
+    )
+
     with ui.Spinner(t("set_update")):
         if (repo_root / ".git").is_dir():
-            run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "fetch", "--depth", "1", "origin", branch], capture=True)
-            run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "pull", "--ff-only", "origin", branch], capture=True)
+            dirty = run_cmd(
+                ["git", "-C", str(repo_root), "-c", "core.fileMode=false", "status", "--porcelain", "--untracked-files=no"],
+                check=False, capture=True,
+            )
+            if dirty and dirty.returncode == 0 and (dirty.stdout or "").strip():
+                raise RuntimeError(t("set_dirty_tree"))
+            run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "fetch", "--depth", "1", "origin", ref], capture=True)
+            if pinned or ref.startswith("v"):
+                run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "checkout", "--detach", "FETCH_HEAD"], capture=True)
+            else:
+                run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "checkout", "-B", ref, "FETCH_HEAD"], capture=True)
         else:
             with tempfile.TemporaryDirectory(prefix="serverup-upd-") as tmp:
                 stage = Path(tmp) / "src"
-                run_cmd(["git", "clone", "--depth", "1", "--branch", branch, repo_url, str(stage)], capture=True)
-                for item in ("cli", "system", "stack", "compose.yml", ".env.example", "install.sh", "README.md", "README.ru.md", "ADR.md", "LICENSE"):
-                    src, dst = stage / item, repo_root / item
-                    if not src.exists():
-                        continue
-                    if src.is_dir():
-                        shutil.rmtree(dst, ignore_errors=True)
-                        shutil.copytree(src, dst)
-                    else:
-                        shutil.copy2(src, dst)
+                backup = Path(tmp) / "backup"
+                backup.mkdir()
+                run_cmd(["git", "clone", "--depth", "1", "--branch", ref, repo_url, str(stage)], capture=True)
+                swapped: list[str] = []
+                try:
+                    for item in code_items:
+                        src, dst = stage / item, repo_root / item
+                        if not src.exists():
+                            continue
+                        if dst.exists():
+                            shutil.move(str(dst), str(backup / item))
+                        swapped.append(item)
+                        if src.is_dir():
+                            shutil.copytree(src, dst)
+                        else:
+                            shutil.copy2(src, dst)
+                except Exception:
+                    for item in reversed(swapped):
+                        dst, old = repo_root / item, backup / item
+                        if dst.is_dir():
+                            shutil.rmtree(dst, ignore_errors=True)
+                        elif dst.exists():
+                            dst.unlink(missing_ok=True)
+                        if old.exists():
+                            shutil.move(str(old), str(dst))
+                    raise
+
         for sh_file in [*repo_root.glob("install.sh"), *(repo_root / "system").glob("*.sh"), *(repo_root / "stack/backup").glob("*.sh")]:
             sh_file.chmod(0o755)
-        (repo_root / "cli/main.py").chmod(0o755)
-    ui.ok(t("set_updated"))
+        bf_py = repo_root / "stack/backup/backup-failure.py"
+        if bf_py.is_file():
+            bf_py.chmod(0o755)
+        if (repo_root / "cli/main.py").is_file():
+            (repo_root / "cli/main.py").chmod(0o755)
+
+    new_ver = _read_repo_version(repo_root)
+    if new_ver != old_ver:
+        ui.ok(t("set_updated_ver", old=old_ver, new=new_ver))
+    else:
+        ui.ok(t("set_updated"))
     return 0
 
 
@@ -323,7 +383,7 @@ def action_backups(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) ->
     ui.ok(t("bkp_saved"))
 
 
-def action_web_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
+def action_web_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
     profiles = set(active_profiles(d_dir / ".env"))
     opts: list[tuple[str, str]] = [
@@ -336,6 +396,8 @@ def action_web_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -
         opts.append(("mail", t("web_act_mail")))
     opts.extend([("backup", t("web_act_backup")), ("back", t("back"))])
     choice = ui.select(t("web_menu_title"), opts, allow_cancel=True)
+    if choice in (None, "back"):
+        return False
     if choice == "domain":
         action_switch_domain(repo_root, d_dir)
     elif choice == "db":
@@ -348,39 +410,47 @@ def action_web_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -
         action_mail_webmail(repo_root, d_dir)
     elif choice == "backup":
         action_backups(repo_root, d_dir)
+    return True
 
 
-def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
+def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
     choice = ui.select(t("feat_menu_title"), [
+        ("engine", t("feat_engine")),
         ("web", t("feat_web_modules")),
         ("ai", t("feat_ai")),
         ("shell", t("feat_shell")),
         ("ts", t("feat_tailscale")),
         ("back", t("back")),
     ], allow_cancel=True)
-    if choice == "web":
+    if choice in (None, "back"):
+        return False
+    if choice == "engine":
+        action_switch_engine_menu(repo_root, d_dir)
+    elif choice == "web":
         action_toggle_modules(repo_root, d_dir)
     elif choice == "ai":
         if not require_root():
-            return
+            return True
         user = get_server_user(d_dir)
         if not user:
             ui.err(t("ai_no_user"))
-            return
+            return True
         st = load_server_state(d_dir)
         picked, ws_repo, needs_ts = prompt_ai_selection(preselected=st.get("ai_tools", []))
         apply_ai_setup(repo_root, d_dir, user, picked, ws_repo, interactive=True)
-        if needs_ts and ui.confirm(t("ai_tailscale_offer"), default=True):
+        if needs_ts and ui.confirm(t("ai_tailscale_offer"), default=False):
             install_tailscale()
         show_access_card(repo_root, d_dir)
     elif choice == "shell":
         action_install_shell(repo_root, d_dir)
     elif choice == "ts":
-        install_tailscale()
+        action_tailscale_menu(repo_root, d_dir, install_cb=install_tailscale)
+        return False
+    return True
 
 
-def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
+def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
     opts = [
         ("doctor", t("health_doctor")),
@@ -391,6 +461,8 @@ def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
         opts.extend([("stats", t("health_stats")), ("clean", t("health_clean"))])
     opts.extend([("report", t("health_report")), ("back", t("back"))])
     choice = ui.select(t("health_menu"), opts, allow_cancel=True)
+    if choice in (None, "back"):
+        return False
     if choice == "doctor":
         run_doctor(repo_root, d_dir)
     elif choice == "lynis":
@@ -407,18 +479,25 @@ def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
                 run_docker_hygiene(d_dir)
     elif choice == "report":
         ui.ok(t("report_saved", path=generate_redacted_report(d_dir)))
+    return True
 
 
-def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
+def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
     cur_tz = read_env(d_dir / ".env").get("TZ") or "UTC"
     choice = ui.select(t("set_menu_title"), [
+        ("security", t("set_security")),
         ("update", t("set_update")),
         ("tz", t("set_tz", tz=cur_tz)),
         ("lang", t("set_lang")),
         ("git", t("set_git_key")),
         ("back", t("back")),
     ], allow_cancel=True)
+    if choice in (None, "back"):
+        return False
+    if choice == "security":
+        action_security_menu(repo_root, d_dir)
+        return False
     if choice == "update":
         action_self_update(repo_root)
     elif choice == "tz":
@@ -432,6 +511,7 @@ def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
             save_user_config(cfg)
     elif choice == "git":
         action_git_deploy_key(d_dir)
+    return True
 
 
 def action_ship_local_image(default_target: str = "", port: int = 22) -> None:

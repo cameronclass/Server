@@ -425,7 +425,7 @@ class BootstrapTests(unittest.TestCase):
             )
             self.assertEqual(no_ts.returncode, 0, no_ts.stderr)
             self.assertIn('VERIFIED=0', no_ts.stdout)
-            self.assertIn('UFW:allow 22/tcp comment SSH', log_no.read_text())
+            self.assertIn('UFW:allow 22/tcp comment serverup:SSH', log_no.read_text())
 
             log_yes = Path(tmp) / 'ufw-yes.log'
             yes_ts = bash(
@@ -458,7 +458,7 @@ class BootstrapTests(unittest.TestCase):
         # 1) cmd_foundation rejects reserved/traversal --projects-dir before touching apt
         fnd_fn = agents_sh[agents_sh.index('cmd_foundation() {'):agents_sh.index('cmd_guardrails() {')]
         for bad_dir in ('Server', 'Workspace', '../etc', '-bad'):
-            r = bash(f'wait_for_apt() {{ echo REACHED_APT; exit 99; }}\n{fnd_fn}\ncmd_foundation --projects-dir {bad_dir!r}\n')
+            r = bash(f'apt-get() {{ echo REACHED_APT; exit 99; }}\n{fnd_fn}\ncmd_foundation --projects-dir {bad_dir!r}\n')
             self.assertNotEqual(r.returncode, 0, f'Expected reject for {bad_dir}')
             self.assertNotIn('REACHED_APT', r.stdout)
 
@@ -494,6 +494,128 @@ class BootstrapTests(unittest.TestCase):
             self.assertTrue((home / 'Server' / 'keep.txt').is_file())
             self.assertTrue((home / 'Gitlab' / 'keep.txt').is_file())
             self.assertTrue((home / 'Workspace' / 'keep.txt').is_file())
+
+    def test_v42_brownfield_harden_engines_ssh_unstage_and_install_guards(self):
+        # 1) DOCKER-USER rules honor dokploy docker_gwbridge, extra user ports, bounded panel window, and block denylist
+        helpers = HARDEN[HARDEN.index('has_profile() {'):HARDEN.index('echo "[1/5]')]
+        builder = HARDEN[HARDEN.index('build_docker_user_rules() {'):HARDEN.index('DOCKER_USER_RULES=$(')]
+        res = bash(
+            'ACTIVE_PROFILES="" DEPLOY_ENGINE=dokploy PANEL_EXPOSE_ACTIVE=1 PANEL_EXPOSE_SRC_IP="198.51.100.7"\n'
+            'DOCKER_USER_EXTRA_PORTS="8443/tcp,198.51.100.5:9000/udp,8080/tcp,2377/tcp,18789/tcp"\n'
+            'MAIL_SMTP_PORT=2525; MAIL_SMTPS_PORT=465; MAIL_SUBMISSION_PORT=587; MAIL_IMAPS_PORT=993; MAIL_SIEVE_PORT=4190; WG_UDP_PORT=51820\n'
+            + helpers + '\n' + builder + '\nbuild_docker_user_rules\n'
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+        self.assertIn('-A DOCKER-USER -i docker_gwbridge ! -m conntrack --ctstate DNAT -j RETURN', out)
+        self.assertIn('--ctorigdstport 8443 -j RETURN', out)
+        self.assertIn('--ctorigdst 198.51.100.5 --ctorigdstport 9000 -j RETURN', out)
+        self.assertIn('-s 198.51.100.7 -p tcp -m conntrack --ctstate DNAT --ctorigdstport 3000 -j RETURN', out)
+        for denied in ('--ctorigdstport 8080', '--ctorigdstport 2377', '--ctorigdstport 18789'):
+            self.assertNotIn(denied, out)
+
+        # 1b) IPv6 DOCKER-USER omits IPv4 literals (-s <ipv4>, --ctorigdst <ipv4>) so ip6tables-restore never crashes
+        res_v6 = bash(
+            'ACTIVE_PROFILES="" DEPLOY_ENGINE=dokploy PANEL_EXPOSE_ACTIVE=1 PANEL_EXPOSE_SRC_IP="198.51.100.7"\n'
+            'DOCKER_USER_EXTRA_PORTS="8443/tcp,198.51.100.5:9000/udp"\n'
+            'MAIL_SMTP_PORT=2525; MAIL_SMTPS_PORT=465; MAIL_SUBMISSION_PORT=587; MAIL_IMAPS_PORT=993; MAIL_SIEVE_PORT=4190; WG_UDP_PORT=51820\n'
+            + helpers + '\n' + builder + '\nbuild_docker_user_rules v6\n'
+        )
+        self.assertEqual(res_v6.returncode, 0, res_v6.stderr)
+        self.assertNotIn('198.51.100.7', res_v6.stdout)
+        self.assertNotIn('198.51.100.5', res_v6.stdout)
+        self.assertIn('--ctorigdstport 8443 -j RETURN', res_v6.stdout)
+
+        # 1c) Temp panel UFW sweep deletes only serverup:*-temp rules (including IP-scoped) and preserves user rules
+        panel_block = HARDEN[HARDEN.index('TEMP_PANEL_NUMS=$('):HARDEN.index('if has_profile mail;')]
+        with tempfile.TemporaryDirectory() as tmp:
+            ulog = Path(tmp) / 'ufw-panel.log'
+            sweep = bash(
+                f'ULOG={str(ulog)!r}\nPANEL_EXPOSE_ACTIVE=0\nDEPLOY_ENGINE=dokploy\n'
+                'ufw() {\n'
+                '  if [ "$1" = "status" ]; then\n'
+                '    printf "[ 1] 3000/tcp ALLOW IN Anywhere # user-app\\n[ 2] 3000/tcp ALLOW IN 198.51.100.7 # serverup:dokploy-temp\\n"\n'
+                '    return 0\n'
+                '  fi\n'
+                '  echo "UFW:$*" >> "$ULOG"\n'
+                '}\n' + panel_block + '\n'
+            )
+            self.assertEqual(sweep.returncode, 0, sweep.stderr)
+            calls = ulog.read_text()
+            self.assertIn('UFW:--force delete 2', calls)
+            self.assertNotIn('delete 1', calls)
+
+        # 1d) ssh.sh cmd_unstage preserves non-22 port from sshd -T -f instead of deleting serverup-port.conf
+        self.assertIn('sshd -T -f "${WORKDIR}/sshd_config"', SSH_SH)
+        self.assertIn('write_socket_port_dropin "${rem_ports[@]}"', SSH_SH)
+        self.assertIn('--port)', SSH_SH)
+        self.assertIn('SSH_CONNECTION unavailable', SSH_SH)
+
+        # 1e) Leading-zero bypass (08080/tcp, 02377/tcp) and invalid octets (999.999.999.999) are rejected by build_docker_user_rules
+        res_lz = bash(
+            'ACTIVE_PROFILES="" DEPLOY_ENGINE=none PANEL_EXPOSE_ACTIVE=0\n'
+            'DOCKER_USER_EXTRA_PORTS="08080/tcp,02377/tcp,999.999.999.999:8443/tcp,00.0.0.0:8443/tcp,8443/tcp"\n'
+            'MAIL_SMTP_PORT=2525; MAIL_SMTPS_PORT=465; MAIL_SUBMISSION_PORT=587; MAIL_IMAPS_PORT=993; MAIL_SIEVE_PORT=4190; WG_UDP_PORT=51820\n'
+            + helpers + '\n' + builder + '\nbuild_docker_user_rules v4\n'
+        )
+        self.assertEqual(res_lz.returncode, 0, res_lz.stderr)
+        self.assertIn('--ctorigdstport 8443 -j RETURN', res_lz.stdout)
+        for bad in ('08080', '8080', '2377', '999.999.999.999', '00.0.0.0'):
+            self.assertNotIn(bad, res_lz.stdout)
+
+        # 1f) routes.sh rejects ACME_EMAIL Caddyfile/shell injection
+        with tempfile.TemporaryDirectory() as tmp:
+            env_f = Path(tmp) / '.env'
+            env_f.write_text('DEPLOY_ENGINE=caddy\nSERVER_DOMAIN=demo.example\nACME_EMAIL="a@b.com; rm -rf /"\nCOMPOSE_PROFILES=caddy\n')
+            bad_em = subprocess.run(
+                ['bash', str(ROOT / 'system/routes.sh'), '--print-urls'],
+                env={**__import__('os').environ, 'SERVER_ENV_FILE': str(env_f)},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_em.returncode, 0)
+            self.assertIn('Invalid ACME_EMAIL', bad_em.stderr)
+
+        # 2) Coolify panel window opens 8000/6001/6002 and NEVER 8080
+        res_c = bash(
+            'ACTIVE_PROFILES="" DEPLOY_ENGINE=coolify PANEL_EXPOSE_ACTIVE=1 PANEL_EXPOSE_SRC_IP=""\n'
+            'MAIL_SMTP_PORT=2525; MAIL_SMTPS_PORT=465; MAIL_SUBMISSION_PORT=587; MAIL_IMAPS_PORT=993; MAIL_SIEVE_PORT=4190; WG_UDP_PORT=51820\n'
+            + helpers + '\n' + builder + '\nbuild_docker_user_rules\n'
+        )
+        self.assertEqual(res_c.returncode, 0, res_c.stderr)
+        for p in ('8000', '6001', '6002'):
+            self.assertIn(f'--ctorigdstport {p} -j RETURN', res_c.stdout)
+        self.assertNotIn('--ctorigdstport 8080', res_c.stdout)
+
+        # 3) DPkg::Lock::Timeout=120 present across install.sh and host apt scripts; external firewall & Btrfs guards in harden.sh
+        self.assertIn('FIREWALL_MODE" = "external"', HARDEN)
+        self.assertIn('DPkg::Lock::Timeout=120', HARDEN)
+        self.assertIn('chattr +C /swapfile', HARDEN)
+        self.assertIn('SERVERUP_RETIRED_SSH_PORT', HARDEN)
+        self.assertIn('br-coolify', HARDEN)
+
+        docker_sh = (ROOT / 'system/docker.sh').read_text(encoding='utf-8')
+        self.assertIn('podman', docker_sh.lower())
+        self.assertIn('ensure_docker_apt_repo', docker_sh)
+        self.assertIn('SERVERUP_ALLOW_DOCKER_RESTART', docker_sh)
+        self.assertIn('live-restore', docker_sh)
+        self.assertIn('caddy/Caddyfile', docker_sh)
+
+        engines_sh = (ROOT / 'system/engines.sh').read_text(encoding='utf-8')
+        self.assertIn('dokploy-traefik.timer', engines_sh)
+        self.assertIn('ADVERTISE_ADDR=127.0.0.1', engines_sh)
+        self.assertIn('DOCKER_SWARM_INIT_ARGS="--listen-addr 127.0.0.1:2377"', engines_sh)
+        self.assertIn('br-coolify', engines_sh)
+        self.assertIn('ssh-keygen -y', engines_sh)
+        self.assertIn('coolify-ssh', engines_sh)
+
+        # 4) install.sh ref validator rejects option injection & traversal
+        install_sh = (ROOT / 'install.sh').read_text(encoding='utf-8')
+        ref_fn = install_sh[install_sh.index('validate_git_ref() {'):install_sh.index('ensure_prereqs() {')]
+        self.assertEqual(bash(ref_fn + '\nvalidate_git_ref v4.2.0 && validate_git_ref main\n').returncode, 0)
+        for bad_ref in ('--upload-pack=x', '../etc', 'a..b', ''):
+            self.assertNotEqual(bash(ref_fn + f'\nvalidate_git_ref {bad_ref!r}\n').returncode, 0)
+        self.assertIn('upgrade_non_git_install', install_sh)
+        self.assertNotIn('|| true\n      git -C', install_sh)
 
 
 if __name__ == '__main__':

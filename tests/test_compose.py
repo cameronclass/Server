@@ -12,6 +12,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 PRESETS = {
+    'lean': 'openship',
+    'caddy-lean': 'caddy',
+    'caddy-full': 'caddy,sso,postgres,valkey,whodb,beszel,dozzle,cup',
     'lite': 'openship,sso,postgres,valkey,whodb,monitoring',
     'app': 'openship,sso,postgres,valkey,whodb,databasus,rustfs,monitoring',
     'full': 'openship,sso,postgres,valkey,whodb,databasus,rustfs,monitoring,mail,backup-cli',
@@ -61,6 +64,18 @@ class ComposeConstructorTests(unittest.TestCase):
         self.assertIn('proxy-egress', proxy_cfg['services']['proxy']['networks'])
         self.assertNotIn('edge-proxy', proxy_cfg['services']['proxy']['networks'])
 
+        # Caddy admin port 2019 must NEVER be published, and domainless Compose renders cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            env_blank = Path(tmp) / '.env'
+            env_blank.write_text((ROOT / '.env.example').read_text().replace('SERVER_DOMAIN=example.com', 'SERVER_DOMAIN='))
+            caddy_cfg = self.compose_json('caddy,postgres,beszel', env_file=env_blank)
+            self.assertIn('caddy', caddy_cfg['services'])
+            self.assertIn('beszel', caddy_cfg['services'])
+            self.assertNotIn('dozzle', caddy_cfg['services'])
+            caddy_ports = {int(p['published']) for p in caddy_cfg['services']['caddy'].get('ports', [])}
+            self.assertEqual(caddy_ports, {80, 443})
+            self.assertNotIn(2019, caddy_ports)
+
     def test_wildcard_profiles_enumerates_all_stack_images_for_trivy_ci(self):
         env = dict(os.environ, COMPOSE_PROFILES='*')
         out = subprocess.check_output(
@@ -99,7 +114,11 @@ class ComposeConstructorTests(unittest.TestCase):
                 PATH=f'{mock_bin}:{os.environ["PATH"]}',
             )
 
-            script_text = (ROOT / 'system/routes.sh').read_text().replace('[ "$EUID" -ne 0 ]', 'false')
+            script_text = (
+                (ROOT / 'system/routes.sh').read_text()
+                .replace('[ "$EUID" -ne 0 ]', 'false')
+                .replace('[ "$EUID" -eq 0 ]', 'true')
+            )
             runner = tmp_path / 'routes-test.sh'
             runner.write_text(script_text)
 
@@ -151,6 +170,46 @@ class ComposeConstructorTests(unittest.TestCase):
             urls_pk = subprocess.run(['bash', str(ROOT / 'system/routes.sh'), '--print-urls'], env=base_env, text=True, capture_output=True, check=True)
             self.assertIn('https://auth.demo.example', urls_pk.stdout)
             self.assertIn('[Passkey SSO]', urls_pk.stdout)
+
+            # 4) Caddy engine: fail-closed 503 without Tinyauth auth, forward_auth /api/auth/caddy with password, empty when domainless
+            caddy_dir = tmp_path / 'caddy'
+            caddy_env = dict(base_env, SERVERUP_DATA_DIR=str(tmp_path), CADDY_CONFIG_DIR=str(caddy_dir))
+            env_file.write_text(
+                'DEPLOY_ENGINE=caddy\n'
+                'SERVER_DOMAIN=demo.example\n'
+                'ACME_EMAIL=ops@demo.example\n'
+                'COMPOSE_PROFILES=caddy,sso,whodb,beszel\n'
+                'TINYAUTH_USERS=\nTINYAUTH_POCKETID_CLIENT_ID=\n'
+            )
+            subprocess.run(['bash', str(runner), '--skip-tls'], env=caddy_env, text=True, capture_output=True, check=True)
+            caddy_locked = (caddy_dir / 'sites/zz-infra.caddy').read_text()
+            self.assertIn('respond "Admin login not configured. Run: sudo serverup" 503', caddy_locked)
+            self.assertIn('db.demo.example', caddy_locked)
+            self.assertIn('monitor.demo.example', caddy_locked)
+
+            env_file.write_text(
+                'DEPLOY_ENGINE=caddy\n'
+                'SERVER_DOMAIN=demo.example\n'
+                'ACME_EMAIL=ops@demo.example\n'
+                'COMPOSE_PROFILES=caddy,sso,whodb,beszel\n'
+                "TINYAUTH_USERS='admin:$2y$10$hash'\n"
+            )
+            subprocess.run(['bash', str(runner), '--skip-tls'], env=caddy_env, text=True, capture_output=True, check=True)
+            caddy_open = (caddy_dir / 'sites/zz-infra.caddy').read_text()
+            self.assertIn('forward_auth tinyauth:3000', caddy_open)
+            self.assertIn('/api/auth/caddy', caddy_open)
+            self.assertIn('reverse_proxy whodb:8080', caddy_open)
+            self.assertIn('reverse_proxy beszel:8090', caddy_open)
+
+            # Domainless Caddy writes empty zz-infra.caddy without failing
+            env_file.write_text('DEPLOY_ENGINE=caddy\nSERVER_DOMAIN=\nCOMPOSE_PROFILES=caddy\n')
+            subprocess.run(['bash', str(runner), '--skip-tls'], env=caddy_env, text=True, capture_output=True, check=True)
+            self.assertEqual((caddy_dir / 'sites/zz-infra.caddy').read_text().strip(), '')
+
+            # Dokploy / Coolify engines cleanly no-op routes.sh
+            env_file.write_text('DEPLOY_ENGINE=dokploy\nSERVER_DOMAIN=demo.example\nCOMPOSE_PROFILES=\n')
+            dk_res = subprocess.run(['bash', str(runner), '--skip-tls'], env=caddy_env, text=True, capture_output=True, check=True)
+            self.assertIn('base / domainless mode', dk_res.stdout)
 
     def test_restore_service_image_without_dotenv_and_rocksdb_hardlinks(self):
         restore_src = (ROOT / 'stack/backup/restore.sh').read_text()

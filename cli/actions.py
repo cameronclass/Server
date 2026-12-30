@@ -17,6 +17,7 @@ import urllib.request
 from cli import APP_NAME, VERSION, ui
 from cli.agents import agent_usage_lines
 from cli.catalog import ALL_MODULES, DOMAIN_REQUIRED_PROFILES
+from cli.engines import engine_access_lines, run_engine_doctor
 from cli.i18n import get_lang, t
 from cli.state import (
     REPO_ROOT,
@@ -26,6 +27,8 @@ from cli.state import (
     ensure_env_file,
     ensure_secrets,
     ensure_tinyauth_password,
+    get_deploy_engine,
+    get_security_settings,
     get_server_user,
     infer_server_role,
     ip_to_sslip,
@@ -41,6 +44,7 @@ from cli.state import (
     save_server_state,
     set_env_vars,
 )
+from cli.tailscale import check_tailscale_serve_doctor, format_active_serve_urls, teardown_serve_for_ids
 
 
 def require_root() -> bool:
@@ -143,20 +147,23 @@ def show_access_card(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) 
     d_dir = data_dir or resolve_data_dir(repo_root)
     env_path = d_dir / ".env"
     env, st, role = read_env(env_path), load_server_state(d_dir), infer_server_role(d_dir)
-    domain, profiles, user = env.get("SERVER_DOMAIN", ""), active_profiles(env_path), (get_server_user(d_dir) or "admin")
+    profiles, user = active_profiles(env_path), (get_server_user(d_dir) or "admin")
+    engine = get_deploy_engine(d_dir)
 
-    lines: list[str] = []
-    if "openship" in profiles and domain and domain != "example.com":
-        res = run_cmd(["bash", str(repo_root / "system/routes.sh"), "--print-urls"], cwd=repo_root, check=False, capture=True, env=_data_env(d_dir))
-        urls = [l.strip() for l in res.stdout.splitlines() if l.strip()]
-        if urls:
-            lines.append(t("card_web_heading"))
-            lines.extend(f"  {u}" for u in urls)
-    elif st.get("web_preset") == "docker-only":
-        proj_dir = str(st.get("projects_dir") or "Github")
-        lines.append(t("card_docker_only", projects_dir=proj_dir))
-    elif role == "security":
-        lines.append(t("card_security_only"))
+    lines: list[str] = engine_access_lines(repo_root, d_dir, user)
+    if not lines:
+        if st.get("web_preset") == "docker-only" or (engine == "none" and st.get("web_enabled")):
+            proj_dir = str(st.get("projects_dir") or "Github")
+            lines.append(t("card_docker_only", projects_dir=proj_dir))
+        elif role == "security":
+            lines.append(t("card_security_only"))
+
+    ts_lines = format_active_serve_urls(d_dir)
+    if ts_lines:
+        if lines:
+            lines.append("")
+        lines.append(t("card_ts_serve_heading"))
+        lines.extend(ts_lines)
 
     if "sso" in profiles:
         lines.append("")
@@ -200,13 +207,29 @@ def action_toggle_modules(repo_root: Path = REPO_ROOT, data_dir: Path | None = N
     d_dir = data_dir or resolve_data_dir(repo_root)
     user = get_server_user(d_dir)
     env_path = ensure_env_file(d_dir, template_root=repo_root, user=user)
+    cur_engine = get_deploy_engine(d_dir)
+    prev_profiles = set(active_profiles(env_path))
     lang = get_lang()
-    options = [(key, label_ru if lang == "ru" else label_en) for key, label_en, label_ru in ALL_MODULES]
-    picked = normalize_profiles(ui.multiselect(t("feat_web_modules"), options, selected=active_profiles(env_path)))
+    external_paas = cur_engine in ("dokploy", "coolify")
+    options = [
+        (key, label_ru if lang == "ru" else label_en)
+        for key, label_en, label_ru in ALL_MODULES
+        if not (external_paas and key in ("openship", "caddy"))
+    ]
+    picked = normalize_profiles(
+        ui.multiselect(t("feat_web_modules"), options, selected=active_profiles(env_path)),
+        deploy_engine=cur_engine if external_paas else None,
+    )
+    if external_paas:
+        picked = [p for p in picked if p not in ("sso", "passkeys")]
+
+    new_engine = cur_engine if external_paas else (
+        "openship" if "openship" in picked else ("caddy" if "caddy" in picked else "none")
+    )
 
     env = read_env(env_path)
     domain = env.get("SERVER_DOMAIN", "")
-    updates: dict[str, str] = {"COMPOSE_PROFILES": ",".join(picked)}
+    updates: dict[str, str] = {"COMPOSE_PROFILES": ",".join(picked), "DEPLOY_ENGINE": new_engine}
 
     if any(p in DOMAIN_REQUIRED_PROFILES for p in picked) and not is_valid_domain(domain):
         domain = prompt_domain_choice(domain)
@@ -221,6 +244,13 @@ def action_toggle_modules(repo_root: Path = REPO_ROOT, data_dir: Path | None = N
 
     set_env_vars(env_path, updates, user=user)
     ensure_secrets(env_path, user=user)
+
+    st = load_server_state(d_dir)
+    has_web = bool(picked) or external_paas or st.get("web_preset") == "docker-only"
+    st["deploy_engine"] = new_engine
+    st["web_enabled"] = has_web
+    st["role"] = compute_effective_role(has_web=has_web, has_agents=bool(st.get("agents_enabled")))
+    save_server_state(d_dir, st, user=user)
 
     run_env = _data_env(d_dir)
     with ui.Spinner(t("ob_step_harden")):
@@ -238,11 +268,14 @@ def action_toggle_modules(repo_root: Path = REPO_ROOT, data_dir: Path | None = N
     else:
         compose_down(repo_root, d_dir)
 
-    st = load_server_state(d_dir)
-    has_web = bool(picked) or st.get("web_preset") == "docker-only"
-    st["web_enabled"] = has_web
-    st["role"] = compute_effective_role(has_web=has_web, has_agents=bool(st.get("agents_enabled")))
-    save_server_state(d_dir, st, user=user)
+    removed_ids = set(prev_profiles) - set(picked)
+    if "monitoring" in removed_ids:
+        for m_id in ("beszel", "dozzle", "cup"):
+            if m_id not in picked:
+                removed_ids.add(m_id)
+    if removed_ids:
+        teardown_serve_for_ids(d_dir, removed_ids, user=user)
+
     show_access_card(repo_root, d_dir)
 
 
@@ -486,16 +519,20 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
             ui.err(f"{label} (timeout)")
         failures += 1
 
-    try:
-        ufw_out = subprocess.run(["ufw", "status"], capture_output=True, text=True, timeout=10)
-        ufw_ok = ufw_out.returncode == 0 and "Status: active" in ufw_out.stdout
-    except OSError:
-        ufw_ok = False
-    ui.ok("UFW active") if ufw_ok else (ui.err("UFW inactive"), (failures := failures + 1))
-    check("UFW boot service enabled", ["systemctl", "is-enabled", "--quiet", "ufw"])
-    if shutil.which("iptables"):
-        ipt = subprocess.run(["iptables", "-S", "DOCKER-USER"], capture_output=True, text=True, timeout=10)
-        ui.ok("Kernel DOCKER-USER chain active") if (ipt.returncode == 0 and "-A DOCKER-USER -j DROP" in ipt.stdout.splitlines()) else (ui.err("Kernel DOCKER-USER default DROP missing"), (failures := failures + 1))
+    sec = get_security_settings(d_dir)
+    if sec["firewall_mode"] == "external":
+        ui.ok("External firewall mode (UFW & DOCKER-USER managed outside serverup)")
+    else:
+        try:
+            ufw_out = subprocess.run(["ufw", "status"], capture_output=True, text=True, timeout=10)
+            ufw_ok = ufw_out.returncode == 0 and "Status: active" in ufw_out.stdout
+        except OSError:
+            ufw_ok = False
+        ui.ok("UFW active") if ufw_ok else (ui.err("UFW inactive"), (failures := failures + 1))
+        check("UFW boot service enabled", ["systemctl", "is-enabled", "--quiet", "ufw"])
+        if shutil.which("iptables"):
+            ipt = subprocess.run(["iptables", "-S", "DOCKER-USER"], capture_output=True, text=True, timeout=10)
+            ui.ok("Kernel DOCKER-USER chain active") if (ipt.returncode == 0 and "-A DOCKER-USER -j DROP" in ipt.stdout.splitlines()) else (ui.err("Kernel DOCKER-USER default DROP missing"), (failures := failures + 1))
     ips_ok = False
     try:
         if (
@@ -531,15 +568,12 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
         check("RAM guard (earlyoom)", ["systemctl", "is-active", "--quiet", "earlyoom"])
         check("Node.js runtime", ["which", "node"])
         check("GitHub CLI (gh)", ["which", "gh"])
-    if profiles or st.get("web_enabled"):
+    if profiles or st.get("web_enabled") or sec["deploy_engine"] != "none":
         check("Docker daemon", ["docker", "info"])
     if profiles:
         check("Network: data-app", ["docker", "network", "inspect", "data-app"])
         check("Network: edge-proxy", ["docker", "network", "inspect", "edge-proxy"])
-    if "openship" in profiles:
-        http_check("Openship API", f"http://127.0.0.1:{env.get('OPENSHIP_API_PORT', '4000')}/api/health")
-        http_check("Openship Dashboard", f"http://127.0.0.1:{env.get('OPENSHIP_DASHBOARD_PORT', '3001')}/login", ("200", "301", "302", "307", "308"))
-        check("Openship OpenResty config", ["docker", "exec", "openship-edge", "openresty", "-t"])
+    failures += run_engine_doctor(d_dir, check, http_check, run_fn=subprocess.run)
     if "sso" in profiles:
         http_check("Tinyauth gate", f"http://127.0.0.1:{env.get('TINYAUTH_PORT', '3010')}/api/healthz")
     if "passkeys" in profiles:
@@ -556,9 +590,11 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
         http_check("RustFS readiness", "http://127.0.0.1:9000/health/ready", docker_container="data-rustfs")
     if "databasus" in profiles:
         http_check("Databasus", f"http://127.0.0.1:{env.get('DATABASUS_PORT', '4005')}/", ("200", "301", "302", "307", "308"))
-    if "monitoring" in profiles:
+    if "monitoring" in profiles or "beszel" in profiles:
         http_check("Beszel", f"http://127.0.0.1:{env.get('BESZEL_PORT', '8090')}/api/health")
+    if "monitoring" in profiles or "dozzle" in profiles:
         http_check("Dozzle", f"http://127.0.0.1:{env.get('DOZZLE_PORT', '8082')}/healthcheck")
+    if "monitoring" in profiles or "cup" in profiles:
         http_check("Cup", f"http://127.0.0.1:{env.get('CUP_PORT', '8000')}/", ("200", "301", "302"))
     if "mail" in profiles:
         http_check("Stalwart mail", "http://127.0.0.1:8080/healthz/live", docker_container="data-stalwart")
@@ -569,6 +605,7 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
         check("GOST HTTP", ["docker", "exec", "data-proxy", "nc", "-z", "-w", "5", "127.0.0.1", "1081"])
     if "backup-cli" in profiles:
         check("CLI backup timer", ["systemctl", "is-active", "--quiet", "data-backup.timer"])
+    failures += check_tailscale_serve_doctor(d_dir)
 
     summary = f"Diagnostics finished: {failures} failed check(s)."
     ui.ok(summary) if failures == 0 else ui.err(summary)
@@ -617,6 +654,8 @@ def generate_redacted_report(data_dir: Path = REPO_ROOT) -> Path:
         f"arch: {platform.machine()}",
         f"disk_root_used: {disk_pct}",
         f"role: {infer_server_role(data_dir)}",
+        f"deploy_engine: {get_deploy_engine(data_dir)}",
+        f"firewall_mode: {get_security_settings(data_dir)['firewall_mode']}",
         f"shell_style: {st.get('shell_style', 'none')}",
         f"ai_tools_count: {len(st.get('ai_tools', []))}",
         f"tcp_congestion_control: {_safe_out(['sysctl', '-n', 'net.ipv4.tcp_congestion_control'])}",
@@ -650,7 +689,7 @@ def run_docker_hygiene(data_dir: Path = REPO_ROOT) -> int:
         except OSError:
             return 0
         fcntl.flock(bf.fileno(), fcntl.LOCK_UN)
-        subprocess.run(["docker", "container", "prune", "-f", "--filter", "until=1h", "--filter", "label!=com.docker.compose.project=serverup"], capture_output=True)
+        subprocess.run(["docker", "container", "prune", "-f", "--filter", "until=1h", "--filter", "label=com.docker.compose.project=serverup"], capture_output=True)
         subprocess.run(["docker", "image", "prune", "-f"], capture_output=True)
         if subprocess.run(["docker", "builder", "prune", "-f", "--reserved-space=1GB", f"--max-used-space={keep_cache}"], capture_output=True).returncode != 0:
             subprocess.run(["docker", "builder", "prune", "-f", f"--keep-storage={keep_cache}"], capture_output=True)

@@ -5,12 +5,12 @@
 
 services:
   beszel:
-    profiles: [monitoring]
+    profiles: [monitoring, beszel]
     image: henrygd/beszel:0.21.2
     container_name: server-beszel
     restart: unless-stopped
     environment:
-      APP_URL: https://${SUBDOMAIN_MONITOR:-monitor}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      APP_URL: https://${SUBDOMAIN_MONITOR:-monitor}.${SERVER_DOMAIN:-localhost}
       TZ: ${TZ:-UTC}
     volumes:
       - beszel_data:/beszel_data
@@ -74,7 +74,7 @@ services:
         max-file: "3"
 
   dozzle:
-    profiles: [monitoring]
+    profiles: [monitoring, dozzle]
     image: amir20/dozzle:v11.6.5
     container_name: server-dozzle
     restart: unless-stopped
@@ -107,7 +107,7 @@ services:
       - edge-proxy
 
   cup:
-    profiles: [monitoring]
+    profiles: [monitoring, cup]
     image: ghcr.io/sergi0g/cup:v3.6.0
     container_name: server-cup
     restart: unless-stopped

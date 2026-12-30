@@ -12,7 +12,7 @@ services:
     container_name: data-stalwart
     restart: unless-stopped
     environment:
-      STALWART_PUBLIC_URL: https://${SUBDOMAIN_MAIL:-mail}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      STALWART_PUBLIC_URL: https://${SUBDOMAIN_MAIL:-mail}.${SERVER_DOMAIN:-localhost}
       STALWART_RECOVERY_ADMIN: ${STALWART_RECOVERY_ADMIN:-}
       MALLOC_CONF: background_thread:true,dirty_decay_ms:1000
       TZ: ${TZ:-UTC}

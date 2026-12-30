@@ -69,9 +69,9 @@ class CliUnitTests(unittest.TestCase):
         self.assertTrue(state.is_valid_domain("myserver.example.com"))
         self.assertFalse(state.is_valid_domain("example.com"))
         self.assertFalse(state.is_valid_domain("not a domain"))
-        self.assertEqual(state.ip_to_sslip("91.107.12.34"), "91-107-12-34.sslip.io")
-        self.assertTrue(state.is_temp_domain("91-107-12-34.sslip.io"))
-        self.assertTrue(state.is_temp_domain("91-107-12-34.nip.io"))
+        self.assertEqual(state.ip_to_sslip("203.0.113.10"), "203-0-113-10.sslip.io")
+        self.assertTrue(state.is_temp_domain("203-0-113-10.sslip.io"))
+        self.assertTrue(state.is_temp_domain("203-0-113-10.nip.io"))
         self.assertFalse(state.is_temp_domain("shop.example.com"))
         self.assertTrue(state.is_valid_github_user("octocat"))
         self.assertFalse(state.is_valid_github_user("-bad"))
@@ -262,7 +262,9 @@ class CliUnitTests(unittest.TestCase):
             alice_home.mkdir(parents=True)
 
             # 1) agents role with no non-root user fails closed (returns 1)
+            pf_clean = {"os_supported": True, "dpkg_dirty": False, "podman_detected": False}
             with patch.object(onboard, "require_root", return_value=True), \
+                 patch.object(onboard, "collect_preflight", return_value=pf_clean), \
                  patch.object(onboard, "_resolve_target_user", return_value=""):
                 rc = onboard.run_onboard(root, role="agents", non_interactive=True)
                 self.assertEqual(rc, 1)
@@ -270,6 +272,7 @@ class CliUnitTests(unittest.TestCase):
             # 2) security role runs harden.sh only (no docker.sh, compose_up, or apply_ai_setup)
             cmds_seen = []
             with patch.object(onboard, "require_root", return_value=True), \
+                 patch.object(onboard, "collect_preflight", return_value=pf_clean), \
                  patch.object(onboard, "_resolve_target_user", return_value=""), \
                  patch.object(onboard, "run_cmd", side_effect=lambda cmd, **_kw: cmds_seen.append(" ".join(cmd))), \
                  patch.object(onboard, "compose_up") as m_up, \
@@ -286,6 +289,7 @@ class CliUnitTests(unittest.TestCase):
             # 3) web + docker-only (alias `base`) installs docker.sh, skips compose_up & routes.sh
             cmds_web = []
             with patch.object(onboard, "require_root", return_value=True), \
+                 patch.object(onboard, "collect_preflight", return_value=pf_clean), \
                  patch.object(onboard, "_resolve_target_user", return_value="alice"), \
                  patch.object(onboard, "get_user_home", return_value=alice_home), \
                  patch.object(onboard, "run_cmd", side_effect=lambda cmd, **_kw: cmds_web.append(" ".join(cmd))), \
@@ -309,35 +313,54 @@ class CliUnitTests(unittest.TestCase):
             repo.mkdir()
             (repo / ".git").mkdir()
             (repo / "cli").mkdir()
+            (repo / "cli/__init__.py").write_text('VERSION = "4.1.0"\n')
             (repo / "cli/main.py").write_text("#!/usr/bin/env python3\n")
             (repo / "system").mkdir()
             (repo / "stack/backup").mkdir(parents=True)
+            (repo / "stack/backup/backup-failure.py").write_text("#!/usr/bin/env python3\n")
             (repo / "install.sh").write_text("#!/usr/bin/env bash\n")
 
-            with patch.object(menus, "require_root", return_value=False):
+            # Read-only repo requires root
+            with patch.object(menus.os, "access", return_value=False), \
+                 patch.object(menus, "require_root", return_value=False):
                 self.assertEqual(menus.action_self_update(repo), 1)
 
+            # Writable PC repo updates WITHOUT requiring root + supports pinned tag (--to v4.2.0)
             calls = []
-            with patch.object(menus, "require_root", return_value=True), \
-                 patch.object(menus, "run_cmd", side_effect=lambda cmd, **_kw: calls.append(cmd)):
-                self.assertEqual(menus.action_self_update(repo), 0)
-            self.assertTrue(any("-c" in c and "core.fileMode=false" in c and "--ff-only" in c for c in calls))
+            def fake_git(cmd, **_kw):
+                calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            with patch.object(menus, "require_root", side_effect=AssertionError("should not require root on writable PC dir")), \
+                 patch.object(menus, "run_cmd", side_effect=fake_git):
+                self.assertEqual(menus.action_self_update(repo, target_ref="v4.2.0"), 0)
+            self.assertTrue(any("fetch" in c and "v4.2.0" in c for c in calls))
+            self.assertTrue(any("checkout" in c and "--detach" in c and "FETCH_HEAD" in c for c in calls))
 
-            # Non-git install preserves runtime .env and state.json while updating code
+            # Malformed ref rejected before running git
+            self.assertEqual(menus.action_self_update(repo, target_ref="--upload-pack=evil"), 1)
+
+            # Non-git install preserves runtime .env, state.json, caddy/ while updating code & chmod backup-failure.py
             (repo / ".git").rmdir()
             (repo / ".env").write_text("KEEP=1\n")
             (repo / "state.json").write_text('{"role":"web"}\n')
+            (repo / "caddy").mkdir()
+            (repo / "caddy/Caddyfile").write_text("# custom\n")
             def fake_clone(cmd, **_kw):
                 dst = Path(cmd[-1])
                 (dst / "cli").mkdir(parents=True)
+                (dst / "cli/__init__.py").write_text('VERSION = "4.2.0"\n')
                 (dst / "cli/main.py").write_text("#!/usr/bin/env python3\n# updated\n")
+                (dst / "stack/backup").mkdir(parents=True)
+                (dst / "stack/backup/backup-failure.py").write_text("#!/usr/bin/env python3\n")
                 (dst / "install.sh").write_text("#!/usr/bin/env bash\n")
-            with patch.object(menus, "require_root", return_value=True), \
-                 patch.object(menus, "run_cmd", side_effect=fake_clone):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            with patch.object(menus, "run_cmd", side_effect=fake_clone):
                 self.assertEqual(menus.action_self_update(repo), 0)
             self.assertEqual((repo / ".env").read_text(), "KEEP=1\n")
+            self.assertEqual((repo / "caddy/Caddyfile").read_text(), "# custom\n")
             self.assertIn("# updated", (repo / "cli/main.py").read_text())
             self.assertTrue(bool((repo / "cli/main.py").stat().st_mode & 0o111))
+            self.assertTrue(bool((repo / "stack/backup/backup-failure.py").stat().st_mode & 0o111))
 
     def test_configured_detection_legacy_inference_and_dynamic_menu(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -628,6 +651,7 @@ class CliUnitTests(unittest.TestCase):
             # action_manage_services dispatches enable when off and disable when active
             svc_calls = []
             with patch.object(agents, "get_user_home", return_value=None), \
+                 patch.object(agents, "detect_installed_tools", return_value=[]), \
                  patch.object(agents, "get_service_state", side_effect=["off", "off", "active", "active", "off"]), \
                  patch.object(agents.ui, "select", side_effect=["t3code", "t3code", "back"]), \
                  patch.object(agents.ui, "confirm", return_value=True), \
@@ -711,15 +735,145 @@ class CliUnitTests(unittest.TestCase):
             menus.action_security_audit()
         self.assertEqual(cmds_present, [["lynis", "audit", "system", "--quick", "--no-colors"]])
 
-        # When lynis is absent -> installs from apt then runs audit
+        # When lynis is absent -> installs from apt (with lock timeout) then runs audit
         cmds_absent = []
         with patch.object(menus, "require_root", return_value=True), \
              patch.object(menus.shutil, "which", return_value=None), \
              patch.object(menus, "run_cmd", side_effect=lambda c, **_k: (cmds_absent.append(c), subprocess.CompletedProcess(c, 0, "Hardening index : 70 [####]\n", ""))[1]):
             menus.action_security_audit()
-        self.assertEqual(cmds_absent[0][:2], ["apt-get", "update"])
-        self.assertEqual(cmds_absent[1], ["apt-get", "install", "-y", "lynis"])
+        self.assertEqual(cmds_absent[0], ["apt-get", "-o", "DPkg::Lock::Timeout=120", "update", "-y"])
+        self.assertEqual(cmds_absent[1], ["apt-get", "-o", "DPkg::Lock::Timeout=120", "install", "-y", "lynis"])
         self.assertEqual(cmds_absent[2], ["lynis", "audit", "system", "--quick", "--no-colors"])
+
+    def test_v42_engines_extra_ports_git_refs_hygiene_and_reonboard_preservation(self):
+        # Extra port rules accept valid bindings and reject loopback / leading-zero / denylisted ports
+        self.assertTrue(catalog.is_valid_extra_port_rule("8443/tcp"))
+        self.assertTrue(catalog.is_valid_extra_port_rule("198.51.100.5:9000/udp"))
+        for bad in (
+            "8080/tcp", "08080/tcp", "02377/tcp", "2377/tcp", "7946/udp", "4789/udp", "3773/tcp", "4096/tcp", "18789/tcp",
+            "127.0.0.1:9000/tcp", "0.0.0.0:9000/tcp", "00.0.0.0:9000/tcp", "999.1.1.1:8443/tcp", "80/icmp", "80;rm",
+        ):
+            self.assertFalse(catalog.is_valid_extra_port_rule(bad), bad)
+        self.assertFalse(catalog.is_valid_avoid_extra("\nnode"))
+        self.assertTrue(catalog.is_valid_email("admin@demo.example"))
+        self.assertFalse(catalog.is_valid_email("a@b.com; rm -rf /"))
+
+        # Git ref validator blocks option injection & traversal
+        self.assertTrue(catalog.is_valid_git_ref("v4.2.0"))
+        self.assertTrue(catalog.is_valid_git_ref("release/4.2"))
+        for bad_ref in ("", "-v", "--upload-pack=x", "a..b", "a//b", "bad ref"):
+            self.assertFalse(catalog.is_valid_git_ref(bad_ref), bad_ref)
+
+        # normalize_profiles enforces openship XOR caddy and auto-adds sso for protected UIs
+        self.assertEqual(state.normalize_profiles(["openship", "caddy", "whodb"]), ["openship", "whodb", "sso"])
+        self.assertEqual(state.normalize_profiles(["openship", "whodb"], deploy_engine="caddy"), ["caddy", "whodb", "sso"])
+        self.assertEqual(state.normalize_profiles(["openship", "postgres"], deploy_engine="dokploy"), ["postgres"])
+
+        # upsert_server deduplicates by both name and (host, port)
+        cfg = {"servers": []}
+        state.upsert_server(cfg, name="prod-1", host="1.2.3.4", user="admin", port=2222)
+        state.upsert_server(cfg, name="prod-renamed", host="1.2.3.4", user="admin", port=2222)
+        self.assertEqual(len(cfg["servers"]), 1)
+        self.assertEqual(cfg["servers"][0]["name"], "prod-renamed")
+
+        # Parser supports --engine, --preset lean, and update --to <ref> without colliding with --version
+        parser = main.build_parser()
+        a_eng = parser.parse_args(["--onboard", "--role", "web", "--engine", "caddy", "--preset", "lean"])
+        self.assertEqual((a_eng.engine, a_eng.preset), ("caddy", "lean"))
+        a_upd = parser.parse_args(["update", "--to", "v4.2.0"])
+        self.assertEqual((a_upd.command, a_upd.target_ref), ("update", "v4.2.0"))
+
+        # run_docker_hygiene prunes ONLY serverup containers (label=, NEVER label!=)
+        hygiene_cmds = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.dict(os.environ, {"SERVER_HYGIENE_LOCK": str(root / "h.lock"), "SERVER_BACKUP_LOCK_FILE": str(root / "b.lock")}), \
+                 patch.object(actions.subprocess, "run", side_effect=lambda cmd, **_kw: (hygiene_cmds.append(cmd), subprocess.CompletedProcess(cmd, 0, "", ""))[1]):
+                actions.run_docker_hygiene(root)
+        prune_cmd = next(c for c in hygiene_cmds if c[:3] == ["docker", "container", "prune"])
+        self.assertIn("label=com.docker.compose.project=serverup", prune_cmd)
+        self.assertNotIn("label!=com.docker.compose.project=serverup", prune_cmd)
+
+        # Re-onboarding preserves existing custom TZ and local-first data_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
+            (root / ".env").write_text("TZ=Europe/Moscow\nSERVER_DOMAIN=my.example.com\n", encoding="utf-8")
+            state.save_server_state(root, {"role": "web", "ips_engine": "crowdsec", "projects_dir": "Gitlab", "ai_tools": ["claude"]})
+            with patch.object(onboard, "require_root", return_value=True), \
+                 patch.object(onboard, "collect_preflight", return_value={"os_supported": True, "dpkg_dirty": False, "podman_detected": False}), \
+                 patch.object(onboard, "_resolve_target_user", return_value=""), \
+                 patch.object(onboard, "run_cmd"), \
+                 patch.object(onboard, "compose_up"), \
+                 patch.object(onboard, "run_doctor", return_value=0), \
+                 patch.object(onboard, "show_access_card"):
+                rc = onboard.run_onboard(root, role="web", preset="lean", engine="caddy", non_interactive=True)
+            self.assertEqual(rc, 0)
+            self.assertEqual(state.read_env(root / ".env")["TZ"], "Europe/Moscow")
+            self.assertEqual(state.get_deploy_engine(root), "caddy")
+            self.assertEqual(state.get_security_settings(root)["ips_engine"], "crowdsec")
+            self.assertEqual(state.load_server_state(root)["ai_tools"], ["claude"])
+
+        # Upgrade inference: missing deploy_engine infers openship / caddy / none from COMPOSE_PROFILES
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / ".env").write_text("COMPOSE_PROFILES=openship,sso\n", encoding="utf-8")
+            self.assertEqual(state.get_deploy_engine(d), "openship")
+            (d / ".env").write_text("COMPOSE_PROFILES=caddy,postgres\n", encoding="utf-8")
+            self.assertEqual(state.get_deploy_engine(d), "caddy")
+            (d / ".env").write_text("COMPOSE_PROFILES=postgres\n", encoding="utf-8")
+            self.assertEqual(state.get_deploy_engine(d), "none")
+
+        # PC Fleet: IdentitiesOnly=yes in ssh opts, add_existing_server dedup, open_remote_server -t on sudo commands
+        opts = remote._ssh_base_opts(2222, identity_file="/home/u/.ssh/id_ed25519")
+        self.assertIn("IdentitiesOnly=yes", opts)
+        self.assertIn("/home/u/.ssh/id_ed25519", opts)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_f = Path(tmp) / "cfg.json"
+            with patch.object(remote, "load_user_config", side_effect=lambda: state.load_user_config(cfg_f)), \
+                 patch.object(remote, "save_user_config", side_effect=lambda d: state.save_user_config(d, cfg_f)), \
+                 patch.object(remote.ui, "prompt_text", side_effect=["203.0.113.9", "prod", "alice", "2222", "prod.example.com"]):
+                remote.add_existing_server()
+            saved = state.load_user_config(cfg_f)["servers"]
+            self.assertEqual(len(saved), 1)
+            self.assertEqual((saved[0]["name"], saved[0]["port"]), ("prod", 2222))
+
+        ssh_calls = []
+        with patch.object(remote.ui, "select", side_effect=["status", "doctor", "update", "back"]), \
+             patch.object(remote.ui, "pause"), \
+             patch.object(remote.subprocess, "run", side_effect=lambda cmd, **_kw: ssh_calls.append(cmd)):
+            remote.open_remote_server({"name": "prod", "host": "203.0.113.9", "user": "alice", "port": 2222})
+        self.assertEqual(len(ssh_calls), 3)
+        for cmd in ssh_calls:
+            self.assertIn("-t", cmd)
+            self.assertIn("--", cmd)
+
+        # Remote option injection rejected before spawning ssh
+        with self.assertRaises(ValueError):
+            remote.open_remote_server({"name": "bad", "host": "203.0.113.9", "user": "-oProxyCommand=evil", "port": 22})
+
+        # Non-interactive brownfield host with busy :80 + competing firewall falls back safely to none + external
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
+            dirty_pf = {
+                "os_supported": True, "dpkg_dirty": False, "podman_detected": False,
+                "busy_web_ports": [(80, "nginx")], "competing_firewalls": ["firewalld"], "user_docker_ports": [],
+            }
+            with patch.object(onboard, "require_root", return_value=True), \
+                 patch.object(onboard, "collect_preflight", return_value=dirty_pf), \
+                 patch.object(onboard, "_resolve_target_user", return_value=""), \
+                 patch.object(onboard, "run_cmd"), \
+                 patch.object(onboard, "compose_up") as m_up, \
+                 patch.object(onboard, "run_doctor", return_value=0), \
+                 patch.object(onboard, "show_access_card"):
+                rc = onboard.run_onboard(root, role="web", non_interactive=True)
+            self.assertEqual(rc, 0)
+            m_up.assert_not_called()
+            sec = state.get_security_settings(root)
+            self.assertEqual(sec["deploy_engine"], "none")
+            self.assertEqual(sec["firewall_mode"], "external")
 
 
 if __name__ == "__main__":

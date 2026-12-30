@@ -26,10 +26,12 @@ except ImportError:
 
 from cli.catalog import (
     ALL_MODULES,
+    DEPLOY_ENGINES,
     DOMAIN_REQUIRED_PROFILES,
     PRESETS,
     PRESET_ALIASES,
     SERVER_ROLES,
+    TINYAUTH_PROTECTED_PROFILES,
     WEB_PRESETS,
     ip_to_sslip,
     is_safe_abs_dir,
@@ -38,7 +40,9 @@ from cli.catalog import (
     is_valid_bucket,
     is_valid_custom_ssh_port,
     is_valid_domain,
+    is_valid_extra_port_rule,
     is_valid_folder_name,
+    is_valid_git_ref,
     is_valid_github_user,
     is_valid_host,
     is_valid_linux_user,
@@ -47,16 +51,17 @@ from cli.catalog import (
     is_valid_repo_spec,
     is_valid_ssh_pubkey,
     resolve_preset_name,
+    resolve_preset_profiles,
 )
 
 __all__ = [
-    "ALL_MODULES", "DOMAIN_REQUIRED_PROFILES", "PRESETS", "PRESET_ALIASES", "SERVER_ROLES",
-    "WEB_PRESETS", "REPO_ROOT", "SERVER_CONF_PATH", "USER_CONFIG_DIR", "USER_CONFIG_FILE",
+    "ALL_MODULES", "DEPLOY_ENGINES", "DOMAIN_REQUIRED_PROFILES", "PRESETS", "PRESET_ALIASES", "SERVER_ROLES",
+    "TINYAUTH_PROTECTED_PROFILES", "WEB_PRESETS", "REPO_ROOT", "SERVER_CONF_PATH", "USER_CONFIG_DIR", "USER_CONFIG_FILE",
     "SECRET_SPECS", "ip_to_sslip", "is_safe_abs_dir", "is_temp_domain", "is_valid_avoid_extra",
-    "is_valid_bucket", "is_valid_custom_ssh_port", "is_valid_domain", "is_valid_folder_name",
-    "is_valid_github_user", "is_valid_host",
+    "is_valid_bucket", "is_valid_custom_ssh_port", "is_valid_domain", "is_valid_extra_port_rule", "is_valid_folder_name",
+    "is_valid_git_ref", "is_valid_github_user", "is_valid_host",
     "is_valid_linux_user", "is_valid_pg_ident", "is_valid_port", "is_valid_repo_spec",
-    "is_valid_ssh_pubkey", "resolve_preset_name",
+    "is_valid_ssh_pubkey", "resolve_preset_name", "resolve_preset_profiles",
 ]
 
 REPO_ROOT = Path(os.environ.get("SERVERUP_HOME") or Path(__file__).resolve().parents[1]).resolve()
@@ -115,8 +120,9 @@ def compute_ram_guardrails(
     cpu_quota_pct = max(90, cpus * 90)
 
     avoid_items = ["systemd", "systemd-journal", "sshd", "init", "earlyoom", "dockerd", "containerd"]
-    if avoid_extra and is_valid_avoid_extra(avoid_extra):
-        for item in avoid_extra.split(","):
+    cleaned_extra = avoid_extra.strip()
+    if cleaned_extra and is_valid_avoid_extra(avoid_extra):
+        for item in cleaned_extra.split(","):
             if item and item not in avoid_items:
                 avoid_items.append(item)
 
@@ -293,8 +299,56 @@ def compute_effective_role(*, has_web: bool, has_agents: bool) -> str:
     return "web" if has_web else ("agents" if has_agents else "security")
 
 
+def get_deploy_engine(data_dir: Path) -> str:
+    """Resolve canonical deploy engine: state.json -> .env -> infer from COMPOSE_PROFILES -> 'none'."""
+    st = load_server_state(data_dir)
+    eng = str(st.get("deploy_engine", "")).strip().lower()
+    if eng in DEPLOY_ENGINES:
+        return eng
+    env_eng = read_env(data_dir / ".env").get("DEPLOY_ENGINE", "").strip().lower()
+    if env_eng in DEPLOY_ENGINES:
+        return env_eng
+    profs = set(active_profiles(data_dir / ".env"))
+    if "openship" in profs:
+        return "openship"
+    if "caddy" in profs:
+        return "caddy"
+    return "none"
+
+
+def _panel_expose_is_active(until_utc: str) -> bool:
+    if not until_utc:
+        return False
+    try:
+        parsed = dt.datetime.strptime(until_utc.strip(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+        return parsed > dt.datetime.now(dt.timezone.utc)
+    except ValueError:
+        return False
+
+
+def normalize_tailscale_serve_entries(raw: object) -> list[dict[str, object]]:
+    """Normalize state.json['tailscale_serve'] into validated [{'id': str, 'port': int}] entries."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, object]] = []
+    seen_ports: set[int] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        tid = str(item.get("id", "")).strip()
+        port_raw = str(item.get("port", "")).strip()
+        if not tid or not is_valid_port(port_raw):
+            continue
+        port = int(port_raw)
+        if port == 443 or port in seen_ports:
+            continue
+        seen_ports.add(port)
+        out.append({"id": tid, "port": port})
+    return out
+
+
 def get_security_settings(data_dir: Path) -> dict[str, object]:
-    """Return normalized canonical security & layout settings from DATA_DIR/state.json."""
+    """Return normalized canonical security, engine & layout settings from DATA_DIR/state.json."""
     st = load_server_state(data_dir)
     ips_engine = str(st.get("ips_engine", "fail2ban")).strip().lower()
     if ips_engine not in ("fail2ban", "crowdsec"):
@@ -303,10 +357,20 @@ def get_security_settings(data_dir: Path) -> dict[str, object]:
     if ssh_auth_mode not in ("key", "password", "tailscale"):
         ssh_auth_mode = "key"
     raw_port = str(st.get("ssh_port", "")).strip()
-    ssh_port = int(raw_port) if (raw_port and is_valid_custom_ssh_port(raw_port)) else 0
+    ssh_port = int(raw_port) if (raw_port and is_valid_port(raw_port)) else 0
     sudo_mode = "password" if str(st.get("sudo_mode", "nopasswd")).strip().lower() == "password" else "nopasswd"
     raw_proj = str(st.get("projects_dir", "Github")).strip()
     projects_dir = raw_proj if is_valid_folder_name(raw_proj) else "Github"
+    firewall_mode = "external" if str(st.get("firewall_mode", "ufw")).strip().lower() == "external" else "ufw"
+    raw_extra = st.get("docker_user_extra_ports", [])
+    if isinstance(raw_extra, str):
+        raw_extra = [x.strip() for x in raw_extra.split(",") if x.strip()]
+    extra_ports = [str(x).strip() for x in (raw_extra if isinstance(raw_extra, list) else []) if is_valid_extra_port_rule(str(x))]
+    expose_until = str(st.get("panel_expose_until_utc", "")).strip()
+    expose_active = _panel_expose_is_active(expose_until)
+    src_ip = str(st.get("panel_expose_src_ip", "")).strip()
+    if not is_valid_host(src_ip) or ":" in src_ip:
+        src_ip = ""
     return {
         "ips_engine": ips_engine,
         "ssh_auth_mode": ssh_auth_mode,
@@ -315,6 +379,15 @@ def get_security_settings(data_dir: Path) -> dict[str, object]:
         "sudo_mode": sudo_mode,
         "projects_dir": projects_dir,
         "motd_enabled": bool(st.get("motd_enabled", False)),
+        "deploy_engine": get_deploy_engine(data_dir),
+        "firewall_mode": firewall_mode,
+        "docker_user_extra_ports": extra_ports,
+        "docker_user_extra_ports_csv": ",".join(extra_ports),
+        "keep_existing_web_ports": bool(st.get("keep_existing_web_ports", True)),
+        "panel_expose_active": expose_active,
+        "panel_expose_until_utc": expose_until if expose_active else "",
+        "panel_expose_src_ip": src_ip if expose_active else "",
+        "tailscale_serve": normalize_tailscale_serve_entries(st.get("tailscale_serve", [])),
     }
 
 
@@ -340,8 +413,12 @@ def save_user_config(data: dict, config_file: Path = USER_CONFIG_FILE) -> None:
 
 
 def upsert_server(data: dict, *, name: str, host: str, user: str, port: int, domain: str = "", preset: str = "") -> dict:
-    servers = [s for s in data.get("servers", []) if s.get("name") != name and s.get("host") != host]
-    servers.insert(0, {"name": name, "host": host, "user": user, "port": int(port), "domain": domain, "preset": preset})
+    p_int = int(port)
+    servers = [
+        s for s in data.get("servers", [])
+        if s.get("name") != name and not (s.get("host") == host and int(s.get("port", 22)) == p_int)
+    ]
+    servers.insert(0, {"name": name, "host": host, "user": user, "port": p_int, "domain": domain, "preset": preset})
     data["servers"] = servers
     return data
 
@@ -424,10 +501,25 @@ def ensure_secrets(env_path: Path, *, user: str = "") -> None:
         set_env_vars(env_path, updates, user=user)
 
 
-def normalize_profiles(profiles: Iterable[str]) -> list[str]:
+def normalize_profiles(profiles: Iterable[str], *, deploy_engine: str | None = None) -> list[str]:
     known = {m[0] for m in ALL_MODULES}
     out = list(dict.fromkeys(p.strip() for p in profiles if p.strip() in known))
+    if deploy_engine is not None:
+        eng = deploy_engine.strip().lower()
+        out = [p for p in out if p not in ("openship", "caddy")]
+        if eng == "openship":
+            out.insert(0, "openship")
+        elif eng == "caddy":
+            out.insert(0, "caddy")
+    elif "openship" in out and "caddy" in out:
+        out = [p for p in out if p != "caddy"]
+
+    eff_engine = deploy_engine.strip().lower() if deploy_engine is not None else (
+        "openship" if "openship" in out else ("caddy" if "caddy" in out else "none")
+    )
     if "passkeys" in out and "sso" not in out:
+        out.append("sso")
+    if eff_engine in ("openship", "caddy") and any(p in TINYAUTH_PROTECTED_PROFILES for p in out) and "sso" not in out:
         out.append("sso")
     return out
 

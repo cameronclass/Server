@@ -1,7 +1,9 @@
 # Secrets and runtime state
 .env
+state.json
 .age-identity
 credentials/
+/caddy/
 
 # Backups and local persistent data
 /backups/

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ipaddress
 from pathlib import Path
 import re
 import shutil
@@ -58,6 +59,50 @@ def is_valid_folder_name(value: str, *, allow_reserved: bool = False) -> bool:
     return True
 
 
+_DENYLISTED_EXTRA_PORTS = frozenset({2377, 7946, 4789, 3773, 4096, 18789})
+
+
+def is_valid_extra_port_rule(value: str) -> bool:
+    """Validate `[<ipv4>:]<port>/<tcp|udp>` for DOCKER_USER_EXTRA_PORTS; rejects unsafe/denylisted ports."""
+    raw = value.strip()
+    if not raw or any(c.isspace() for c in raw):
+        return False
+    bind_ip = ""
+    rest = raw
+    if ":" in raw:
+        bind_ip, rest = raw.split(":", 1)
+        try:
+            parsed_ip = ipaddress.IPv4Address(bind_ip)
+        except ValueError:
+            return False
+        if str(parsed_ip) != bind_ip or parsed_ip.is_loopback or parsed_ip.is_unspecified:
+            return False
+    if "/" not in rest:
+        return False
+    port_s, proto = rest.split("/", 1)
+    if proto not in ("tcp", "udp") or not is_valid_port(port_s) or str(int(port_s)) != port_s:
+        return False
+    port = int(port_s)
+    if port in _DENYLISTED_EXTRA_PORTS or (port == 8080 and proto == "tcp"):
+        return False
+    return True
+
+
+def is_valid_email(value: str) -> bool:
+    raw = value.strip()
+    if not raw or len(raw) > 254 or ".." in raw or any(c.isspace() for c in raw):
+        return False
+    return bool(re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", raw))
+
+
+def is_valid_git_ref(value: str) -> bool:
+    """Validate git branch or tag ref without option injection or path traversal."""
+    ref = value.strip()
+    if not ref or ref.startswith("-") or ".." in ref or "//" in ref or ref.endswith("/") or ref.endswith("."):
+        return False
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}", ref))
+
+
 def is_valid_pg_ident(value: str) -> bool:
     return 1 <= len(value) <= 63 and bool(re.fullmatch(r"[a-z_][a-z0-9_]*", value))
 
@@ -91,6 +136,8 @@ def is_valid_repo_spec(value: str) -> bool:
 
 
 def is_valid_avoid_extra(value: str) -> bool:
+    if "\n" in value or "\r" in value:
+        return False
     raw = value.strip()
     return (not raw) or bool(re.fullmatch(r"[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*", raw))
 
@@ -108,7 +155,77 @@ def ip_to_sslip(ip: str, suffix: str = "sslip.io") -> str:
 
 SERVER_ROLES: tuple[str, ...] = ("security", "web", "agents", "full")
 
+DEPLOY_ENGINES: tuple[str, ...] = ("openship", "caddy", "dokploy", "coolify", "none")
+
+
+@dataclass(frozen=True)
+class EngineSpec:
+    """Metadata for a mutually exclusive website deploy engine."""
+
+    id: str
+    title_en: str
+    title_ru: str
+    hint_en: str
+    hint_ru: str
+    min_ram_mb: int = 512
+    panel_port: int = 0
+    compose_profile: str = ""
+
+
+ENGINE_SPECS: tuple[EngineSpec, ...] = (
+    EngineSpec(
+        id="openship",
+        title_en="Openship (recommended default)",
+        title_ru="Openship (по умолчанию, рекомендую)",
+        hint_en="Web dashboard + automatic HTTPS + works with all optional serverup panels.",
+        hint_ru="Удобная панель деплоя с HTTPS, работает со всеми доп. модулями serverup.",
+        min_ram_mb=1500,
+        panel_port=3001,
+        compose_profile="openship",
+    ),
+    EngineSpec(
+        id="caddy",
+        title_en="Caddy + clean Docker (~20 MB RAM)",
+        title_ru="Caddy + чистый Docker (~20 МБ памяти)",
+        hint_en="Ultra-lightweight reverse proxy with auto-HTTPS for your own docker compose apps.",
+        hint_ru="Сверхлёгкий прокси с авто-HTTPS для своих проектов docker compose. Идеален для 1-2 ГБ VPS.",
+        min_ram_mb=512,
+        panel_port=0,
+        compose_profile="caddy",
+    ),
+    EngineSpec(
+        id="dokploy",
+        title_en="Dokploy (Docker Swarm + Traefik, 2 GB+ RAM)",
+        title_ru="Dokploy (популярный PaaS с Traefik, от 2 ГБ памяти)",
+        hint_en="Open-source Heroku/Vercel alternative with Git deploy, databases & templates.",
+        hint_ru="Популярная панель деплоя из Git с готовыми шаблонами (порт 3000 закрыт снаружи по умолчанию).",
+        min_ram_mb=1800,
+        panel_port=3000,
+    ),
+    EngineSpec(
+        id="coolify",
+        title_en="Coolify (full self-hosted PaaS, 4 GB+ RAM)",
+        title_ru="Coolify (мощный self-hosted PaaS, от 4 ГБ памяти)",
+        hint_en="Feature-rich platform with preview deploys, DB backups & multi-server support.",
+        hint_ru="Мощный аналог Vercel/Heroku (порт 8000 закрыт снаружи по умолчанию; лучше от 4 ГБ RAM).",
+        min_ram_mb=3200,
+        panel_port=8000,
+    ),
+    EngineSpec(
+        id="none",
+        title_en="Clean Docker only (no proxy or panel)",
+        title_ru="Только чистый Docker (без прокси и панелей)",
+        hint_en="Run your own containers without opening ports 80/443.",
+        hint_ru="Только Docker и Compose для своих проектов, порты 80/443 остаются закрыты.",
+        min_ram_mb=512,
+        panel_port=0,
+    ),
+)
+
+ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {e.id: e for e in ENGINE_SPECS}
+
 WEB_PRESETS: dict[str, list[str]] = {
+    "lean": ["openship"],
     "standard": ["openship", "sso", "postgres", "valkey", "whodb", "databasus", "rustfs", "monitoring"],
     "lite": ["openship", "sso", "postgres", "valkey", "whodb", "monitoring"],
     "maximum": ["openship", "sso", "postgres", "valkey", "whodb", "databasus", "rustfs", "monitoring", "mail", "backup-cli"],
@@ -128,12 +245,17 @@ PRESETS: dict[str, list[str]] = {
 }
 
 DOMAIN_REQUIRED_PROFILES: frozenset[str] = frozenset({
-    "openship", "sso", "passkeys", "whodb", "databasus", "rustfs", "monitoring", "mail",
+    "openship", "caddy", "sso", "passkeys", "whodb", "databasus", "rustfs", "monitoring", "beszel", "dozzle", "cup", "mail",
+})
+
+TINYAUTH_PROTECTED_PROFILES: frozenset[str] = frozenset({
+    "whodb", "databasus", "rustfs", "monitoring", "beszel", "dozzle", "cup", "wg-easy",
 })
 
 # Benefit-first labels: plain purpose first, tool name in parentheses.
 ALL_MODULES: list[tuple[str, str, str]] = [
     ("openship", "Deploy websites & apps with HTTPS (Openship)", "Запуск сайтов и приложений с HTTPS (Openship)"),
+    ("caddy", "Ultra-light HTTPS reverse proxy (Caddy)", "Лёгкий HTTPS-прокси для Docker (Caddy)"),
     ("sso", "Shared password lock for admin panels (Tinyauth)", "Общий пароль на все админки (Tinyauth)"),
     ("passkeys", "Sign in with FaceID / TouchID (Pocket ID)", "Вход по FaceID / TouchID (Pocket ID)"),
     ("postgres", "Shared database (PostgreSQL 18)", "База данных для проектов (PostgreSQL 18)"),
@@ -141,7 +263,10 @@ ALL_MODULES: list[tuple[str, str, str]] = [
     ("whodb", "View & edit databases in browser (WhoDB)", "Просмотр баз данных в браузере (WhoDB)"),
     ("databasus", "Scheduled database backups in browser (Databasus)", "Резервные копии баз в браузере (Databasus)"),
     ("rustfs", "File & image storage S3 (RustFS)", "Хранилище файлов и картинок S3 (RustFS)"),
-    ("monitoring", "Server health charts & live logs (Beszel, Dozzle, Cup)", "Графики нагрузки и логи (Beszel, Dozzle, Cup)"),
+    ("monitoring", "All monitoring tools (Beszel, Dozzle, Cup)", "Весь мониторинг разом (Beszel, Dozzle, Cup)"),
+    ("beszel", "Server CPU/RAM charts only (Beszel)", "Только графики нагрузки (Beszel)"),
+    ("dozzle", "Live container logs only (Dozzle)", "Только живые логи контейнеров (Dozzle)"),
+    ("cup", "Docker image update checker (Cup)", "Проверка обновлений контейнеров (Cup)"),
     ("beszel-agent", "Host metrics collector (Beszel Agent)", "Сбор метрик сервера (Beszel Agent)"),
     ("mail", "Your own email on your domain (Stalwart, Bulwark)", "Своя почта на вашем домене (Stalwart, Bulwark)"),
     ("backup-cli", "Nightly encrypted offsite backups (age)", "Ночные шифрованные бэкапы (age)"),
@@ -322,6 +447,24 @@ AI_TOOLS_BY_ID: dict[str, ToolSpec] = {tool.id: tool for tool in AI_TOOLS}
 
 def resolve_preset_name(name: str) -> str:
     return PRESET_ALIASES.get(name, name)
+
+
+def resolve_preset_profiles(preset: str, deploy_engine: str = "openship") -> list[str]:
+    """Resolve preset profile list adapted to the chosen deploy engine (openship/caddy/dokploy/coolify/none)."""
+    canon = resolve_preset_name(preset)
+    base = list(PRESETS.get(canon, []))
+    out = [p for p in base if p not in ("openship", "caddy")]
+    if deploy_engine == "openship" and canon != "docker-only":
+        out.insert(0, "openship")
+    elif deploy_engine == "caddy" and canon != "docker-only":
+        out.insert(0, "caddy")
+    elif deploy_engine in ("dokploy", "coolify", "none"):
+        out = [p for p in out if p not in ("sso", "passkeys")]
+    return list(dict.fromkeys(out))
+
+
+def get_engine(engine_id: str) -> EngineSpec | None:
+    return ENGINE_SPECS_BY_ID.get(engine_id)
 
 
 def tools_by_layer(layer: str, *, include_conditional: bool = False) -> list[ToolSpec]:

@@ -152,14 +152,21 @@ if [ "$has_mail" -eq 1 ]; then
   [ -f "$STAGING/mail-complete" ] || { echo 'Offline mail snapshot is missing' >&2; exit 1; }
 fi
 
+MANIFEST="/tmp/serverup-artifacts-$$.list"
+: > "$MANIFEST"
+
 artifact() {
   source=$1
   name=$(basename "$source")
+  case "$name" in
+    ''|-*|*[!a-zA-Z0-9._-]*) echo "Unsafe artifact name: ${name}" >&2; exit 1 ;;
+  esac
   STEP="encrypt ${name}"
   age -r "$BACKUP_AGE_RECIPIENT" -o "${BACKUP_DIR}/${name}.age" "$source"
   rm -f "$source"
   (cd "$BACKUP_DIR" && sha256sum "${name}.age" > "${name}.age.sha256")
   (cd "$BACKUP_DIR" && sha256sum -c "${name}.age.sha256" >/dev/null)
+  printf '%s\n' "${BACKUP_DIR}/${name}.age" >> "$MANIFEST"
 }
 
 if [ "$has_pg" -eq 1 ]; then
@@ -281,8 +288,10 @@ offsite_s3() (
       echo 'External S3 endpoint points to this host' >&2; exit 1 ;;
   esac
   case "$BACKUP_EXTERNAL_S3_BUCKET" in *[!a-zA-Z0-9.-]*|'') echo 'Invalid external S3 bucket' >&2; exit 1 ;; esac
-  for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
+  upload_one_s3() {
+    file=$1
     name=$(basename "$file")
+    case "$name" in ''|-*|*[!a-zA-Z0-9._-]*) echo "Unsafe artifact filename: ${name}" >&2; exit 1 ;; esac
     AWS_ACCESS_KEY_ID="$external_key" AWS_SECRET_ACCESS_KEY="$external_secret" \
       AWS_DEFAULT_REGION="${BACKUP_EXTERNAL_S3_REGION:-us-east-1}" \
       aws --endpoint-url "$external_endpoint" s3 cp "$file" "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}" >/dev/null
@@ -299,7 +308,16 @@ offsite_s3() (
       AWS_DEFAULT_REGION="${BACKUP_EXTERNAL_S3_REGION:-us-east-1}" \
       aws --endpoint-url "$external_endpoint" s3 cp "s3://${BACKUP_EXTERNAL_S3_BUCKET}/${name}" - | sha256sum | awk '{print $1}')
     [ "$remote_hash" = "$local_hash" ] || { echo "External S3 SHA256 mismatch: $name" >&2; exit 1; }
-  done
+  }
+  if [ -n "${MANIFEST:-}" ] && [ -s "$MANIFEST" ]; then
+    while IFS= read -r file; do
+      [ -n "$file" ] && upload_one_s3 "$file"
+    done < "$MANIFEST"
+  else
+    for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
+      upload_one_s3 "$file"
+    done
+  fi
 )
 offsite_ssh() (
   set -e
@@ -327,16 +345,27 @@ offsite_ssh() (
   key="$ssh_tmp/id_key"
   remote="${remote_user}@${BACKUP_REMOTE_HOST}"
   # shellcheck disable=SC2086
-  ssh -i "$key" -p "$remote_port" -o BatchMode=yes $known_opts -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$remote" "mkdir -p '${remote_path}'"
-  for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
-    # shellcheck disable=SC2086
-    scp -i "$key" -P "$remote_port" -o BatchMode=yes $known_opts -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-      "$file" "${file}.sha256" "${remote}:${remote_path}/"
+  ssh -i "$key" -p "$remote_port" -o BatchMode=yes $known_opts -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "$remote" "mkdir -p '${remote_path}'"
+  upload_one_ssh() {
+    file=$1
     name=$(basename "$file")
+    case "$name" in ''|-*|*[!a-zA-Z0-9._-]*) echo "Unsafe artifact filename: ${name}" >&2; exit 1 ;; esac
     # shellcheck disable=SC2086
-    ssh -i "$key" -p "$remote_port" -o BatchMode=yes $known_opts -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+    scp -i "$key" -P "$remote_port" -o BatchMode=yes $known_opts -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- \
+      "$file" "${file}.sha256" "${remote}:${remote_path}/"
+    # shellcheck disable=SC2086
+    ssh -i "$key" -p "$remote_port" -o BatchMode=yes $known_opts -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- \
       "$remote" "cd '${remote_path}' && sha256sum -c '${name}.sha256'" >/dev/null
-  done
+  }
+  if [ -n "${MANIFEST:-}" ] && [ -s "$MANIFEST" ]; then
+    while IFS= read -r file; do
+      [ -n "$file" ] && upload_one_ssh "$file"
+    done < "$MANIFEST"
+  else
+    for file in "$BACKUP_DIR"/*_"$DATE".*.age; do
+      upload_one_ssh "$file"
+    done
+  fi
 )
 
 if [ -n "${BACKUP_EXTERNAL_S3_BUCKET:-}" ]; then
@@ -355,7 +384,7 @@ fi
 rotate_local
 
 trap - EXIT
-rm -rf "$STAGING"
+rm -rf "$STAGING" "$MANIFEST"
 if [ "$offsite_failed" -eq 1 ]; then
   notify "Backup DEGRADED on $(hostname): ${DATE}, at least one configured destination failed"
   echo 'Backup DEGRADED: configured destination failed' >&2

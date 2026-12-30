@@ -46,14 +46,6 @@ USER_GROUP=$(id -gn "$TARGET_USER")
 
 USER_PATH="${USER_HOME}/.local/bin:${USER_HOME}/.npm-global/bin:${USER_HOME}/.cargo/bin:${USER_HOME}/.hermes/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-wait_for_apt() {
-  if command -v fuser >/dev/null 2>&1; then
-    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
-      sleep 2
-    done
-  fi
-}
-
 # Standardized non-root execution: clean HOME=$USER_HOME and fail-fast bash -eo pipefail.
 run_as_user() {
   local script="$1"
@@ -125,10 +117,9 @@ cmd_foundation() {
       ;;
   esac
 
-  wait_for_apt
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -y >/dev/null
-  apt-get install -y curl ca-certificates gnupg jq ripgrep git >/dev/null
+  apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
+  apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates gnupg jq ripgrep git >/dev/null
 
   # Node.js 22 LTS (official NodeSource apt repository) if missing or < v20
   local node_major=0
@@ -143,9 +134,8 @@ cmd_foundation() {
     cat > /etc/apt/sources.list.d/nodesource.list <<'EOF'
 deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main
 EOF
-    wait_for_apt
-    apt-get update -y >/dev/null
-    apt-get install -y nodejs >/dev/null
+    apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
+    apt-get -o DPkg::Lock::Timeout=120 install -y nodejs >/dev/null
   fi
 
   # GitHub CLI (official apt repository)
@@ -156,9 +146,8 @@ EOF
     chmod a+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
       > /etc/apt/sources.list.d/github-cli.list
-    wait_for_apt
-    apt-get update -y >/dev/null
-    apt-get install -y gh >/dev/null
+    apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
+    apt-get -o DPkg::Lock::Timeout=120 install -y gh >/dev/null
   fi
 
   for dir in "${USER_HOME}/${projects_dir}" "${USER_HOME}/.local" "${USER_HOME}/.local/bin" "${USER_HOME}/.npm-global" "${USER_HOME}/.npm-global/bin"; do
@@ -181,9 +170,12 @@ EOF
 }
 
 cmd_guardrails() {
-  local data_dir avoid_extra=""
+  local data_dir avoid_extra="${EARLYOOM_AVOID_EXTRA:-}"
   data_dir="${SERVERUP_DATA_DIR:-$(python3 "${ROOT_DIR}/cli/state.py" --resolve-data-dir "$ROOT_DIR" 2>/dev/null || printf '%s' "$ROOT_DIR")}"
-  if [ -f "${data_dir}/.env" ]; then
+  if [ -z "$avoid_extra" ] && [ -f "${data_dir}/state.json" ]; then
+    avoid_extra=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("earlyoom_avoid_extra",""))' "${data_dir}/state.json" 2>/dev/null || true)
+  fi
+  if [ -z "$avoid_extra" ] && [ -f "${data_dir}/.env" ]; then
     avoid_extra=$(sed -n 's/^EARLYOOM_AVOID_EXTRA=//p' "${data_dir}/.env" | tail -n 1 | tr -d "\"'" || true)
   fi
 
@@ -217,10 +209,9 @@ cmd_guardrails() {
     echo "TasksMax=${tasks_max}"
   } > "${slice_dir}/50-serverup-limits.conf"
 
-  wait_for_apt
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -y >/dev/null
-  apt-get install -y earlyoom >/dev/null
+  apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
+  apt-get -o DPkg::Lock::Timeout=120 install -y earlyoom >/dev/null
 
   cat > /etc/default/earlyoom <<EOF
 # Managed by serverup — terminates only runaway agent/build processes before total freeze

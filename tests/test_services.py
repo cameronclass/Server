@@ -169,6 +169,34 @@ class ServiceActionsTests(unittest.TestCase):
             st2 = __import__('json').loads((root / 'state.json').read_text(encoding='utf-8'))
             self.assertEqual(st2['role'], 'agents')
 
+    def test_doctor_supports_caddy_dokploy_external_firewall_and_granular_monitoring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'state.json').write_text(
+                '{"role":"web","deploy_engine":"caddy","firewall_mode":"external","web_enabled":true}\n',
+                encoding='utf-8',
+            )
+            (root / '.env').write_text('DEPLOY_ENGINE=caddy\nCOMPOSE_PROFILES=caddy,beszel\n', encoding='utf-8')
+
+            def fake_sub(cmd, **kwargs):
+                if cmd[:2] == ['docker', 'inspect'] and 'server-caddy' in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, 'true\n', '')
+                if cmd[0] == 'curl':
+                    return subprocess.CompletedProcess(cmd, 0, '200', '')
+                return subprocess.CompletedProcess(cmd, 0, 'ok\n', '')
+
+            buf = io.StringIO()
+            with patch.object(actions.os, 'geteuid', return_value=0), \
+                 patch.object(actions.subprocess, 'run', side_effect=fake_sub), \
+                 contextlib.redirect_stdout(buf):
+                rc = actions.run_doctor(root, root)
+            self.assertEqual(rc, 0, buf.getvalue())
+            out = buf.getvalue()
+            self.assertIn('External firewall mode', out)
+            self.assertIn('Caddy container running', out)
+            self.assertIn('Beszel', out)
+            self.assertNotIn('Dozzle', out)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -9,6 +9,7 @@ name: serverup
 
 include:
   - stack/openship.yml
+  - stack/caddy.yml
   - stack/sso.yml
   - stack/data.yml
   - stack/storage.yml

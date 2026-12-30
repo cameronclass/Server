@@ -96,7 +96,7 @@ services:
       REDIS_URL: redis://openship-redis:6379
       BETTER_AUTH_SECRET: ${OPENSHIP_BETTER_AUTH_SECRET:?OPENSHIP_BETTER_AUTH_SECRET is required}
       INTERNAL_TOKEN: ${OPENSHIP_INTERNAL_TOKEN:?OPENSHIP_INTERNAL_TOKEN is required}
-      OPENSHIP_PUBLIC_URL: https://${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      OPENSHIP_PUBLIC_URL: https://${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN:-localhost}
       TRUST_PROXY: "true"
       OPENSHIP_EDGE_MODE: docker
       OPENSHIP_EDGE_CONTAINER: openship-edge
@@ -146,7 +146,7 @@ services:
       HOSTNAME: "0.0.0.0"
       TZ: ${TZ:-UTC}
       INTERNAL_API_URL: http://openship-api:4000
-      OPENSHIP_PUBLIC_URL: https://${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      OPENSHIP_PUBLIC_URL: https://${SUBDOMAIN_SERVER:-server}.${SERVER_DOMAIN:-localhost}
       TRUST_PROXY: "true"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/login',{redirect:'manual'}).then(async r=>{await r.arrayBuffer();process.exit(r.status===200?0:1)}).catch(()=>process.exit(1))"]

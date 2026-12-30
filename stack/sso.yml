@@ -12,17 +12,17 @@ services:
     container_name: server-tinyauth
     restart: unless-stopped
     environment:
-      TINYAUTH_APPURL: https://${SUBDOMAIN_LOGIN:-login}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      TINYAUTH_APPURL: https://${SUBDOMAIN_LOGIN:-login}.${SERVER_DOMAIN:-localhost}
       TINYAUTH_AUTH_SECURECOOKIE: "true"
       TINYAUTH_AUTH_TRUSTEDPROXIES: 127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
       TINYAUTH_AUTH_USERS: ${TINYAUTH_USERS:-}
       TINYAUTH_OAUTH_PROVIDERS_POCKETID_NAME: Passkey (Pocket ID)
       TINYAUTH_OAUTH_PROVIDERS_POCKETID_CLIENTID: ${TINYAUTH_POCKETID_CLIENT_ID:-}
       TINYAUTH_OAUTH_PROVIDERS_POCKETID_CLIENTSECRET: ${TINYAUTH_POCKETID_CLIENT_SECRET:-}
-      TINYAUTH_OAUTH_PROVIDERS_POCKETID_AUTHURL: https://${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN}/authorize
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_AUTHURL: https://${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN:-localhost}/authorize
       TINYAUTH_OAUTH_PROVIDERS_POCKETID_TOKENURL: http://pocket-id:1411/api/oidc/token
       TINYAUTH_OAUTH_PROVIDERS_POCKETID_USERINFOURL: http://pocket-id:1411/api/oidc/userinfo
-      TINYAUTH_OAUTH_PROVIDERS_POCKETID_REDIRECTURL: https://${SUBDOMAIN_LOGIN:-login}.${SERVER_DOMAIN}/api/oauth/callback/pocketid
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_REDIRECTURL: https://${SUBDOMAIN_LOGIN:-login}.${SERVER_DOMAIN:-localhost}/api/oauth/callback/pocketid
       TINYAUTH_OAUTH_PROVIDERS_POCKETID_SCOPES: openid email profile groups
       TINYAUTH_OAUTH_AUTOREDIRECT: ${TINYAUTH_OAUTH_AUTOREDIRECT:-}
       TINYAUTH_OAUTH_WHITELIST: ${TINYAUTH_OAUTH_WHITELIST:-}
@@ -58,7 +58,7 @@ services:
     container_name: server-pocket-id
     restart: unless-stopped
     environment:
-      APP_URL: https://${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN:?SERVER_DOMAIN is required}
+      APP_URL: https://${SUBDOMAIN_AUTH:-auth}.${SERVER_DOMAIN:-localhost}
       TRUST_PROXY: "true"
       ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:?POCKET_ID_ENCRYPTION_KEY is required}
       TZ: ${TZ:-UTC}

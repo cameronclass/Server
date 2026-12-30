@@ -17,28 +17,32 @@ English · [Русский](README.ru.md)
 
 ## Quick Start
 
-Log in to your new VPS as `root` and run one command:
+Log in to your VPS as `root` (or with `sudo`) and run:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | sudo bash
 ```
 
-> Minimal image without `curl`? Run `apt update && apt install -y curl` first. Everything else (`git`, `python3`, `ca-certificates`) is installed automatically.
+Pin a specific release tag:
 
-Manage **multiple servers from your Mac or Linux PC**? Install once locally:
+```bash
+curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v4.2.0/install.sh | sudo bash -s -- --version v4.2.0
+```
+
+Manage **multiple servers from your Mac or Linux PC**:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | bash
 ```
 
-Reopen the menu anytime with `sudo serverup` (on the VPS) or `serverup` (on your PC).
+Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 
 ---
 
 ## How It Works
 
 ```text
-┌  serverup v4.1.0
+┌  serverup v4.2.0
 │
 │  ╭─ Server passport ────────────────────────────────────────╮
 │  │ ◆ System   Ubuntu 24.04 · 6.8.0 (x86_64 · kvm)           │
@@ -59,110 +63,64 @@ Reopen the menu anytime with `sudo serverup` (on the VPS) or `serverup` (on your
 │         Security, clean terminal, all folders, hosting stack and AI agents.
 ```
 
-1. **Language + Server Passport** — picks `English` / `Русский`, displays an instant zero-dependency hardware passport, and offers an optional VPS speed test (`bench.sh` ~30s or `YABS` ~3m, skipped by default).
-2. **Role** — stop at basic security, or include hosting, AI agents, or both. You only see questions relevant to your choice.
-3. **Flexible SSH & IPS** — choose GitHub keys, a 30-second key creation guide, Zero-Trust Tailscale SSH (hides port 22 after verification), or reinforced password login; optional custom SSH port with dual-port staging, optional password-protected `sudo`, modern `ssh-audit` cryptography, and native `Fail2Ban` (default) or opt-in `CrowdSec`.
-4. **Clean home layout** — program code stays in `/opt/serverup`; your data lives in `~/Server`, repositories in your chosen folder (`~/Github`, `~/Gitlab`, `~/Projects`, or custom), and optional skills/rules in `~/Workspace`. Updating `serverup` never touches your files.
-5. **Done card** — prints every URL, password, and exact launch command so you know what to open next.
+1. **Language + Server Passport + Brownfield Pre-Flight** — chooses `English` / `Русский`, displays an instant zero-dep hardware passport, and checks for existing services (busy ports, `nginx`/`apache2`/`caddy`, running Docker containers, `firewalld`/`nftables`, custom SSH configs, Btrfs/LXC) BEFORE changing anything.
+2. **Role** — stop at basic security, or add websites, AI agents, or both.
+3. **Flexible SSH & IPS** — GitHub keys, 30s local key guide, Zero-Trust Tailscale SSH, or reinforced password login; optional custom SSH port with dual-port staging; native `Fail2Ban` (default) or opt-in `CrowdSec`.
+4. **Simple Hosting, Zero Bloat** — `Openship` is the default deploy engine with a **Fast Start (`lean`)** bundle out of the box (deploy engine + HTTPS only). Databases, S3, monitoring, mail, VPN, and `Tailscale` are strictly optional add-ons. Prefer another engine? Switch cleanly between **Openship**, **Caddy**, **Dokploy**, **Coolify**, and **Clean Docker** without deleting volumes.
+5. **Clean home layout** — code stays in `/opt/serverup`; your live config & backups live in `~/Server`, repositories in `~/Github` (or `~/Gitlab` / `~/Projects` / custom), and optional skills in `~/Workspace`.
 
 ---
 
-## What's Included
+## Deploy Engines & Optional Extras
 
-### Clean Terminal & MOTD (Optional)
+| Engine | Best for | Idle RAM | How it works |
+|---|---|---|---|
+| **Openship** *(default)* | Easy web deploys + optional serverup panels | ~350 MB | Web dashboard + automatic HTTPS; pairs cleanly with optional DB, S3 & monitoring |
+| **Caddy + Docker** | Tiny 1–2 GB VPS & custom Compose apps | ~20 MB | Ultra-lightweight auto-HTTPS proxy (`~/Server/caddy/sites/*.caddy`) |
+| **Dokploy** | Popular open-source Heroku/Vercel PaaS | ~450 MB | Docker Swarm + Traefik; panel `:3000` stays closed publicly by default |
+| **Coolify** | Full self-hosted PaaS (4 GB+ VPS) | ~1.2 GB | Isolated `coolify-ssh` user (keeps `PermitRootLogin no`); panel `:8000` stays private |
+| **Clean Docker** | Custom containers without web panels | ~150 MB | Hardened OS + Docker + Compose; ports `80`/`443` remain closed |
 
-- `zsh` + `Starship` + `zsh-autosuggestions` + `zsh-syntax-highlighting` (~15 MB, zero extra bloat).
-- Live 2-second Nerd Font glyph check before choosing crisp Nerd Font icons (zero color emojis) vs universal plain-geometric symbols (`◆`, `❯`).
-- Optional clean SSH welcome banner (MOTD) replacing Ubuntu MOTD clutter with the zero-dependency Server Passport.
-- Recommended font on your computer: **JetBrainsMono Nerd Font** (`brew install --cask font-jetbrains-mono-nerd-font` on macOS).
+- **Fast Start (`lean`) is default:** start with just your deploy engine and add PostgreSQL 18, Valkey 9, WhoDB, Databasus, RustFS S3, Beszel, Dozzle, Cup, Stalwart mail, encrypted `age` backups, WireGuard VPN, or GOST proxy only when you actually need them.
+- **Tailscale is strictly opt-in:** normal public HTTPS works without Tailscale. If you choose to connect Tailscale in **Add or remove features -> Tailscale**, you can toggle private `*.ts.net` HTTPS links (`tailscale serve`) for loopback panels and 24/7 AI services without ever opening public ports or Funnel.
+- **Zero-data-loss engine switching:** **Add or remove features -> Switch deploy engine** stops the old engine, verifies ports `80`/`443`, keeps every Docker volume intact, and automatically rolls back if startup fails.
 
-### AI Agents Hub (Extensible 4-Layer Catalog)
+---
+
+## AI Agents Hub & Clean Terminal
 
 | Layer | Tools | Purpose |
 |---|---|---|
 | **Terminal Coding Agents** | Claude Code, OpenAI Codex, OpenCode, Antigravity CLI (`agy` + `agy-swap`) | Code, refactor & debug directly in your projects |
-| **Phone, Desktop & Web Apps** | [T3 Code](https://github.com/pingdotgg/t3code) (macOS, Windows, iOS, Android, web), Happy Coder | Control agents from your phone or desktop with diffs & alerts |
+| **Phone, Desktop & Web Apps** | [T3 Code](https://github.com/pingdotgg/t3code), Happy Coder | Control agents from phone or desktop with diffs & alerts |
 | **24/7 Messenger Assistants** | [Hermes Agent](https://github.com/NousResearch/hermes-agent), [OpenClaw](https://openclaw.ai) | Always-on assistants in Telegram, WhatsApp, Discord & Slack |
-| **Skills, Rules & Savings** | [skillshare](https://github.com/runkids/skillshare), [RTK](https://github.com/rtk-ai/rtk), optional `~/Workspace` Git repo | One synced library across 45+ agents + 60–90% token compression |
+| **Skills, Rules & Savings** | [skillshare](https://github.com/runkids/skillshare), [RTK](https://github.com/rtk-ai/rtk), optional `~/Workspace` | Sync skills/rules/MCP across 45+ agents + 60–90% log compression |
 
-- **Ready foundation:** installs Node.js 22 LTS, `uv` (fast Python/MCP runtime), GitHub CLI (`gh`), `jq`, and `ripgrep`.
-- **Loopback 24/7 services & clean lifecycle:** toggle `systemd` services for T3 Code (`127.0.0.1:3773`), OpenCode (`127.0.0.1:4096`), OpenClaw (`loopback:18789`), and Hermes (`hermes gateway run`), check versions, or cleanly uninstall any tool without touching your data folders.
-- **Automatic RAM guardrails:** scales a `systemd` user slice (`MemoryHigh` / `MemoryMax` / `CPUQuota`) + `earlyoom` to your exact VPS RAM, keeping ~500 MB free for OS and SSH so multi-agent sessions never freeze the machine.
-- **Private by default:** remote UIs and 24/7 assistants never open public firewall ports; `serverup` offers `Tailscale` for safe private access from phone and laptop.
-
-### Hosting Stack (Websites & Projects)
-
-| Bundle | Best for | Idle RAM | Included |
-|---|---|---|---|
-| **Lite** | 2 GB RAM VPS *(auto-suggested)* | ~650 MB | Site deploy with HTTPS, shared login lock, PostgreSQL 18, Valkey 9, WhoDB, monitoring |
-| **Standard** | 4 GB+ RAM VPS | ~1.0 GB | Lite + RustFS S3 file storage + Databasus web DB backups |
-| **Maximum** | 4 GB+ with own mail & offsite DR | ~1.1 GB | Standard + Stalwart domain mail + nightly `age`-encrypted backups |
-| **Clean Docker** | Custom Compose projects | ~300 MB | OS hardening + Docker + Compose only, no web panels |
-
-Optional add-ons: `Tailscale`, `WireGuard VPN (wg-easy)`, `GOST v3 proxy`, `Pocket ID (FaceID / TouchID)`.
+- Installs Node.js 22 LTS, `uv`, GitHub CLI (`gh`), `jq`, and `ripgrep`.
+- Scales `systemd` user-slice limits + `earlyoom` to your exact VPS RAM (keeping ~500 MB free for OS & SSH).
+- Optional minimal terminal: `zsh` + `Starship` + autosuggestions + syntax highlighting (~15 MB), live Nerd Font check, and optional Server Passport MOTD.
 
 ---
 
-## Security Baseline
+## PC Fleet Mode & Day-2 Operations
 
-- **SSH:** 4 login modes (GitHub keys, 30s key creation guide, Tailscale Zero-Trust SSH, reinforced password), optional dual-port custom SSH staging (`sshd_config` + Ubuntu 24.04 `ssh.socket`), optional password-protected `sudo`, modern `ssh-audit` AEAD/EtM ciphers with conditional post-quantum KEX, live log verification, nested `Match` guard, automatic rollback.
-- **Firewall:** UFW + `DOCKER-USER` chain (closes Docker's UFW bypass), boot conflict cleanup, verified directly in kernel `iptables`. Ports `80`/`443` stay closed unless hosting is enabled.
-- **Intrusion Prevention & Audits:** Native `apt` `Fail2Ban` by default (zero third-party IPS repos) or opt-in `CrowdSec` with `DOCKER-USER` protection automatically synced after `ufw reload`, plus on-demand `Lynis` security audit (`Hardening Index X/100`).
-- **Resilience & Least Privilege:** TCP BBR, `zram` + disk-checked 2 GB swap, `unattended-upgrades`, Docker log rotation, and isolated non-root execution for every AI tool, `uv`, `gh`, and `~/Workspace`.
-
----
-
-## Everyday Tasks (Inside `sudo serverup`)
-
-<details>
-<summary><b>Update serverup without touching your data</b></summary>
-
-Run `sudo serverup update` (or **Settings -> Update serverup**). Only `/opt/serverup` updates; `~/Server`, `~/Github`, and `~/Workspace` stay untouched.
-
-</details>
-
-<details>
-<summary><b>Switch from temporary <code>sslip.io</code> to your own domain</b></summary>
-
-1. Add DNS A-records at your registrar or Cloudflare: `@` and `*` -> `<VPS_IP>`.
-2. Open `sudo serverup` -> **Websites, databases & files** -> **Switch domain**.
-
-</details>
-
-<details>
-<summary><b>Upgrade admin panels to FaceID / TouchID (Pocket ID)</b></summary>
-
-Open `sudo serverup` -> **Websites, databases & files** -> **Enable FaceID / TouchID login**, create your passkey at `https://auth.<domain>/setup`, and paste the OIDC credentials when prompted.
-
-</details>
-
-<details>
-<summary><b>Connect a project to PostgreSQL, Valkey & S3 file storage</b></summary>
-
-1. `sudo serverup` -> **Websites, databases & files** -> **Create a database** (saves `DATABASE_URL` to `~/Server/credentials/<name>.env`, `chmod 600`).
-2. Attach your container to external Docker network `data-app`: `data-postgres:5432`, `data-valkey:6379`, `http://rustfs:9000`.
-
-</details>
-
-<details>
-<summary><b>Health check, safe support report & local PC Docker builds</b></summary>
-
-- `sudo serverup doctor` — verifies firewall, kernel `DOCKER-USER`, IPS, shell, RAM guardrails, and active services.
-- `sudo serverup report` — saves a `chmod 600` summary in `~/Server/reports/` with zero IPs, domains, usernames, URLs, or secrets.
-- On your PC: `serverup` -> **Build & push a local Docker app to a VPS** builds on your PC and streams straight over SSH.
-
-</details>
+- **From your Mac / Linux PC (`serverup`):** onboard fresh VPS hosts with your local `~/.ssh/id_ed25519` key (no GitHub account required), GitHub keys, or password mode; add existing VPS hosts without re-onboarding; run remote `status`, `doctor`, `update`, `panel`, `ssh`, local port tunnels (`ssh -N -L`), or build-and-push Docker images.
+- **Day-2 Security (`sudo serverup` -> Settings -> Security & SSH):** switch between `Fail2Ban` and `CrowdSec`, change SSH port safely with dual-port live verification, or toggle the SSH MOTD banner.
+- **Versioned updates:** `sudo serverup update` (or `serverup update --to v4.2.0`) updates code cleanly on both VPS and PC installs without touching `~/Server`, your projects, or `~/Workspace`.
+- **Safe dirty-host support:** preserves external ports of pre-existing user Docker containers via `DOCKER_USER_EXTRA_PORTS`, respects external firewalls (`firewalld`/`nftables`), avoids restarting Docker when containers are running, and scopes Docker hygiene strictly to `serverup` containers.
 
 ---
 
 ## Repository Structure
 
 ```text
-cli/       Bilingual CLI + extensible AI/web catalog (pure Python 3 stdlib)
-system/    Host scripts (ssh.sh, harden.sh, shell.sh, agents.sh, docker.sh, routes.sh)
-stack/     Modular Docker Compose stacks + backup/restore scripts
-tests/     CLI, catalog, security regression, compose, and backup recovery tests
-ADR.md     Architecture Decision Record capturing v4 design decisions
+cli/           Bilingual pure-stdlib CLI (preflight, engines, tailscale, security, agents, remote)
+system/        Host scripts (ssh.sh, harden.sh, docker.sh, engines.sh, routes.sh, shell.sh, agents.sh)
+stack/         Modular Docker Compose stacks (Openship, Caddy, SSO, Postgres, Valkey, S3, Monitoring, Mail, Backup)
+tests/         Unit, brownfield pre-flight, Tailscale, Compose, host hardening, and backup recovery tests
+ADR.md         Architecture Decision Record
+CHANGELOG.md   Release history
+CONTRIBUTING.md Contribution & testing guide
 ```
 
 License: **[MIT](LICENSE)**
