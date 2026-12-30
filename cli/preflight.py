@@ -126,9 +126,12 @@ def inspect_ssh_config(sshd_config: Path = Path("/etc/ssh/sshd_config")) -> dict
         "complex_directives": [],
         "ports": [],
     }
-    if not sshd_config.is_file():
+    try:
+        if not sshd_config.is_file():
+            return info
+        text = sshd_config.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
         return info
-    text = sshd_config.read_text(encoding="utf-8", errors="ignore")
     if "# BEGIN serverup hardening" in text or "# BEGIN server-template hardening" in text:
         info["hardened_by_serverup"] = True
 
@@ -137,10 +140,14 @@ def inspect_ssh_config(sshd_config: Path = Path("/etc/ssh/sshd_config")) -> dict
 
     def _walk(path: Path, depth: int = 0) -> None:
         rp = str(path)
-        if depth > 16 or rp in visited or not path.is_file():
+        try:
+            if depth > 16 or rp in visited or not path.is_file():
+                return
+            visited.add(rp)
+            lines_raw = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
             return
-        visited.add(rp)
-        for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        for raw in lines_raw:
             try:
                 parts = shlex.split(raw, comments=True)
             except ValueError:
