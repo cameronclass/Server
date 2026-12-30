@@ -42,7 +42,7 @@ get_var() {
 
 safe_write_file() {
   local target="$1" mode="${2:-644}"
-  python3 - "$target" "$mode" <<'PY'
+  python3 -c '
 import os, pathlib, sys, tempfile
 path = pathlib.Path(sys.argv[1])
 mode = int(sys.argv[2], 8)
@@ -61,7 +61,7 @@ try:
 except Exception:
     tmp_path.unlink(missing_ok=True)
     raise
-PY
+' "$target" "$mode"
 }
 
 set_env_var() {
