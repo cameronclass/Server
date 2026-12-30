@@ -23,7 +23,7 @@ _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2704\u2708-
 
 class CliUnitV5Tests(unittest.TestCase):
     def test_version_and_i18n_en_ru_parity_placeholders_and_zero_emojis(self):
-        self.assertEqual(VERSION, "5.1.0")
+        self.assertEqual(VERSION, "5.1.1")
         en_keys = set(i18n.STRINGS["en"])
         ru_keys = set(i18n.STRINGS["ru"])
         self.assertEqual(en_keys, ru_keys, f"Key mismatch: en-ru={en_keys - ru_keys}, ru-en={ru_keys - en_keys}")
@@ -85,7 +85,7 @@ class CliUnitV5Tests(unittest.TestCase):
 
         self.assertTrue(catalog.is_valid_extra_port_rule("8443/tcp"))
         self.assertTrue(catalog.is_valid_extra_port_rule("198.51.100.5:9000/udp"))
-        for bad in ("8080/tcp", "08080/tcp", "2377/tcp", "3006/tcp", "6767/tcp", "6768/tcp", "8765/tcp", "18789/tcp", "127.0.0.1:9000/tcp", "00.0.0.0:8443/tcp"):
+        for bad in ("8080/tcp", "08080/tcp", "2377/tcp", "3080/tcp", "6767/tcp", "6768/tcp", "8765/tcp", "18789/tcp", "127.0.0.1:9000/tcp", "00.0.0.0:8443/tcp"):
             self.assertFalse(catalog.is_valid_extra_port_rule(bad), bad)
 
         self.assertTrue(catalog.is_valid_git_ref("v5.0.0"))
@@ -105,12 +105,12 @@ class CliUnitV5Tests(unittest.TestCase):
         cli_ids = {t.id for t in catalog.tools_by_layer("cli", include_conditional=True)}
         self.assertEqual(cli_ids, {"claude", "codex", "agy", "opencode", "omp", "command-code"})
         ui_ids = {t.id for t in catalog.tools_by_layer("ui")}
-        self.assertEqual(ui_ids, {"orca", "paseo", "hapi", "t3code"})
+        self.assertEqual(ui_ids, {"orca", "paseo", "cloudcli", "t3code", "happy"})
         self.assertEqual(
             {t.id for t in catalog.background_tools()},
-            {"orca", "paseo", "hapi", "t3code", "opencode", "hermes", "openclaw", "tinyasr"},
+            {"orca", "paseo", "cloudcli", "t3code", "opencode", "hermes", "openclaw", "tinyasr"},
         )
-        for tid in ("orca", "paseo", "hapi", "t3code", "tinyasr"):
+        for tid in ("orca", "paseo", "cloudcli", "t3code", "happy", "tinyasr"):
             spec = catalog.get_tool(tid)
             self.assertIsNotNone(spec)
             self.assertTrue(spec.connect_en and spec.connect_ru, f"Missing connect guide for {tid}")
@@ -126,13 +126,13 @@ class CliUnitV5Tests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            state.save_server_state(d, {"role": "agents", "ai_tools": ["paseo", "orca", "hapi", "t3code", "tinyasr"]})
+            state.save_server_state(d, {"role": "agents", "ai_tools": ["paseo", "orca", "cloudcli", "t3code", "happy", "tinyasr"]})
             with patch.object(agents, "detect_installed_tools", return_value=[]):
                 i18n.set_lang("ru")
                 guide_ru = "\n".join(agents.agent_connect_lines(d))
                 i18n.set_lang("en")
                 guide_en = "\n".join(agents.agent_connect_lines(d))
-            for needle in ("paseo daemon pair --relay", "orca-ide pair", "hapi hub --relay", "t3 up", "127.0.0.1:8765/v1"):
+            for needle in ("paseo daemon pair --relay", "orca-ide pair", "127.0.0.1:3080", "t3 up", "happy claude", "127.0.0.1:8765/v1"):
                 self.assertIn(needle, guide_ru)
                 self.assertIn(needle, guide_en)
 

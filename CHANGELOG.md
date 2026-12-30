@@ -2,6 +2,14 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.1.1] - 2026-12-30
+
+### Changed (100% Free & Open-Source Remote Shells)
+- **Removed HAPI** (paid native mobile apps) and replaced it with two actively maintained 100% free open-source shells:
+  - **CloudCLI (`@cloudcli-ai/cloudcli`, loopback `:3080`):** lightweight web/mobile IDE with file editor, Git, built-in terminal (works with OMP & Command Code), and automatic **TinyASR** voice wiring (`VOICE_API_BASE_URL=http://127.0.0.1:8765/v1`).
+  - **Happy (`slopus/happy`, MIT):** 100% free native iOS, Android, desktop & web apps with E2E encrypted relay (supports Claude, Codex, Antigravity, OpenCode & ACP).
+- All 5 shells (**Orca, Paseo, CloudCLI, T3 Code, Happy**) now ship with 100% free open-source clients and built-in PC/phone connection guides.
+
 ## [5.1.0] - 2026-12-30
 
 ### Added & Changed (AI Agents Hub, 4 Cross-Platform Shells & Local TinyASR Voice)

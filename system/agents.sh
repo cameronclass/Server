@@ -305,11 +305,14 @@ cmd_install() {
         configure_paseo_tinyasr
       fi
       ;;
-    hapi)
-      run_as_user 'npm install -g @twsxtd/hapi --registry=https://registry.npmjs.org'
+    cloudcli)
+      run_as_user 'npm install -g @cloudcli-ai/cloudcli'
       ;;
     t3code)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://t3.codes/install.sh | sh'
+      ;;
+    happy)
+      run_as_user 'npm install -g happy'
       ;;
     hermes)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 240 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --skip-setup --skip-browser'
@@ -347,6 +350,9 @@ cmd_install() {
       if run_as_user 'command -v paseo >/dev/null 2>&1' || [ -d "${USER_HOME}/.paseo" ]; then
         configure_paseo_tinyasr
       fi
+      if [ -f /etc/systemd/system/serverup-agent-cloudcli.service ]; then
+        cmd_service cloudcli enable
+      fi
       ;;
     skillshare)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 120 https://raw.githubusercontent.com/runkids/skillshare/main/install.sh | sh'
@@ -368,7 +374,10 @@ build_agent_service_unit() {
   case "$tool_id" in
     orca)     exec_args="serve --bind 127.0.0.1 --port 6768 --pairing-address 127.0.0.1" ;;
     paseo)    exec_args="daemon run"; extra_env=$'Environment="PASEO_LISTEN=127.0.0.1:6767"\nEnvironment="PASEO_WEB_UI_ENABLED=true"' ;;
-    hapi)     exec_args="hub"; extra_env='Environment="HAPI_LISTEN_HOST=127.0.0.1"' ;;
+    cloudcli) exec_args=""; extra_env=$'Environment="HOST=127.0.0.1"\nEnvironment="SERVER_PORT=3080"'
+              if [ -x "${USER_HOME}/.local/bin/tinyasr-server" ]; then
+                extra_env+=$'\nEnvironment="VOICE_API_BASE_URL=http://127.0.0.1:8765/v1"\nEnvironment="VOICE_API_KEY=local"\nEnvironment="VOICE_STT_MODEL=tinyasr-en-ru-uk"'
+              fi ;;
     t3code)   exec_args="serve --host 127.0.0.1 --port 3773" ;;
     opencode) exec_args="serve --hostname 127.0.0.1 --port 4096" ;;
     openclaw) exec_args="gateway --bind loopback --port 18789" ;;
@@ -414,7 +423,7 @@ cmd_service() {
   case "$tool_id" in
     orca)     bin_name="orca-ide" ;;
     paseo)    bin_name="paseo" ;;
-    hapi)     bin_name="hapi" ;;
+    cloudcli) bin_name="cloudcli" ;;
     t3code)   bin_name="t3" ;;
     opencode) bin_name="opencode" ;;
     openclaw) bin_name="openclaw" ;;
@@ -477,7 +486,7 @@ cmd_service() {
 cmd_uninstall() {
   local tool_id="${1:-}"
   case "$tool_id" in
-    claude|codex|agy|opencode|omp|command-code|orca|paseo|hapi|t3code|hermes|openclaw|tinyasr|skillshare|rtk) ;;
+    claude|codex|agy|opencode|omp|command-code|orca|paseo|cloudcli|t3code|happy|hermes|openclaw|tinyasr|skillshare|rtk) ;;
     *)
       echo "Unknown tool_id: ${tool_id}" >&2
       exit 1
@@ -497,7 +506,8 @@ cmd_uninstall() {
     opencode)     run_as_user 'npm uninstall -g opencode-ai >/dev/null 2>&1 || true' ;;
     command-code) run_as_user 'npm uninstall -g command-code >/dev/null 2>&1 || true' ;;
     paseo)        run_as_user 'npm uninstall -g @getpaseo/cli >/dev/null 2>&1 || true' ;;
-    hapi)         run_as_user 'npm uninstall -g @twsxtd/hapi >/dev/null 2>&1 || true' ;;
+    cloudcli)     run_as_user 'npm uninstall -g @cloudcli-ai/cloudcli >/dev/null 2>&1 || true' ;;
+    happy)        run_as_user 'npm uninstall -g happy >/dev/null 2>&1 || true' ;;
     openclaw)     run_as_user 'npm uninstall -g openclaw >/dev/null 2>&1 || true; rm -f "$HOME/.local/bin/openclaw"' ;;
     claude)       run_as_user 'rm -f "$HOME/.local/bin/claude"' ;;
     agy)          run_as_user 'rm -f "$HOME/.local/bin/agy"' ;;

@@ -309,17 +309,17 @@ class BootstrapV5Tests(unittest.TestCase):
         self.assertIn('runuser -u "$TARGET_USER" -- env -i', agents_sh)
         self.assertIn("https://astral.sh/uv/install.sh", agents_sh)
         self.assertIn("--guardrails-json", agents_sh)
-        for token in ("omp.sh/install", "command-code@latest", "install-orca-server.sh", "@getpaseo/cli", "@twsxtd/hapi", "tinyasr-openai", "configure_paseo_tinyasr"):
+        for token in ("omp.sh/install", "command-code@latest", "install-orca-server.sh", "@getpaseo/cli", "@cloudcli-ai/cloudcli", "npm install -g happy", "tinyasr-openai", "configure_paseo_tinyasr"):
             self.assertIn(token, agents_sh)
-        for removed in ("agy-swap)", "happy)"):
+        for removed in ("agy-swap)", "hapi)"):
             self.assertNotIn(removed, agents_sh)
 
-        # Behavioral check: build_agent_service_unit binds strictly to loopback for all 4 shells & TinyASR
+        # Behavioral check: build_agent_service_unit binds strictly to loopback for all loopback shells & TinyASR
         unit_fn = agents_sh[agents_sh.index("build_agent_service_unit() {"):agents_sh.index("cmd_service() {")]
         for tid, bpath, expected in (
             ("orca", "/home/alice/.local/bin/orca-ide", "serve --bind 127.0.0.1 --port 6768 --pairing-address 127.0.0.1"),
             ("paseo", "/home/alice/.npm-global/bin/paseo", 'PASEO_LISTEN=127.0.0.1:6767'),
-            ("hapi", "/home/alice/.npm-global/bin/hapi", 'HAPI_LISTEN_HOST=127.0.0.1'),
+            ("cloudcli", "/home/alice/.npm-global/bin/cloudcli", 'SERVER_PORT=3080'),
             ("tinyasr", "/home/alice/.local/bin/tinyasr-server", 'PORT=8765'),
         ):
             ures = bash(f'TARGET_USER=alice USER_GROUP=alice USER_HOME=/home/alice USER_PATH=/usr/bin\n{unit_fn}\nbuild_agent_service_unit {tid} {bpath}\n')
