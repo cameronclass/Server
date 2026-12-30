@@ -527,7 +527,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('--ctorigdstport 8443 -j RETURN', res_v6.stdout)
 
         # 1c) Temp panel UFW sweep deletes only serverup:*-temp rules (including IP-scoped) and preserves user rules
-        panel_block = HARDEN[HARDEN.index('TEMP_PANEL_NUMS=$('):HARDEN.index('if has_profile mail;')]
+        panel_start = HARDEN.index('TEMP_PANEL_NUMS=$(')
+        panel_block = HARDEN[panel_start:HARDEN.index('if has_profile mail;', panel_start)]
         with tempfile.TemporaryDirectory() as tmp:
             ulog = Path(tmp) / 'ufw-panel.log'
             sweep = bash(
