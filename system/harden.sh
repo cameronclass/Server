@@ -142,6 +142,19 @@ has_profile() {
   esac
 }
 
+is_strict_ipv4() {
+  local ip="$1" o1 o2 o3 o4 oct
+  [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  o1="${BASH_REMATCH[1]}"; o2="${BASH_REMATCH[2]}"; o3="${BASH_REMATCH[3]}"; o4="${BASH_REMATCH[4]}"
+  for oct in "$o1" "$o2" "$o3" "$o4"; do
+    if [[ "${#oct}" -gt 1 && "$oct" == 0* ]]; then
+      return 1
+    fi
+    (( 10#$oct >= 0 && 10#$oct <= 255 )) || return 1
+  done
+  return 0
+}
+
 echo "[1/5] Timezone (${SERVER_TZ}) & file descriptor limits..."
 timedatectl set-timezone "$SERVER_TZ" >/dev/null 2>&1 || true
 
@@ -244,18 +257,6 @@ canonical_unit() {
     [[ "$resolved" == /* && "$resolved" == *.service ]] && unit="${resolved##*/}"
   fi
   printf '%s\n' "$unit"
-}
-
-is_strict_ipv4() {
-  local ip="$1" o1 o2 o3 o4
-  [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
-  o1="${BASH_REMATCH[1]}"; o2="${BASH_REMATCH[2]}"; o3="${BASH_REMATCH[3]}"; o4="${BASH_REMATCH[4]}"
-  local oct
-  for oct in "$o1" "$o2" "$o3" "$o4"; do
-    [[ "${#oct}" -gt 1 && "$oct" == 0* ]] && return 1
-    (( 10#$oct >= 0 && 10#$oct <= 255 )) || return 1
-  done
-  return 0
 }
 
 build_docker_user_rules() {
