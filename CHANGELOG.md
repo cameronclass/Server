@@ -2,22 +2,24 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.0.0] - 2026-12-30
+
+### Changed (Breaking — Streamlined Single-Engine Architecture)
+- **Single deploy platform choice (`openship` default, `dokploy`, `coolify`, `caddy`, `none`):** removed all 14 manual DIY Compose stacks (`PostgreSQL`, `Valkey`, `WhoDB`, `Databasus`, `RustFS`, `Beszel`, `Dozzle`, `Cup`, `Stalwart`, `Bulwark`, `Tinyauth`, `Pocket ID`, `wg-easy`, `GOST`, `backup-cli`), `system/routes.sh`, presets (`--preset`), and manual DB/S3/mail/passkey/backup CLI menus. Databases, backups, monitoring, S3, mail, and app templates are managed inside the chosen PaaS platform.
+- **Official self-updating Openship lifecycle (`system/engines.sh`, `cli/engines.py`):** installs Openship via its official SHA256-verified installer (`https://get.openship.io`, `OPENSHIP_NO_LAUNCH=1`) under canonical `HOME=/root` and `OPENSHIP_HOME=/root/.openship`, starts via `openship up --public-url https://<domain> --managed-edge` with `OPENSHIP_BIND_ADDR=127.0.0.1`, safe one-time bootstrap (`openship-admin.env` `chmod 600` written only on initial install), native TTY `openship update` and `openship reset-admin-password`, volume-preserving `openship stop`, root-level `openship --json status` health checks with dynamic `ports.json`, and v4 collision guard.
+- **Instant free HTTPS without Openship Cloud (`*.opsh.io`):** offers free `<IP>.sslip.io` HTTPS out of the box when you do not have a custom domain yet, automatically retries `<IP>.nip.io` on Let's Encrypt rate limits, falls back cleanly to loopback if both are rate-limited, and rejects Cloud-only `*.opsh.io` domains on self-hosted prompts.
+- **Lean `compose.yml`, `.env.example` & CI:** `compose.yml` includes only `stack/caddy.yml` (~20 MB RAM, unpublished `:2019`); `.env.example` trimmed to 7 runtime keys; CI simplified to one fast `validate` job (`shellcheck`, `py_compile`, and full test suite).
+- **CLI flags:** removed `--preset`; added `--domain` (validated pre-mutation, strips `https://`, implies `--role web --engine openship`).
+
+### Added
+- **Day-2 mail ports toggle (`cli/security.py`, `system/harden.sh`):** toggle TCP ports `25/465/587/993/4190` in `Settings -> Security & SSH` for Openship's built-in mail server (`serverup:mail` UFW rules + IPv4/IPv6 `DOCKER-USER` + external firewall guard).
+- **Openship host-SSH sync & bridge allowance:** passes `--host-ssh-port` / `--host-ssh-user` (or `--no-host-control`), re-syncs Openship on Day-2 SSH port changes, and allows Openship's `openship_default` bridge under `SSH_TAILSCALE_ONLY=1`.
+- **Legacy cleanup on upgrade:** `system/docker.sh` disables and removes stale v4 `data-backup.{timer,service}` units; `cli/remote.py` clears stale code folders before uploading tarballs.
+
 ## [4.2.0] - 2026-12-30
 
 ### Added
-- **Brownfield / dirty-server pre-flight (`cli/preflight.py`):** read-only inspection before mutations (OS check, `dpkg --audit`, Podman guard, busy ports, host web proxies, non-serverup Docker external bindings via `DOCKER_USER_EXTRA_PORTS`, competing firewalls via `firewall_mode="external"`, Docker Swarm, Btrfs/LXC swap safety, custom SSH `Match`/`AllowUsers` guard, and `apt-get -o DPkg::Lock::Timeout=120`).
-- **Multi-engine deploy (`cli/engines.py`, `system/engines.sh`, `stack/caddy.yml`):** `Openship` (default), `Caddy + Docker`, `Dokploy`, `Coolify`, and `Clean Docker (none)` with zero-data-loss engine switching, automatic rollback on port/startup errors, per-engine `doctor` checks, and a bounded 20-minute auto-expiring bootstrap window for Dokploy/Coolify panels.
-- **Fast Start (`lean`) default & granular monitoring:** interactive web onboarding defaults to just the chosen deploy engine while keeping PostgreSQL, Valkey, WhoDB, Databasus, RustFS, Beszel, Dozzle, Cup, Stalwart mail, encrypted backups, WireGuard, GOST proxy, and Tailscale strictly optional. Legacy presets (`lite`, `standard`/`app`, `maximum`/`full`, `docker-only`/`base`) remain fully supported.
-- **Strictly opt-in `Tailscale Serve` (`cli/tailscale.py`):** tailnet-only `*.ts.net` HTTPS publishing (`--https=<local_port>`, never `443`, never `funnel`, never `reset`) for loopback panels and 24/7 AI services, disabled by default.
-- **Day-2 Security & SSH menu (`cli/security.py`):** switch IPS (`Fail2Ban` <-> `CrowdSec`) with live unit reconciliation, safely change SSH port with dual-port verification and UFW port retirement, and toggle SSH MOTD.
-- **PC Fleet parity (`cli/remote.py`):** onboard VPS hosts with local `~/.ssh/id_ed25519` (auto-created if missing), GitHub keys, or password mode; custom initial login user and target SSH port; add existing VPS hosts; remote `status`, `doctor`, `update`, `tunnel`, `edit`, `panel`, `ssh`, and `ship`.
-- **Versioned packaging & automatic CI:** `install.sh --version <tag>`, `serverup update --to <ref>` (root-free on PC installs, backup-and-swap rollback for non-git installs), split push/PR CI workflow (`fast-checks` + `docker-runtime`), and `CONTRIBUTING.md`.
-
-### Fixed
-- Scoped `run_docker_hygiene` strictly to `--filter label=com.docker.compose.project=serverup` so pre-existing user containers are never pruned.
-- Relaxed `${SERVER_DOMAIN:?...}` to `${SERVER_DOMAIN:-localhost}` across included Compose stack files so domainless setups work without interpolation errors.
-- Preserved custom `TZ`, secrets, `ips_engine`, `projects_dir`, `ai_tools`, and legacy local-first `DATA_DIR` on re-onboarding.
-- Added `docker_gwbridge` and `tailscale0` `DOCKER-USER` exceptions and `br-coolify` SSH allowance for Coolify + Tailscale-only hosts.
+- Brownfield / dirty-server pre-flight (`cli/preflight.py`), multi-engine deploy switching (`openship`, `caddy`, `dokploy`, `coolify`, `none`) with rollback & 20-minute persistent systemd bootstrap window, strictly opt-in `Tailscale Serve` (`cli/tailscale.py`), Day-2 Security & SSH menu (`cli/security.py`), PC Fleet parity (`cli/remote.py`), and versioned packaging (`install.sh --version`, `serverup update --to`).
 
 ## [4.1.0] - 2026-12-29
 

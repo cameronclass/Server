@@ -15,77 +15,26 @@ permissions:
   contents: read
 
 jobs:
-  fast-checks:
+  validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      run_docker: ${{ steps.scope.outputs.run_docker }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Determine whether Docker runtime tests are required
-        id: scope
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "run_docker=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          changed=$(git diff --name-only "origin/${BASE_REF}...HEAD")
-          if grep -Eq '^(compose\.yml|\.env\.example|stack/|system/|\.github/workflows/check\.yml|tests/test_(backup|runtime)\.py)' <<< "$changed"; then
-            echo "run_docker=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run_docker=false" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Install host check tools
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=120 update
-          sudo apt-get -o DPkg::Lock::Timeout=120 install -y shellcheck openssh-server age apache2-utils
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y shellcheck openssh-server
           sudo mkdir -p /run/sshd
 
       - name: Check shell and Python syntax
         run: |
-          shellcheck --severity=warning install.sh system/*.sh stack/backup/*.sh
-          python3 -m py_compile cli/*.py stack/backup/backup-failure.py tests/*.py
+          shellcheck --severity=warning install.sh system/*.sh
+          python3 -m py_compile cli/*.py tests/*.py
 
-      - name: Run unit, preflight, compose, bootstrap, service and notification tests
+      - name: Run full test suite
         run: |
           for test_file in tests/test_*.py; do
-            case "$(basename "$test_file")" in
-              test_backup.py|test_runtime.py) continue ;;
-            esac
             echo "=== Running ${test_file} ==="
             python3 -B -m unittest discover -s tests -p "$(basename "$test_file")" -v
           done
-
-  docker-runtime:
-    needs: fast-checks
-    if: needs.fast-checks.outputs.run_docker == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install runtime test prerequisites
-        run: |
-          sudo apt-get -o DPkg::Lock::Timeout=120 update
-          sudo apt-get -o DPkg::Lock::Timeout=120 install -y age
-
-      - name: Build custom runtime images
-        run: |
-          COMPOSE_PROFILES=backup-cli,proxy,mail \
-            docker compose --env-file .env.example -p server-check build --pull --no-cache backup proxy stalwart
-
-      - name: Verify backup and isolated PG18/Valkey9 recovery
-        env:
-          TEST_BACKUP_IMAGE: server-check-backup:latest
-        run: python3 -B tests/test_backup.py -v
-
-      - name: Verify proxy authentication and Stalwart v1.3 health
-        env:
-          TEST_PROXY_IMAGE: server-check-proxy:latest
-        run: python3 -B tests/test_runtime.py -v

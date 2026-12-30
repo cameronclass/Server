@@ -1,4 +1,4 @@
-"""Declarative catalog of server roles, web presets/modules, and extensible 4-layer AI tools."""
+"""Declarative catalog of server roles, single deploy engines, and 4-layer AI tools."""
 
 from __future__ import annotations
 
@@ -24,6 +24,16 @@ def is_valid_host(value: str) -> bool:
     return bool(value and not any(c.isspace() for c in value) and not value.startswith("-") and re.fullmatch(r"[A-Za-z0-9._:-]{2,253}", value))
 
 
+def normalize_domain(value: str) -> str:
+    """Strip optional http(s):// scheme, trailing slash, and surrounding whitespace."""
+    raw = value.strip()
+    if raw.lower().startswith("https://"):
+        raw = raw[8:]
+    elif raw.lower().startswith("http://"):
+        raw = raw[7:]
+    return raw.rstrip("/").strip().lower()
+
+
 def is_valid_domain(value: str) -> bool:
     return bool(value and value != "example.com" and len(value) <= 253 and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z]{2,}", value))
 
@@ -31,6 +41,12 @@ def is_valid_domain(value: str) -> bool:
 def is_temp_domain(value: str) -> bool:
     low = value.lower().strip()
     return low.endswith(".sslip.io") or low.endswith(".nip.io")
+
+
+def is_opsh_cloud_domain(value: str) -> bool:
+    """Return True for Openship Cloud-only *.opsh.io domains (not usable on standalone VPS)."""
+    low = normalize_domain(value)
+    return low == "opsh.io" or low.endswith(".opsh.io")
 
 
 def is_valid_github_user(value: str) -> bool:
@@ -103,16 +119,6 @@ def is_valid_git_ref(value: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}", ref))
 
 
-def is_valid_pg_ident(value: str) -> bool:
-    return 1 <= len(value) <= 63 and bool(re.fullmatch(r"[a-z_][a-z0-9_]*", value))
-
-
-def is_valid_bucket(value: str) -> bool:
-    if not (3 <= len(value) <= 63) or ".." in value or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", value):
-        return False
-    return bool(re.fullmatch(r"[a-z0-9][a-z0-9.-]*[a-z0-9]", value))
-
-
 def is_valid_ssh_pubkey(value: str) -> bool:
     line = value.strip()
     if not line or "\n" in line or "\r" in line:
@@ -155,12 +161,12 @@ def ip_to_sslip(ip: str, suffix: str = "sslip.io") -> str:
 
 SERVER_ROLES: tuple[str, ...] = ("security", "web", "agents", "full")
 
-DEPLOY_ENGINES: tuple[str, ...] = ("openship", "caddy", "dokploy", "coolify", "none")
+DEPLOY_ENGINES: tuple[str, ...] = ("openship", "dokploy", "coolify", "caddy", "none")
 
 
 @dataclass(frozen=True)
 class EngineSpec:
-    """Metadata for a mutually exclusive website deploy engine."""
+    """Metadata for a mutually exclusive hosting deploy engine."""
 
     id: str
     title_en: str
@@ -175,13 +181,31 @@ class EngineSpec:
 ENGINE_SPECS: tuple[EngineSpec, ...] = (
     EngineSpec(
         id="openship",
-        title_en="Openship (recommended default)",
-        title_ru="Openship (по умолчанию, рекомендую)",
-        hint_en="Web dashboard + automatic HTTPS + works with all optional serverup panels.",
-        hint_ru="Удобная панель деплоя с HTTPS, работает со всеми доп. модулями serverup.",
+        title_en="Openship (recommended default — apps, DBs, mail, backups)",
+        title_ru="Openship (по умолчанию — сайты, базы, почта, бэкапы)",
+        hint_en="Official self-updating dashboard with HTTPS, databases, built-in mail, backups & MCP.",
+        hint_ru="Официальная панель с автообновлением: HTTPS, базы данных, почта, бэкапы и шаблоны в одном окне.",
         min_ram_mb=1500,
         panel_port=3001,
-        compose_profile="openship",
+        compose_profile="",
+    ),
+    EngineSpec(
+        id="dokploy",
+        title_en="Dokploy (Docker Swarm + Traefik, 2 GB+ RAM)",
+        title_ru="Dokploy (популярный PaaS с Traefik, от 2 ГБ памяти)",
+        hint_en="Open-source Heroku/Vercel alternative with Git deploy, databases & app templates.",
+        hint_ru="Популярная панель деплоя из Git, баз и шаблонов (порт 3000 закрыт снаружи по умолчанию).",
+        min_ram_mb=1800,
+        panel_port=3000,
+    ),
+    EngineSpec(
+        id="coolify",
+        title_en="Coolify (full self-hosted PaaS, 4 GB+ RAM)",
+        title_ru="Coolify (мощный self-hosted PaaS, от 4 ГБ памяти)",
+        hint_en="Feature-rich PaaS with preview deploys, DB backups & multi-server management.",
+        hint_ru="Мощный аналог Vercel/Heroku (порт 8000 закрыт снаружи по умолчанию; лучше от 4 ГБ RAM).",
+        min_ram_mb=3200,
+        panel_port=8000,
     ),
     EngineSpec(
         id="caddy",
@@ -192,24 +216,6 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         min_ram_mb=512,
         panel_port=0,
         compose_profile="caddy",
-    ),
-    EngineSpec(
-        id="dokploy",
-        title_en="Dokploy (Docker Swarm + Traefik, 2 GB+ RAM)",
-        title_ru="Dokploy (популярный PaaS с Traefik, от 2 ГБ памяти)",
-        hint_en="Open-source Heroku/Vercel alternative with Git deploy, databases & templates.",
-        hint_ru="Популярная панель деплоя из Git с готовыми шаблонами (порт 3000 закрыт снаружи по умолчанию).",
-        min_ram_mb=1800,
-        panel_port=3000,
-    ),
-    EngineSpec(
-        id="coolify",
-        title_en="Coolify (full self-hosted PaaS, 4 GB+ RAM)",
-        title_ru="Coolify (мощный self-hosted PaaS, от 4 ГБ памяти)",
-        hint_en="Feature-rich platform with preview deploys, DB backups & multi-server support.",
-        hint_ru="Мощный аналог Vercel/Heroku (порт 8000 закрыт снаружи по умолчанию; лучше от 4 ГБ RAM).",
-        min_ram_mb=3200,
-        panel_port=8000,
     ),
     EngineSpec(
         id="none",
@@ -223,56 +229,6 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
 )
 
 ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {e.id: e for e in ENGINE_SPECS}
-
-WEB_PRESETS: dict[str, list[str]] = {
-    "lean": ["openship"],
-    "standard": ["openship", "sso", "postgres", "valkey", "whodb", "databasus", "rustfs", "monitoring"],
-    "lite": ["openship", "sso", "postgres", "valkey", "whodb", "monitoring"],
-    "maximum": ["openship", "sso", "postgres", "valkey", "whodb", "databasus", "rustfs", "monitoring", "mail", "backup-cli"],
-    "docker-only": [],
-}
-
-PRESET_ALIASES: dict[str, str] = {
-    "app": "standard",
-    "base": "docker-only",
-    "full": "maximum",
-}
-
-# Backward-compatible preset map (includes canonical v4 names + legacy v3 CLI aliases)
-PRESETS: dict[str, list[str]] = {
-    **WEB_PRESETS,
-    **{alias: list(WEB_PRESETS[target]) for alias, target in PRESET_ALIASES.items()},
-}
-
-DOMAIN_REQUIRED_PROFILES: frozenset[str] = frozenset({
-    "openship", "caddy", "sso", "passkeys", "whodb", "databasus", "rustfs", "monitoring", "beszel", "dozzle", "cup", "mail",
-})
-
-TINYAUTH_PROTECTED_PROFILES: frozenset[str] = frozenset({
-    "whodb", "databasus", "rustfs", "monitoring", "beszel", "dozzle", "cup", "wg-easy",
-})
-
-# Benefit-first labels: plain purpose first, tool name in parentheses.
-ALL_MODULES: list[tuple[str, str, str]] = [
-    ("openship", "Deploy websites & apps with HTTPS (Openship)", "Запуск сайтов и приложений с HTTPS (Openship)"),
-    ("caddy", "Ultra-light HTTPS reverse proxy (Caddy)", "Лёгкий HTTPS-прокси для Docker (Caddy)"),
-    ("sso", "Shared password lock for admin panels (Tinyauth)", "Общий пароль на все админки (Tinyauth)"),
-    ("passkeys", "Sign in with FaceID / TouchID (Pocket ID)", "Вход по FaceID / TouchID (Pocket ID)"),
-    ("postgres", "Shared database (PostgreSQL 18)", "База данных для проектов (PostgreSQL 18)"),
-    ("valkey", "Fast in-memory cache (Valkey 9)", "Быстрый кэш в памяти (Valkey 9)"),
-    ("whodb", "View & edit databases in browser (WhoDB)", "Просмотр баз данных в браузере (WhoDB)"),
-    ("databasus", "Scheduled database backups in browser (Databasus)", "Резервные копии баз в браузере (Databasus)"),
-    ("rustfs", "File & image storage S3 (RustFS)", "Хранилище файлов и картинок S3 (RustFS)"),
-    ("monitoring", "All monitoring tools (Beszel, Dozzle, Cup)", "Весь мониторинг разом (Beszel, Dozzle, Cup)"),
-    ("beszel", "Server CPU/RAM charts only (Beszel)", "Только графики нагрузки (Beszel)"),
-    ("dozzle", "Live container logs only (Dozzle)", "Только живые логи контейнеров (Dozzle)"),
-    ("cup", "Docker image update checker (Cup)", "Проверка обновлений контейнеров (Cup)"),
-    ("beszel-agent", "Host metrics collector (Beszel Agent)", "Сбор метрик сервера (Beszel Agent)"),
-    ("mail", "Your own email on your domain (Stalwart, Bulwark)", "Своя почта на вашем домене (Stalwart, Bulwark)"),
-    ("backup-cli", "Nightly encrypted offsite backups (age)", "Ночные шифрованные бэкапы (age)"),
-    ("wg-easy", "Personal WireGuard VPN (wg-easy)", "Личный VPN WireGuard (wg-easy)"),
-    ("proxy", "Private SOCKS5 / HTTP proxy (GOST v3)", "Личный прокси SOCKS5 / HTTP (GOST v3)"),
-]
 
 
 @dataclass(frozen=True)
@@ -443,24 +399,6 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
 )
 
 AI_TOOLS_BY_ID: dict[str, ToolSpec] = {tool.id: tool for tool in AI_TOOLS}
-
-
-def resolve_preset_name(name: str) -> str:
-    return PRESET_ALIASES.get(name, name)
-
-
-def resolve_preset_profiles(preset: str, deploy_engine: str = "openship") -> list[str]:
-    """Resolve preset profile list adapted to the chosen deploy engine (openship/caddy/dokploy/coolify/none)."""
-    canon = resolve_preset_name(preset)
-    base = list(PRESETS.get(canon, []))
-    out = [p for p in base if p not in ("openship", "caddy")]
-    if deploy_engine == "openship" and canon != "docker-only":
-        out.insert(0, "openship")
-    elif deploy_engine == "caddy" and canon != "docker-only":
-        out.insert(0, "caddy")
-    elif deploy_engine in ("dokploy", "coolify", "none"):
-        out = [p for p in out if p not in ("sso", "passkeys")]
-    return list(dict.fromkeys(out))
 
 
 def get_engine(engine_id: str) -> EngineSpec | None:

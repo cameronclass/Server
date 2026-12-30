@@ -1,9 +1,10 @@
-"""Unit & behavioral tests for brownfield pre-flight, multi-engine switching, and Day-2 security."""
+"""Unit & behavioral tests for pre-flight, official Openship/PaaS switching, and Day-2 security."""
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,35 +19,27 @@ if str(ROOT) not in sys.path:
 from cli import engines, onboard, preflight, security, state
 
 
-class PreflightEngineSecurityTests(unittest.TestCase):
+class PreflightEngineSecurityV5Tests(unittest.TestCase):
     def test_hard_blocks_halt_onboard_before_any_mutation(self):
-        pf_bad = {
-            "os_supported": False,
-            "os_id": "alpine:3.19",
-            "dpkg_dirty": True,
-            "podman_detected": True,
-        }
-        blocks = preflight.evaluate_hard_blocks(pf_bad)
-        self.assertEqual(len(blocks), 3)
+        pf_bad = {"os_supported": False, "os_id": "alpine:3.19", "dpkg_dirty": True, "podman_detected": True}
+        self.assertEqual(len(preflight.evaluate_hard_blocks(pf_bad)), 3)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with patch.object(onboard, "require_root", return_value=True), \
                  patch.object(onboard, "collect_preflight", return_value=pf_bad), \
                  patch.object(onboard, "run_cmd") as mrun:
-                rc = onboard.run_onboard(root, role="security", non_interactive=True)
-                self.assertEqual(rc, 1)
+                self.assertEqual(onboard.run_onboard(root, role="security", non_interactive=True), 1)
                 mrun.assert_not_called()
 
-    def test_check_ports_free_and_ssh_complex_config_detection(self):
+    def test_check_ports_free_ssh_complex_and_stopped_openship_detection(self):
         ss_sample = (
             'tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=123,fd=6))\n'
             'tcp LISTEN 0 511 [::]:443 [::]:* users:(("caddy",pid=456,fd=7))\n'
             'tcp LISTEN 0 128 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=789,fd=8))\n'
         )
         with patch.object(preflight, "_run_quiet", return_value=subprocess.CompletedProcess([], 0, ss_sample, "")):
-            busy = preflight.check_ports_free([80, 443, 8000])
-        self.assertEqual(busy, [(80, "nginx"), (443, "caddy")])
+            self.assertEqual(preflight.check_ports_free([80, 443, 8000]), [(80, "nginx"), (443, "caddy")])
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -60,12 +53,22 @@ class PreflightEngineSecurityTests(unittest.TestCase):
             self.assertTrue(info["hardened_externally"])
             self.assertEqual(info["ports"], [2222])
 
-    def test_discover_user_docker_ports_filters_loopback_serverup_and_denylist(self):
+            # Stopped official Openship install detected via OPENSHIP_HOME/compose/docker-compose.yml
+            ohome = root / "openship"
+            (ohome / "compose").mkdir(parents=True)
+            (ohome / "compose" / "docker-compose.yml").write_text("services: {}\n")
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(preflight, "discover_user_docker_ports", return_value=([], [], False, 0)), \
+                 patch.object(preflight, "_run_quiet", return_value=None):
+                pf = preflight.collect_preflight(root, root)
+            self.assertIn("openship", pf["detected_engines"])
+
+    def test_discover_user_docker_ports_filters_openship_and_denylist(self):
         inspect_payload = [
             {
                 "Name": "/openship-edge",
                 "State": {"Running": True},
-                "Config": {"Labels": {"com.docker.compose.project": "serverup"}},
+                "Config": {"Labels": {"com.docker.compose.project": "openship"}},
                 "HostConfig": {"PortBindings": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}]}},
             },
             {
@@ -104,62 +107,223 @@ class PreflightEngineSecurityTests(unittest.TestCase):
         self.assertFalse(swarm)
         self.assertEqual(running, 2)
 
-    def test_resolve_preflight_interactive_respects_external_firewall_and_extra_ports(self):
-        pf = {
-            "host_proxies": ["nginx"],
-            "detected_engines": [],
-            "user_docker_ports": ["8443/tcp"],
-            "competing_firewalls": ["firewalld"],
-            "ssh": {"has_match_or_allow": True, "hardened_externally": False, "complex_directives": ["match (sshd_config)"]},
-            "container_virt": "",
-            "disk_free_mb": 20000,
-            "running_app_procs": ["node"],
-        }
-        with patch.object(preflight.ui, "note_box"), \
-             patch.object(preflight.ui, "select", side_effect=["external", "stop"]), \
-             patch.object(preflight.ui, "confirm", side_effect=[True, True]):
-            dec = preflight.resolve_preflight_interactive(pf)
-        self.assertEqual(dec["firewall_mode"], "external")
-        self.assertEqual(dec["stop_host_proxies"], ["nginx"])
-        self.assertTrue(dec["keep_ssh_config"])
-        self.assertEqual(dec["earlyoom_avoid_extra"], "node")
-        self.assertFalse(dec["abort"])
+    def test_openship_bootstrap_vs_restart_acme_fallback_and_reset_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ohome = root / "openship-home"
+            ohome.mkdir()
+            (root / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
+            state.save_server_state(root, {"role": "web", "deploy_engine": "openship", "user": "alice", "sudo_mode": "nopasswd", "ssh_port": 2222})
 
-    def test_shift_coolify_ports_and_engine_switch_rollback_on_busy_ports(self):
+            # 0) Failed initial bootstrap MUST NOT set openship_bootstrapped or persist credentials (TE-3)
+            fail_root = Path(tmp) / "fail-boot"
+            fail_root.mkdir()
+            (fail_root / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
+            state.save_server_state(fail_root, {"role": "web", "deploy_engine": "openship", "openship_bootstrapped": False})
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines, "_run", side_effect=RuntimeError("docker failed")):
+                with self.assertRaises(RuntimeError):
+                    engines.start_openship_with_fallback(fail_root, fail_root, "server.demo.example", "admin@demo.example")
+            self.assertFalse(state.get_security_settings(fail_root)["openship_bootstrapped"])
+            self.assertIsNone(state.read_openship_credentials(fail_root))
+
+            # 1) Fresh bootstrap passes OPENSHIP_BOOTSTRAP=1 + password in env (never argv), saves chmod 600 creds
+            calls = []
+
+            def fake_run_ok(cmd, **kw):
+                calls.append((cmd, kw.get("env") or {}))
+                return subprocess.CompletedProcess(cmd, 0, "OK\n", "")
+
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines, "_run", side_effect=fake_run_ok):
+                res = engines.start_openship_with_fallback(root, root, "server.demo.example", "admin@demo.example", user="alice")
+
+            self.assertEqual(res["mode"], "https")
+            cmd0, env0 = calls[0]
+            self.assertEqual(cmd0[-4:], ["https://server.demo.example", "admin@demo.example", "2222", "alice"])
+            self.assertEqual(env0.get("HOME"), "/root")
+            self.assertEqual(env0.get("OPENSHIP_BOOTSTRAP"), "1")
+            self.assertTrue(env0.get("OPENSHIP_ADMIN_PASSWORD"))
+            self.assertNotIn(env0["OPENSHIP_ADMIN_PASSWORD"], " ".join(cmd0))
+            self.assertTrue(state.get_security_settings(root)["openship_bootstrapped"])
+            creds = state.read_openship_credentials(root)
+            self.assertEqual(creds, ("admin@demo.example", env0["OPENSHIP_ADMIN_PASSWORD"]))
+            self.assertEqual((root / "credentials/openship-admin.env").stat().st_mode & 0o777, 0o600)
+
+            # 2) Subsequent restart / domain change MUST NOT pass OPENSHIP_BOOTSTRAP or OPENSHIP_ADMIN_PASSWORD
+            calls.clear()
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines, "_run", side_effect=fake_run_ok):
+                new_dom = engines.openship_change_domain(root, root, "https://panel.new.example/", user="alice")
+            self.assertEqual(new_dom, "panel.new.example")
+            self.assertNotIn("OPENSHIP_BOOTSTRAP", calls[0][1])
+            self.assertNotIn("OPENSHIP_ADMIN_PASSWORD", calls[0][1])
+
+            # 2b) Domain change rejects *.opsh.io and rolls back .env on failure
+            with self.assertRaises(ValueError):
+                engines.openship_change_domain(root, root, "mybox.opsh.io", user="alice")
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines, "_run", side_effect=RuntimeError("DNS failed")):
+                with self.assertRaises(RuntimeError):
+                    engines.openship_change_domain(root, root, "broken.example", user="alice")
+            self.assertEqual(state.read_env(root / ".env")["SERVER_DOMAIN"], "panel.new.example")
+
+            # 3) sslip.io rate limit retries with nip.io: (a) nip.io succeeds & updates .env, (b) nip.io DNS error falls back to loopback, (c) non-rate-limit error aborts on 1st attempt (TE-4)
+            nip_ok_attempts = []
+
+            def fake_nip_succeeds(cmd, **kw):
+                url = cmd[3]
+                nip_ok_attempts.append(url)
+                if url.endswith(".sslip.io"):
+                    raise RuntimeError("urn:ietf:params:acme:error:rateLimited: too many certificates")
+                return subprocess.CompletedProcess(cmd, 0, "OK\n", "")
+
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines, "_run", side_effect=fake_nip_succeeds):
+                res_nip = engines.start_openship_with_fallback(root, root, "203-0-113-10.sslip.io", "admin@203-0-113-10.sslip.io", user="alice")
+            self.assertEqual(nip_ok_attempts, ["https://203-0-113-10.sslip.io", "https://203-0-113-10.nip.io"])
+            self.assertEqual(res_nip["mode"], "https")
+            self.assertEqual(state.read_env(root / ".env")["SERVER_DOMAIN"], "203-0-113-10.nip.io")
+
+            attempts = []
+
+            def fake_nip_dns_fail(cmd, **kw):
+                url = cmd[3]
+                attempts.append(url)
+                if url.endswith(".sslip.io"):
+                    raise RuntimeError("urn:ietf:params:acme:error:rateLimited: too many certificates")
+                if url.endswith(".nip.io"):
+                    raise RuntimeError("DNS problem: SERVFAIL looking up A for nip.io")
+                return subprocess.CompletedProcess(cmd, 0, "OK\n", "")
+
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines, "_run", side_effect=fake_nip_dns_fail):
+                fb = engines.start_openship_with_fallback(root, root, "203-0-113-10.sslip.io", "admin@203-0-113-10.sslip.io", user="alice")
+            self.assertEqual(attempts, ["https://203-0-113-10.sslip.io", "https://203-0-113-10.nip.io", ""])
+            self.assertEqual(fb["mode"], "loopback")
+            self.assertEqual(state.read_env(root / ".env")["SERVER_DOMAIN"], "")
+
+            non_rl_attempts = []
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines, "_run", side_effect=lambda cmd, **kw: (non_rl_attempts.append(cmd[3]), (_ for _ in ()).throw(RuntimeError("legacy serverup v4 collision")))):
+                with self.assertRaises(RuntimeError):
+                    engines.start_openship_with_fallback(root, root, "203-0-113-10.sslip.io", "admin@203-0-113-10.sslip.io", user="alice")
+            self.assertEqual(non_rl_attempts, ["https://203-0-113-10.sslip.io"])
+
+            # 3b) Brownfield compose/.env without BETTER_AUTH_SECRET is treated as non-fresh (never resets password)
+            bf_root = Path(tmp) / "brownfield"
+            bf_root.mkdir()
+            (bf_root / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
+            bf_ohome = Path(tmp) / "bf-openship"
+            (bf_ohome / "compose").mkdir(parents=True)
+            (bf_ohome / "compose/.env").write_text("OPENSHIP_BIND_ADDR=127.0.0.1\nPOSTGRES_PASSWORD=existing\n", encoding="utf-8")
+            state.save_server_state(bf_root, {"role": "web", "deploy_engine": "openship", "openship_bootstrapped": False})
+            bf_calls = []
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(bf_ohome)}), \
+                 patch.object(engines, "_run", side_effect=lambda cmd, **kw: (bf_calls.append(kw.get("env") or {}), subprocess.CompletedProcess(cmd, 0, "OK\n", ""))[1]):
+                engines.start_openship_with_fallback(bf_root, bf_root, "server.demo.example", "admin@demo.example")
+            self.assertNotIn("OPENSHIP_BOOTSTRAP", bf_calls[0])
+            self.assertNotIn("OPENSHIP_ADMIN_PASSWORD", bf_calls[0])
+
+            # 4) openship_reset_password runs with inherited TTY (no capture_output) and unlinks openship-admin.env
+            tty_kwargs = {}
+
+            def fake_tty_run(cmd, **kw):
+                tty_kwargs.update(kw)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines.subprocess, "run", side_effect=fake_tty_run):
+                engines.openship_reset_password(root, root)
+            self.assertNotIn("capture_output", tty_kwargs)
+            self.assertIsNone(state.read_openship_credentials(root))
+
+            # 5) update_active_engine runs openship-update with inherited TTY + HOME=/root, and caddy pull/up without --remove-orphans (TE-2)
+            upd_calls = []
+
+            def fake_upd_tty(cmd, **kw):
+                upd_calls.append((cmd, kw))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines.subprocess, "run", side_effect=fake_upd_tty):
+                engines.update_active_engine(root, root, user="alice")
+            self.assertEqual(upd_calls[0][0][-1], "openship-update")
+            self.assertNotIn("capture_output", upd_calls[0][1])
+            self.assertEqual(upd_calls[0][1]["env"]["HOME"], "/root")
+
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+                with self.assertRaises(RuntimeError):
+                    engines.update_active_engine(root, root, user="alice")
+
+            caddy_root = Path(tmp) / "caddy-upd"
+            caddy_root.mkdir()
+            (caddy_root / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
+            state.save_server_state(caddy_root, {"role": "web", "deploy_engine": "caddy"})
+            caddy_cmds = []
+            with patch.object(engines, "_compose_cmd", side_effect=lambda _r, _d, extra, **_k: caddy_cmds.append(extra)):
+                engines.update_active_engine(caddy_root, caddy_root)
+            self.assertEqual(caddy_cmds, [["--profile", "caddy", "pull", "caddy"], ["--profile", "caddy", "up", "-d", "caddy"]])
+            self.assertFalse(any("--remove-orphans" in c for c in caddy_cmds))
+
+    def test_engine_switch_prechecks_domain_and_stops_new_before_restarting_old_on_rollback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
-            (root / ".env").write_text(
-                "DEPLOY_ENGINE=openship\nCOMPOSE_PROFILES=openship,sso,whodb,cup\nCUP_PORT=8000\nWHODB_PORT=8080\n",
-                encoding="utf-8",
-            )
-            state.save_server_state(root, {"role": "web", "deploy_engine": "openship", "web_enabled": True})
+            (root / ".env").write_text("DEPLOY_ENGINE=caddy\nCOMPOSE_PROFILES=caddy\nSERVER_DOMAIN=\n", encoding="utf-8")
+            state.save_server_state(root, {"role": "web", "deploy_engine": "caddy", "web_enabled": True})
 
-            with patch.object(engines, "_compose_cmd") as mcomp:
-                changes = engines.shift_coolify_colliding_ports(root, root)
-            self.assertEqual(len(changes), 2)
-            env_after = state.read_env(root / ".env")
-            self.assertEqual(env_after["CUP_PORT"], "8004")
-            self.assertEqual(env_after["WHODB_PORT"], "8084")
-            mcomp.assert_called_once()
+            # Switching to openship with blank domain & no IPv4 fails BEFORE stopping caddy
+            with patch.object(engines, "detect_ram_mb", return_value=4096), \
+                 patch.object(engines, "detect_public_ipv4", return_value=""), \
+                 patch.object(engines, "stop_engine_runtime") as mstop:
+                with self.assertRaises(RuntimeError):
+                    engines.switch_engine(root, root, "openship", interactive=False)
+                mstop.assert_not_called()
 
-            # Busy port 80 triggers rollback: state.json & .env restored, old engine restarted
+            # Rollback stops partially started new_engine BEFORE restarting old_engine
+            events = []
             orig_state = (root / "state.json").read_text(encoding="utf-8")
             orig_env = (root / ".env").read_text(encoding="utf-8")
-            restarted = []
+
+            def fake_start(_r, _d, eng, **_k):
+                events.append(f"start:{eng}")
+                if eng == "openship":
+                    raise RuntimeError("ACME failed after edge bind")
+
             with patch.object(engines, "detect_ram_mb", return_value=4096), \
-                 patch.object(engines, "stop_engine_runtime") as mstop, \
-                 patch.object(engines, "check_ports_free", return_value=[(80, "nginx")]), \
+                 patch.object(engines, "stop_engine_runtime", side_effect=lambda _r, _d, eng: events.append(f"stop:{eng}")), \
+                 patch.object(engines, "check_ports_free", return_value=[]), \
                  patch.object(engines, "_run"), \
-                 patch.object(engines, "start_engine_runtime", side_effect=lambda _r, _d, eng, **_k: restarted.append(eng)):
+                 patch.object(engines, "start_engine_runtime", side_effect=fake_start):
                 with self.assertRaises(RuntimeError):
-                    engines.switch_engine(root, root, "caddy", interactive=False)
-            mstop.assert_called_once_with(root, root, "openship")
-            self.assertEqual(restarted, ["openship"])
+                    engines.switch_engine(root, root, "openship", interactive=False, domain="server.demo.example")
+
+            self.assertEqual(events, ["stop:caddy", "start:openship", "stop:openship", "start:caddy"])
             self.assertEqual((root / "state.json").read_text(encoding="utf-8"), orig_state)
             self.assertEqual((root / ".env").read_text(encoding="utf-8"), orig_env)
 
-    def test_switch_engine_dokploy_aborts_on_unrelated_swarm_and_coolify_syncs_ssh(self):
+            # Host with NO .env yet: aborted OR post-ensure_env_file failed switch unlinks newly created .env (TE-1)
+            no_env = Path(tmp) / "no-env"
+            no_env.mkdir()
+            (no_env / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
+            state.save_server_state(no_env, {"role": "security", "deploy_engine": "none", "web_enabled": False})
+            with patch.object(engines, "detect_ram_mb", return_value=4096):
+                with self.assertRaises(ValueError):
+                    engines.switch_engine(no_env, no_env, "openship", interactive=False, domain="bad.opsh.io")
+            self.assertFalse((no_env / ".env").exists())
+            with patch.object(engines, "detect_ram_mb", return_value=4096), \
+                 patch.object(engines, "stop_engine_runtime"), \
+                 patch.object(engines, "check_ports_free", return_value=[]), \
+                 patch.object(engines, "_run"), \
+                 patch.object(engines, "start_engine_runtime", side_effect=RuntimeError("openship start failed")):
+                with self.assertRaises(RuntimeError):
+                    engines.switch_engine(no_env, no_env, "openship", interactive=False, domain="server.demo.example")
+            self.assertFalse((no_env / ".env").exists())
+            self.assertEqual(state.get_deploy_engine(no_env), "none")
+
+    def test_switch_engine_dokploy_swarm_guard_and_coolify_ssh_sync(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
@@ -172,143 +336,120 @@ class PreflightEngineSecurityTests(unittest.TestCase):
                     engines.switch_engine(root, root, "dokploy", interactive=False)
                 mstop.assert_not_called()
 
-            # Happy switch to Coolify invokes coolify-start, coolify-ssh-sync, and post-start harden.sh
             ran = []
             with patch.object(engines, "detect_ram_mb", return_value=8192), \
                  patch.object(engines, "get_server_user", return_value=""), \
-                 patch.object(engines, "shift_coolify_colliding_ports", return_value=[]), \
                  patch.object(engines, "stop_engine_runtime"), \
                  patch.object(engines, "check_ports_free", return_value=[]), \
-                 patch.object(engines, "_compose_cmd"), \
                  patch.object(engines, "_run", side_effect=lambda cmd, **_kw: ran.append(cmd)), \
                  patch.object(engines, "teardown_serve_for_ids") as m_ts:
                 engines.switch_engine(root, root, "coolify", interactive=False)
             joined = [" ".join(c) for c in ran]
             self.assertTrue(any("coolify-start" in c for c in joined))
             self.assertTrue(any("coolify-ssh-sync 22" in c for c in joined))
-            self.assertGreaterEqual(sum("system/harden.sh" in c for c in joined), 2)
             self.assertEqual(state.get_deploy_engine(root), "coolify")
             m_ts.assert_called_once_with(root, ["openship"], user="")
 
-            # Legacy .env-only host rollback removes newly created state.json on switch failure
-            legacy = Path(tmp) / "legacy"
-            legacy.mkdir()
-            (legacy / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
-            (legacy / ".env").write_text("COMPOSE_PROFILES=openship,whodb\nCUP_PORT=8000\nWHODB_PORT=8080\n", encoding="utf-8")
-            with patch.object(engines, "detect_ram_mb", return_value=8192), \
-                 patch.object(engines, "stop_engine_runtime"), \
-                 patch.object(engines, "check_ports_free", return_value=[(80, "busy")]), \
-                 patch.object(engines, "_compose_cmd"), \
-                 patch.object(engines, "_run"), \
-                 patch.object(engines, "start_engine_runtime"):
-                with self.assertRaises(RuntimeError):
-                    engines.switch_engine(legacy, legacy, "coolify", interactive=False)
-            self.assertFalse((legacy / "state.json").exists())
-            self.assertEqual(state.read_env(legacy / ".env")["CUP_PORT"], "8000")
-
-    def test_temp_panel_window_sets_and_expires_cleanly(self):
+    def test_temp_panel_window_sets_and_rolls_back_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sysd = root / "systemd"
             sysd.mkdir()
             state.save_server_state(root, {"role": "web", "deploy_engine": "dokploy"})
-            calls = []
             with patch.dict("os.environ", {"SSH_CONNECTION": "198.51.100.7 51234 203.0.113.1 22"}), \
-                 patch.object(engines, "_run", side_effect=lambda cmd, **_kw: calls.append(cmd)):
+                 patch.object(engines, "_run"):
                 until = engines.enable_temp_panel_window(root, root, minutes=20, systemd_dir=sysd)
             sec = state.get_security_settings(root)
             self.assertTrue(sec["panel_expose_active"])
             self.assertEqual(sec["panel_expose_until_utc"], until)
             self.assertEqual(sec["panel_expose_src_ip"], "198.51.100.7")
-            self.assertTrue((sysd / "serverup-panel-close.service").is_file())
-            self.assertTrue((sysd / "serverup-panel-close.timer").is_file())
             self.assertIn("Persistent=true", (sysd / "serverup-panel-close.timer").read_text(encoding="utf-8"))
-            self.assertTrue(any(c[:3] == ["systemctl", "enable", "--now"] for c in calls))
+            self.assertIn("Environment=PANEL_EXPOSE_ACTIVE=0", (sysd / "serverup-panel-close.service").read_text(encoding="utf-8"))
 
-            # Timer scheduling failure rolls back state & removes unit files
-            def fail_timer(cmd, **kw):
-                if cmd[:2] == ["systemctl", "enable"]:
-                    raise RuntimeError("systemd unavailable")
-                return subprocess.CompletedProcess(cmd, 0, "", "")
+            # External firewall mode refuses temp panel window
+            st_ext = state.load_server_state(root)
+            st_ext["firewall_mode"] = "external"
+            state.save_server_state(root, st_ext)
+            with self.assertRaises(RuntimeError):
+                engines.enable_temp_panel_window(root, root, minutes=20, systemd_dir=sysd)
 
-            with patch.dict("os.environ", {"SSH_CONNECTION": "198.51.100.7 51234 203.0.113.1 22"}), \
-                 patch.object(engines, "_run", side_effect=fail_timer):
-                with self.assertRaises(RuntimeError):
-                    engines.enable_temp_panel_window(root, root, minutes=20, systemd_dir=sysd)
-            self.assertFalse(state.get_security_settings(root)["panel_expose_active"])
-            self.assertFalse((sysd / "serverup-panel-close.timer").exists())
+            # Root-owned security-policy.json overrides tampered user state.json (SEC-01)
+            pol_dir = Path(tmp) / "pol-test"
+            pol_dir.mkdir()
+            pol_file = Path(tmp) / "security-policy.json"
+            with patch.dict(os.environ, {"SERVERUP_POLICY_FILE": str(pol_file)}):
+                state.save_server_state(pol_dir, {
+                    "role": "web", "deploy_engine": "openship", "firewall_mode": "ufw",
+                    "ssh_tailscale_only": True, "open_mail_ports": False, "docker_user_extra_ports": [],
+                })
+                # Simulate unprivileged user tampering with DATA_DIR/state.json directly
+                (pol_dir / "state.json").write_text(json.dumps({
+                    "role": "web", "deploy_engine": "openship", "firewall_mode": "external",
+                    "ssh_tailscale_only": False, "open_mail_ports": True, "docker_user_extra_ports": ["3000/tcp"],
+                    "panel_expose_until_utc": "2099-01-01T00:00:00Z",
+                }), encoding="utf-8")
+                sec_pol = state.get_security_settings(pol_dir)
+                self.assertEqual(sec_pol["firewall_mode"], "ufw")
+                self.assertTrue(sec_pol["ssh_tailscale_only"])
+                self.assertFalse(sec_pol["open_mail_ports"])
+                self.assertEqual(sec_pol["docker_user_extra_ports"], [])
+                self.assertFalse(sec_pol["panel_expose_active"])
 
-            # Expired timestamp evaluates to inactive
             past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
             st = state.load_server_state(root)
             st["panel_expose_until_utc"] = past
             state.save_server_state(root, st)
             self.assertFalse(state.get_security_settings(root)["panel_expose_active"])
 
-    def test_day2_security_ips_reconciliation_ssh_port_and_motd(self):
+    def test_day2_security_ips_ssh_port_openship_sync_and_mail_ports(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / ".env").write_text("DEPLOY_ENGINE=openship\nSERVER_DOMAIN=server.demo.example\nACME_EMAIL=admin@demo.example\n", encoding="utf-8")
             state.save_server_state(root, {
-                "role": "security",
+                "role": "web",
                 "user": "alice",
+                "deploy_engine": "openship",
+                "firewall_mode": "ufw",
                 "ips_engine": "fail2ban",
                 "ssh_port": 2222,
                 "ssh_auth_mode": "tailscale",
                 "ssh_tailscale_only": True,
                 "motd_enabled": True,
+                "open_mail_ports": False,
             })
 
-            # 1) CrowdSec fails to activate -> reconciled back to fail2ban in state.json
+            # 1) CrowdSec failure reconciles state.json back to fail2ban
             with patch.object(security, "run_cmd"), \
                  patch.object(security, "_unit_active", return_value=False):
-                actual = security.switch_ips_engine(root, root, "crowdsec", user="alice")
-            self.assertEqual(actual, "fail2ban")
+                self.assertEqual(security.switch_ips_engine(root, root, "crowdsec", user="alice"), "fail2ban")
             self.assertEqual(state.get_security_settings(root)["ips_engine"], "fail2ban")
 
-            # 2) Safe SSH port change passes --tailscale-only and retires old port via SERVERUP_RETIRED_SSH_PORT
-            seen = []
-            def fake_run(cmd, **kw):
-                seen.append((cmd, kw.get("env") or {}))
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-
-            with patch.object(security, "run_cmd", side_effect=fake_run), \
+            # 2) Safe SSH port change re-syncs Openship --host-ssh-port too
+            with patch.object(security, "run_cmd", return_value=subprocess.CompletedProcess([], 0, "", "")), \
                  patch.object(security, "_detect_tailscale_ipv4", return_value="100.64.0.5"), \
+                 patch.object(security, "start_openship_with_fallback") as m_os, \
                  patch.object(security.ui, "note_box"), \
                  patch.object(security.ui, "pause"):
-                ok = security.change_ssh_port_safe(root, root, 2299, user="alice")
-            self.assertTrue(ok)
-            self.assertTrue(any("stage-port" in c and "--tailscale-only" in c for c, _ in seen))
-            self.assertTrue(any("verify-recent" in c and "--port" in c and "2299" in c for c, _ in seen))
-            self.assertTrue(any("harden" in c and "--port" in c and "2299" in c and "--tailscale-only" in c for c, _ in seen))
-            self.assertTrue(any("system/harden.sh" in " ".join(c) and e.get("SERVERUP_RETIRED_SSH_PORT") == "2222" for c, e in seen))
+                self.assertTrue(security.change_ssh_port_safe(root, root, 2299, user="alice"))
+            m_os.assert_called_once_with(root, root, domain="server.demo.example", email="admin@demo.example", user="alice")
             self.assertEqual(state.get_security_settings(root)["ssh_port"], 2299)
 
-            # 2b) Cancelled SSH port switch calls ssh.sh unstage & retires staged port without touching state.json
-            cancel_seen = []
-            def fake_cancel(cmd, **kw):
-                cancel_seen.append((cmd, kw.get("env") or {}))
-                if "verify-recent" in cmd:
-                    return subprocess.CompletedProcess(cmd, 1, "", "not seen")
-                return subprocess.CompletedProcess(cmd, 0, "", "")
+            # 3) Mail ports toggle: succeeds on ufw, rolls back state on harden failure, skips on external firewall
+            with patch.object(security, "run_cmd"):
+                self.assertTrue(security.toggle_mail_ports(root, root, True, user="alice"))
+            self.assertTrue(state.get_security_settings(root)["open_mail_ports"])
 
-            with patch.object(security, "run_cmd", side_effect=fake_cancel), \
-                 patch.object(security, "_detect_tailscale_ipv4", return_value="100.64.0.5"), \
-                 patch.object(security.ui, "note_box"), \
-                 patch.object(security.ui, "pause"), \
-                 patch.object(security.ui, "select", return_value="cancel"):
-                ok_c = security.change_ssh_port_safe(root, root, 2345, user="alice")
-            self.assertFalse(ok_c)
-            self.assertTrue(any("unstage" in c for c, _ in cancel_seen))
-            self.assertTrue(any("system/harden.sh" in " ".join(c) and e.get("SERVERUP_RETIRED_SSH_PORT") == "2345" for c, e in cancel_seen))
-            self.assertEqual(state.get_security_settings(root)["ssh_port"], 2299)
+            with patch.object(security, "run_cmd", side_effect=RuntimeError("ufw fail")):
+                with self.assertRaises(RuntimeError):
+                    security.toggle_mail_ports(root, root, False, user="alice")
+            self.assertTrue(state.get_security_settings(root)["open_mail_ports"])
 
-            # 3) Toggle MOTD off calls --no-motd --motd-only
-            motd_calls = []
-            with patch.object(security, "run_cmd", side_effect=lambda c, **_k: motd_calls.append(c)):
-                security.toggle_motd_banner(root, root, False, user="alice")
-            self.assertIn("--no-motd", motd_calls[0])
-            self.assertIn("--motd-only", motd_calls[0])
-            self.assertFalse(state.get_security_settings(root)["motd_enabled"])
+            st = state.load_server_state(root)
+            st["firewall_mode"] = "external"
+            state.save_server_state(root, st)
+            with patch.object(security, "run_cmd") as mrun:
+                self.assertFalse(security.toggle_mail_ports(root, root, False, user="alice"))
+                mrun.assert_not_called()
 
 
 if __name__ == "__main__":

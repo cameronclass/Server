@@ -1,19 +1,15 @@
-"""State, data-dir separation, RAM guardrails math, .env management & secrets."""
+"""State, data-dir separation, RAM guardrails math, .env management & Openship credentials."""
 
 from __future__ import annotations
 
-import base64
 import datetime as dt
 import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import stat
-import subprocess
 import sys
 import tempfile
-from typing import Iterable
 
 _STATE_REPO_ROOT = str(Path(__file__).resolve().parents[1])
 if _STATE_REPO_ROOT not in sys.path:
@@ -25,19 +21,13 @@ except ImportError:
     pwd = None
 
 from cli.catalog import (
-    ALL_MODULES,
     DEPLOY_ENGINES,
-    DOMAIN_REQUIRED_PROFILES,
-    PRESETS,
-    PRESET_ALIASES,
     SERVER_ROLES,
-    TINYAUTH_PROTECTED_PROFILES,
-    WEB_PRESETS,
     ip_to_sslip,
+    is_opsh_cloud_domain,
     is_safe_abs_dir,
     is_temp_domain,
     is_valid_avoid_extra,
-    is_valid_bucket,
     is_valid_custom_ssh_port,
     is_valid_domain,
     is_valid_extra_port_rule,
@@ -46,41 +36,68 @@ from cli.catalog import (
     is_valid_github_user,
     is_valid_host,
     is_valid_linux_user,
-    is_valid_pg_ident,
     is_valid_port,
     is_valid_repo_spec,
     is_valid_ssh_pubkey,
-    resolve_preset_name,
-    resolve_preset_profiles,
+    normalize_domain,
 )
 
 __all__ = [
-    "ALL_MODULES", "DEPLOY_ENGINES", "DOMAIN_REQUIRED_PROFILES", "PRESETS", "PRESET_ALIASES", "SERVER_ROLES",
-    "TINYAUTH_PROTECTED_PROFILES", "WEB_PRESETS", "REPO_ROOT", "SERVER_CONF_PATH", "USER_CONFIG_DIR", "USER_CONFIG_FILE",
-    "SECRET_SPECS", "ip_to_sslip", "is_safe_abs_dir", "is_temp_domain", "is_valid_avoid_extra",
-    "is_valid_bucket", "is_valid_custom_ssh_port", "is_valid_domain", "is_valid_extra_port_rule", "is_valid_folder_name",
-    "is_valid_git_ref", "is_valid_github_user", "is_valid_host",
-    "is_valid_linux_user", "is_valid_pg_ident", "is_valid_port", "is_valid_repo_spec",
-    "is_valid_ssh_pubkey", "resolve_preset_name", "resolve_preset_profiles",
+    "DEPLOY_ENGINES", "SERVER_ROLES", "REPO_ROOT", "SERVER_CONF_PATH", "USER_CONFIG_DIR",
+    "USER_CONFIG_FILE", "ip_to_sslip", "is_opsh_cloud_domain", "is_safe_abs_dir", "is_temp_domain",
+    "is_valid_avoid_extra", "is_valid_custom_ssh_port", "is_valid_domain",
+    "is_valid_extra_port_rule", "is_valid_folder_name", "is_valid_git_ref",
+    "is_valid_github_user", "is_valid_host", "is_valid_linux_user", "is_valid_port",
+    "is_valid_repo_spec", "is_valid_ssh_pubkey", "normalize_domain",
 ]
 
 REPO_ROOT = Path(os.environ.get("SERVERUP_HOME") or Path(__file__).resolve().parents[1]).resolve()
 SERVER_CONF_PATH = Path(os.environ.get("SERVERUP_CONF_FILE") or "/etc/serverup/server.conf")
+SECURITY_POLICY_PATH = Path(os.environ.get("SERVERUP_POLICY_FILE") or "/etc/serverup/security-policy.json")
 USER_CONFIG_DIR = Path(os.environ.get("SERVERUP_CONFIG_DIR") or (Path.home() / ".config" / "serverup"))
 USER_CONFIG_FILE = USER_CONFIG_DIR / "config.json"
 
-SECRET_SPECS: list[tuple[str, str]] = [
-    ("OPENSHIP_POSTGRES_PASSWORD", "hex16"),
-    ("OPENSHIP_BETTER_AUTH_SECRET", "hex32"),
-    ("OPENSHIP_INTERNAL_TOKEN", "hex32"),
-    ("POCKET_ID_ENCRYPTION_KEY", "b6432"),
-    ("POSTGRES_PASSWORD", "hex16"),
-    ("VALKEY_PASSWORD", "hex16"),
-    ("WHODB_ENCRYPTION_KEY", "hex32"),
-    ("RUSTFS_ACCESS_KEY", "hex8"),
-    ("RUSTFS_SECRET_KEY", "hex16"),
-    ("PROXY_PASSWORD", "hex16"),
-]
+_AUTHORITATIVE_SECURITY_KEYS: tuple[str, ...] = (
+    "ips_engine",
+    "ssh_auth_mode",
+    "ssh_tailscale_only",
+    "ssh_port",
+    "sudo_mode",
+    "deploy_engine",
+    "firewall_mode",
+    "docker_user_extra_ports",
+    "keep_existing_web_ports",
+    "panel_expose_until_utc",
+    "panel_expose_src_ip",
+    "open_mail_ports",
+    "openship_bootstrapped",
+)
+
+
+def get_openship_home() -> Path:
+    """Canonical root Openship home directory (overrideable via OPENSHIP_HOME for tests)."""
+    raw = os.environ.get("OPENSHIP_HOME", "").strip()
+    return Path(raw) if raw else Path("/root/.openship")
+
+
+def get_openship_ports(openship_home: Path | None = None) -> tuple[int, int]:
+    """Read (api_port, dashboard_port) dynamically from OPENSHIP_HOME/ports.json (fallback 4000, 3001)."""
+    base = openship_home or get_openship_home()
+    ports_file = base / "ports.json"
+    api_port, dash_port = 4000, 3001
+    if ports_file.is_file() and not ports_file.is_symlink():
+        try:
+            data = json.loads(ports_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                raw_api = str(data.get("api", data.get("apiPort", ""))).strip()
+                raw_dash = str(data.get("dashboard", data.get("dashboardPort", ""))).strip()
+                if is_valid_port(raw_api):
+                    api_port = int(raw_api)
+                if is_valid_port(raw_dash):
+                    dash_port = int(raw_dash)
+        except Exception:
+            pass
+    return api_port, dash_port
 
 
 def _read_meminfo_kb(field: str, meminfo_path: Path = Path("/proc/meminfo")) -> int:
@@ -265,6 +282,68 @@ def load_server_state(data_dir: Path) -> dict:
         return {}
 
 
+def _read_security_policy(
+    data_dir: Path,
+    policy_path: Path | None = None,
+    conf_path: Path = SERVER_CONF_PATH,
+    *,
+    check_root_owner: bool | None = None,
+) -> dict:
+    """Read root-owned authoritative firewall/SSH policy if present for data_dir."""
+    p = policy_path or Path(os.environ.get("SERVERUP_POLICY_FILE") or str(SECURITY_POLICY_PATH))
+    if not p.exists() and not p.is_symlink():
+        return {}
+    if p.is_symlink():
+        raise RuntimeError(f"Refusing symlinked security policy: {p}")
+    st = p.stat()
+    if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o022):
+        raise RuntimeError(f"Insecure security policy permissions: {p}")
+    enforce_root = (os.geteuid() == 0 and sys.platform.startswith("linux")) if check_root_owner is None else check_root_owner
+    if enforce_root and st.st_uid != 0:
+        raise RuntimeError(f"Security policy {p} must be owned by root.")
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    bound_dir = str(raw.get("_data_dir", "")).strip()
+    if bound_dir:
+        try:
+            if Path(bound_dir).resolve() != data_dir.resolve():
+                return {}
+        except OSError:
+            return {}
+    elif conf_path.is_file():
+        try:
+            conf = read_server_conf(conf_path, check_root_owner=check_root_owner)
+            if conf.get("SERVERUP_DATA_DIR") and Path(conf["SERVERUP_DATA_DIR"]).resolve() != data_dir.resolve():
+                return {}
+        except RuntimeError:
+            return {}
+    return raw
+
+
+def _sync_security_policy(data_dir: Path, payload: dict, policy_path: Path | None = None) -> None:
+    """Mirror authoritative security/firewall policy to root-owned /etc/serverup/security-policy.json."""
+    env_override = os.environ.get("SERVERUP_POLICY_FILE", "").strip()
+    p = policy_path or (Path(env_override) if env_override else SECURITY_POLICY_PATH)
+    # Write automatically when running as root on a configured host (/etc/serverup exists) or when explicitly overridden
+    if not env_override and policy_path is None:
+        if os.geteuid() != 0 or not p.parent.is_dir():
+            return
+    policy_doc = {"_data_dir": str(data_dir.resolve())}
+    for k in _AUTHORITATIVE_SECURITY_KEYS:
+        if k in payload:
+            policy_doc[k] = payload[k]
+    atomic_write_text(
+        p,
+        json.dumps(policy_doc, indent=2, ensure_ascii=False) + "\n",
+        mode=0o644,
+        chown_owner=False,
+    )
+
+
 def save_server_state(data_dir: Path, state_data: dict, *, user: str = "") -> Path:
     if data_dir.is_symlink():
         raise RuntimeError(f"Refusing symlinked DATA_DIR: {data_dir}")
@@ -279,6 +358,7 @@ def save_server_state(data_dir: Path, state_data: dict, *, user: str = "") -> Pa
         mode=0o600,
         user=user or str(payload.get("user", "")),
     )
+    _sync_security_policy(data_dir, payload)
     return path
 
 
@@ -290,7 +370,9 @@ def infer_server_role(data_dir: Path) -> str:
     role = str(load_server_state(data_dir).get("role", ""))
     if role in SERVER_ROLES:
         return role
-    return "web" if active_profiles(data_dir / ".env") else "security"
+    if get_deploy_engine(data_dir) != "none" or active_profiles(data_dir / ".env"):
+        return "web"
+    return "security"
 
 
 def compute_effective_role(*, has_web: bool, has_agents: bool) -> str:
@@ -300,7 +382,7 @@ def compute_effective_role(*, has_web: bool, has_agents: bool) -> str:
 
 
 def get_deploy_engine(data_dir: Path) -> str:
-    """Resolve canonical deploy engine: state.json -> .env -> infer from COMPOSE_PROFILES -> 'none'."""
+    """Resolve canonical deploy engine: state.json -> .env -> COMPOSE_PROFILES -> 'none'."""
     st = load_server_state(data_dir)
     eng = str(st.get("deploy_engine", "")).strip().lower()
     if eng in DEPLOY_ENGINES:
@@ -309,10 +391,10 @@ def get_deploy_engine(data_dir: Path) -> str:
     if env_eng in DEPLOY_ENGINES:
         return env_eng
     profs = set(active_profiles(data_dir / ".env"))
-    if "openship" in profs:
-        return "openship"
     if "caddy" in profs:
         return "caddy"
+    if "openship" in profs:
+        return "openship"
     return "none"
 
 
@@ -348,8 +430,13 @@ def normalize_tailscale_serve_entries(raw: object) -> list[dict[str, object]]:
 
 
 def get_security_settings(data_dir: Path) -> dict[str, object]:
-    """Return normalized canonical security, engine & layout settings from DATA_DIR/state.json."""
-    st = load_server_state(data_dir)
+    """Return normalized canonical security, engine & layout settings (root policy overrides user state)."""
+    st = dict(load_server_state(data_dir))
+    policy = _read_security_policy(data_dir)
+    if policy:
+        for k in _AUTHORITATIVE_SECURITY_KEYS:
+            if k in policy:
+                st[k] = policy[k]
     ips_engine = str(st.get("ips_engine", "fail2ban")).strip().lower()
     if ips_engine not in ("fail2ban", "crowdsec"):
         ips_engine = "fail2ban"
@@ -379,7 +466,7 @@ def get_security_settings(data_dir: Path) -> dict[str, object]:
         "sudo_mode": sudo_mode,
         "projects_dir": projects_dir,
         "motd_enabled": bool(st.get("motd_enabled", False)),
-        "deploy_engine": get_deploy_engine(data_dir),
+        "deploy_engine": str(st["deploy_engine"]).strip().lower() if str(st.get("deploy_engine", "")).strip().lower() in DEPLOY_ENGINES else get_deploy_engine(data_dir),
         "firewall_mode": firewall_mode,
         "docker_user_extra_ports": extra_ports,
         "docker_user_extra_ports_csv": ",".join(extra_ports),
@@ -387,6 +474,8 @@ def get_security_settings(data_dir: Path) -> dict[str, object]:
         "panel_expose_active": expose_active,
         "panel_expose_until_utc": expose_until if expose_active else "",
         "panel_expose_src_ip": src_ip if expose_active else "",
+        "open_mail_ports": bool(st.get("open_mail_ports", False)),
+        "openship_bootstrapped": bool(st.get("openship_bootstrapped", False)),
         "tailscale_serve": normalize_tailscale_serve_entries(st.get("tailscale_serve", [])),
     }
 
@@ -412,13 +501,13 @@ def save_user_config(data: dict, config_file: Path = USER_CONFIG_FILE) -> None:
     atomic_write_text(config_file, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode=0o600, chown_owner=False)
 
 
-def upsert_server(data: dict, *, name: str, host: str, user: str, port: int, domain: str = "", preset: str = "") -> dict:
+def upsert_server(data: dict, *, name: str, host: str, user: str, port: int, domain: str = "", engine: str = "") -> dict:
     p_int = int(port)
     servers = [
         s for s in data.get("servers", [])
         if s.get("name") != name and not (s.get("host") == host and int(s.get("port", 22)) == p_int)
     ]
-    servers.insert(0, {"name": name, "host": host, "user": user, "port": p_int, "domain": domain, "preset": preset})
+    servers.insert(0, {"name": name, "host": host, "user": user, "port": p_int, "domain": domain, "engine": engine})
     data["servers"] = servers
     return data
 
@@ -482,48 +571,6 @@ def ensure_env_file(data_dir: Path = REPO_ROOT, template_root: Path = REPO_ROOT,
     return env_path
 
 
-def _gen_secret(mode: str) -> str:
-    if mode == "hex8":
-        return secrets.token_hex(8)
-    if mode == "hex16":
-        return secrets.token_hex(16)
-    if mode == "hex32":
-        return secrets.token_hex(32)
-    if mode == "b6432":
-        return base64.b64encode(secrets.token_bytes(32)).decode("ascii")
-    return secrets.token_hex(24)
-
-
-def ensure_secrets(env_path: Path, *, user: str = "") -> None:
-    cur = read_env(env_path)
-    updates = {k: _gen_secret(m) for k, m in SECRET_SPECS if not cur.get(k, "") or cur.get(k, "").startswith("CHANGE_")}
-    if updates:
-        set_env_vars(env_path, updates, user=user)
-
-
-def normalize_profiles(profiles: Iterable[str], *, deploy_engine: str | None = None) -> list[str]:
-    known = {m[0] for m in ALL_MODULES}
-    out = list(dict.fromkeys(p.strip() for p in profiles if p.strip() in known))
-    if deploy_engine is not None:
-        eng = deploy_engine.strip().lower()
-        out = [p for p in out if p not in ("openship", "caddy")]
-        if eng == "openship":
-            out.insert(0, "openship")
-        elif eng == "caddy":
-            out.insert(0, "caddy")
-    elif "openship" in out and "caddy" in out:
-        out = [p for p in out if p != "caddy"]
-
-    eff_engine = deploy_engine.strip().lower() if deploy_engine is not None else (
-        "openship" if "openship" in out else ("caddy" if "caddy" in out else "none")
-    )
-    if "passkeys" in out and "sso" not in out:
-        out.append("sso")
-    if eff_engine in ("openship", "caddy") and any(p in TINYAUTH_PROTECTED_PROFILES for p in out) and "sso" not in out:
-        out.append("sso")
-    return out
-
-
 def active_profiles(env_path: Path) -> list[str]:
     return [x.strip() for x in read_env(env_path).get("COMPOSE_PROFILES", "").split(",") if x.strip()]
 
@@ -534,57 +581,38 @@ def generate_readable_password(length: int = 20) -> str:
     return "-".join("".join(chars[i:i + 5]) for i in range(0, length, 5))
 
 
-def hash_bcrypt_user(username: str, password: str) -> str:
-    """Hash Tinyauth credentials without passing plaintext passwords on process argv."""
-    htpasswd = shutil.which("htpasswd")
-    if htpasswd:
-        res = subprocess.run(
-            [htpasswd, "-niB", "-C", "10", username],
-            input=password, capture_output=True, text=True, check=True, timeout=15,
-        )
-        return res.stdout.strip()
-    docker = shutil.which("docker")
-    if docker:
-        res = subprocess.run(
-            [docker, "run", "-i", "--rm", "--network", "none", "--entrypoint", "sh",
-             "ghcr.io/tinyauthapp/tinyauth:v5.2.0", "-c",
-             'IFS= read -r pw; exec tinyauth user create --username "$1" --password "$pw"', "sh", username],
-            input=password + "\n", capture_output=True, text=True, check=True, timeout=60,
-        )
-        for line in res.stdout.splitlines():
-            if line.startswith(f"{username}:$2"):
-                return line.strip()
-    raise RuntimeError("Neither htpasswd (apache2-utils) nor docker is available to hash Tinyauth password.")
-
-
-def ensure_tinyauth_password(data_dir: Path = REPO_ROOT, template_root: Path = REPO_ROOT, *, user: str = "") -> tuple[str, str] | None:
-    env_path = ensure_env_file(data_dir, template_root=template_root, user=user)
-    env = read_env(env_path)
-    if "sso" not in active_profiles(env_path) or env.get("TINYAUTH_POCKETID_CLIENT_ID"):
-        return None
-    cred_dir, cred_file = data_dir / "credentials", data_dir / "credentials" / "admin-panel.env"
-    if cred_dir.is_symlink() or cred_file.is_symlink():
-        raise RuntimeError(f"Refusing symlinked credentials path: {cred_dir}")
-    if env.get("TINYAUTH_USERS"):
-        creds = read_env(cred_file) if cred_file.is_file() else {}
-        return (creds["ADMIN_USER"], creds["ADMIN_PASSWORD"]) if (creds.get("ADMIN_USER") and creds.get("ADMIN_PASSWORD")) else None
-
-    username, password = "admin", generate_readable_password(20)
-    hashed = hash_bcrypt_user(username, password)
+def save_openship_credentials(data_dir: Path, email: str, password: str, *, user: str = "") -> Path:
+    """Persist initial Openship admin credentials (chmod 600, symlink-safe) after bootstrap succeeds."""
+    cred_dir = data_dir / "credentials"
+    cred_file = cred_dir / "openship-admin.env"
+    if data_dir.is_symlink() or cred_dir.is_symlink() or cred_file.is_symlink():
+        raise RuntimeError(f"Refusing symlinked credentials path: {cred_file}")
     cred_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(cred_dir, 0o700)
     chown_to_server_user(cred_dir, user=user)
-    atomic_write_text(cred_file, f"ADMIN_USER={username}\nADMIN_PASSWORD={password}\n", mode=0o600, user=user)
-    set_env_vars(env_path, {"TINYAUTH_USERS": hashed}, user=user)
-    return username, password
+    atomic_write_text(
+        cred_file,
+        f"ADMIN_EMAIL={_format_env_value(email)}\nADMIN_PASSWORD={_format_env_value(password)}\n",
+        mode=0o600,
+        user=user,
+    )
+    return cred_file
 
 
-def read_admin_credentials(data_dir: Path = REPO_ROOT) -> tuple[str, str] | None:
-    cred_file = data_dir / "credentials" / "admin-panel.env"
-    if not cred_file.is_file():
+def read_openship_credentials(data_dir: Path = REPO_ROOT) -> tuple[str, str] | None:
+    cred_file = data_dir / "credentials" / "openship-admin.env"
+    if not cred_file.is_file() or cred_file.is_symlink():
         return None
     creds = read_env(cred_file)
-    return (creds["ADMIN_USER"], creds["ADMIN_PASSWORD"]) if (creds.get("ADMIN_USER") and creds.get("ADMIN_PASSWORD")) else None
+    if creds.get("ADMIN_EMAIL") and creds.get("ADMIN_PASSWORD"):
+        return creds["ADMIN_EMAIL"], creds["ADMIN_PASSWORD"]
+    return None
+
+
+def clear_openship_credentials(data_dir: Path = REPO_ROOT) -> None:
+    cred_file = data_dir / "credentials" / "openship-admin.env"
+    if not cred_file.is_symlink():
+        cred_file.unlink(missing_ok=True)
 
 
 def _cli_main(argv: list[str]) -> int:

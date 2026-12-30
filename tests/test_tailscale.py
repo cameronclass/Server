@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -27,6 +28,23 @@ class TailscaleServeTests(unittest.TestCase):
                 self.assertEqual(tailscale.check_tailscale_serve_doctor(d), 0)
                 tailscale.teardown_serve_for_ids(d, ["t3code"])
                 mrun.assert_not_called()
+
+    def test_list_serve_targets_uses_dynamic_openship_ports_and_excludes_legacy_stacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            ohome = d / "openship"
+            ohome.mkdir()
+            (ohome / "ports.json").write_text(json.dumps({"api": 4200, "dashboard": 3201}), encoding="utf-8")
+            state.save_server_state(d, {"role": "full", "deploy_engine": "openship", "ai_tools": ["t3code"]})
+            (d / ".env").write_text("DEPLOY_ENGINE=openship\nCOMPOSE_PROFILES=whodb,beszel,wg-easy\n", encoding="utf-8")
+
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(tailscale, "detect_installed_tools", return_value=[]):
+                targets = tailscale.list_serve_targets(d)
+            by_id = {str(t["id"]): int(t["port"]) for t in targets}
+            self.assertEqual(by_id, {"openship": 3201, "t3code": 3773})
+            for legacy in ("whodb", "beszel", "dozzle", "cup", "wg-easy"):
+                self.assertNotIn(legacy, by_id)
 
     def test_enable_validates_port_443_backend_and_cert_domains(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,7 +86,6 @@ class TailscaleServeTests(unittest.TestCase):
             self.assertNotIn("funnel", " ".join(calls[0]))
             self.assertEqual(state.get_security_settings(d)["tailscale_serve"], [{"id": "t3code", "port": 3773}])
 
-            # Disable calls `--https=3773 off` (NEVER `reset`)
             off_calls = []
             with patch.object(tailscale.shutil, "which", return_value="/usr/bin/tailscale"), \
                  patch.object(tailscale, "_run_ts", side_effect=lambda a, **_k: (off_calls.append(a), subprocess.CompletedProcess(a, 0, "", ""))[1]):

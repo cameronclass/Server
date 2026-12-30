@@ -123,9 +123,9 @@ def _upload_repo(repo_root: Path, login_user: str, host: str, port: int, control
     with tempfile.TemporaryDirectory(prefix="serverup-upload-") as tmp:
         tarball = Path(tmp) / "serverup.tar.gz"
         _build_repo_tarball(repo_root, tarball)
-        extract = "mkdir -p /opt/serverup && tar --no-same-owner -xzf - -C /opt/serverup"
+        extract = "mkdir -p /opt/serverup && rm -rf /opt/serverup/stack /opt/serverup/system /opt/serverup/cli && tar --no-same-owner -xzf - -C /opt/serverup"
         if login_user != "root":
-            extract = "sudo mkdir -p /opt/serverup && sudo tar --no-same-owner -xzf - -C /opt/serverup"
+            extract = "sudo mkdir -p /opt/serverup && sudo rm -rf /opt/serverup/stack /opt/serverup/system /opt/serverup/cli && sudo tar --no-same-owner -xzf - -C /opt/serverup"
         with open(tarball, "rb") as fh:
             res = subprocess.run(
                 ["ssh", "-o", "BatchMode=yes", *_ssh_base_opts(port, control_path), "--", f"{login_user}@{host}", extract],
@@ -350,7 +350,7 @@ def _edit_remote_server(srv: dict) -> dict:
     new_dom = ui.prompt_text(t("rem_domain_opt"), default=str(srv.get("domain", "")),
                              validator=lambda v: None if (not v or is_valid_domain(v)) else t("dom_err"))
     cfg["servers"] = [s for s in cfg.get("servers", []) if s.get("name") != old_name]
-    upsert_server(cfg, name=new_name, host=new_host, user=new_user, port=new_port, domain=new_dom, preset=str(srv.get("preset", "")))
+    upsert_server(cfg, name=new_name, host=new_host, user=new_user, port=new_port, domain=new_dom, engine=str(srv.get("engine", "")))
     save_user_config(cfg)
     ui.ok(t("rem_updated", name=new_name))
     return {"name": new_name, "host": new_host, "user": new_user, "port": new_port, "domain": new_dom}
@@ -358,8 +358,9 @@ def _edit_remote_server(srv: dict) -> dict:
 
 def _open_ssh_tunnel(user: str, host: str, ssh_port: int) -> None:
     port_pick = ui.select(t("rem_tunnel_prompt"), [
+        ("3001", "Openship (127.0.0.1:3001)"),
         ("3000", "Dokploy (127.0.0.1:3000)"),
-        ("8000", "Coolify / Cup (127.0.0.1:8000)"),
+        ("8000", "Coolify (127.0.0.1:8000)"),
         ("3773", "T3 Code (127.0.0.1:3773)"),
         ("4096", "OpenCode (127.0.0.1:4096)"),
         ("18789", "OpenClaw (127.0.0.1:18789)"),

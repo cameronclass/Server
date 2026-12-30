@@ -1,8 +1,7 @@
-"""Day-2 Security & SSH menu: IPS switching, safe SSH port changes, and MOTD toggle."""
+"""Day-2 Security & SSH menu: IPS switching, safe SSH port changes, MOTD & mail ports toggle."""
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -11,6 +10,7 @@ import time
 from cli import ui
 from cli.actions import _data_env, detect_public_ipv4, require_root, run_cmd
 from cli.catalog import is_valid_custom_ssh_port
+from cli.engines import start_openship_with_fallback
 from cli.i18n import t
 from cli.state import (
     REPO_ROOT,
@@ -18,6 +18,7 @@ from cli.state import (
     get_security_settings,
     get_server_user,
     load_server_state,
+    read_env,
     resolve_data_dir,
     save_server_state,
 )
@@ -130,8 +131,21 @@ def change_ssh_port_safe(repo_root: Path, data_dir: Path, new_port: int, user: s
             retire_env["SERVERUP_RETIRED_SSH_PORT"] = str(cur_port)
             with ui.Spinner(t("ob_step_harden")):
                 run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, capture=True, env=retire_env)
-            if get_deploy_engine(data_dir) == "coolify":
+
+            active_engine = get_deploy_engine(data_dir)
+            if active_engine == "coolify":
                 run_cmd(["bash", str(repo_root / "system/engines.sh"), "coolify-ssh-sync", str(new_port)], cwd=repo_root, check=False, capture=True)
+            elif active_engine == "openship":
+                try:
+                    env = read_env(data_dir / ".env")
+                    start_openship_with_fallback(
+                        repo_root, data_dir,
+                        domain=env.get("SERVER_DOMAIN", ""),
+                        email=env.get("ACME_EMAIL", ""),
+                        user=target_user,
+                    )
+                except Exception:
+                    pass
             ui.ok(t("sec_port_changed", port=new_port))
             return True
 
@@ -157,6 +171,29 @@ def toggle_motd_banner(repo_root: Path, data_dir: Path, enable: bool, user: str 
     save_server_state(data_dir, st, user=target_user)
 
 
+def toggle_mail_ports(repo_root: Path, data_dir: Path, enable: bool, user: str = "") -> bool:
+    """Open or close TCP mail ports (25/465/587/993/4190) in UFW & DOCKER-USER for Openship mail."""
+    sec = get_security_settings(data_dir)
+    if sec["firewall_mode"] != "ufw":
+        ui.warn(t("sec_mail_external_fw"))
+        return False
+
+    target_user = user or get_server_user(data_dir)
+    prev_val = bool(sec["open_mail_ports"])
+    st = load_server_state(data_dir)
+    st["open_mail_ports"] = bool(enable)
+    save_server_state(data_dir, st, user=target_user)
+
+    try:
+        run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, capture=True, env=_data_env(data_dir))
+    except Exception:
+        st_rb = load_server_state(data_dir)
+        st_rb["open_mail_ports"] = prev_val
+        save_server_state(data_dir, st_rb, user=target_user)
+        raise
+    return True
+
+
 def action_security_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
     """Day-2 Settings -> Security & SSH submenu."""
     if not require_root():
@@ -170,10 +207,12 @@ def action_security_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         other_ips = "crowdsec" if cur_ips == "fail2ban" else "fail2ban"
         cur_port = _detect_live_ssh_port(d_dir)
         motd_on = bool(sec["motd_enabled"])
+        mail_on = bool(sec["open_mail_ports"])
 
         choice = ui.select(t("sec_menu_title"), [
             ("ips", t("sec_switch_ips", current=cur_ips, target=other_ips)),
             ("port", t("sec_change_port", port=cur_port)),
+            ("mail", t("sec_toggle_mail", state=t("sec_on") if mail_on else t("sec_off"))),
             ("motd", t("sec_toggle_motd", state=t("sec_on") if motd_on else t("sec_off"))),
             ("back", t("back")),
         ], allow_cancel=True)
@@ -192,6 +231,11 @@ def action_security_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
                 validator=lambda v: None if is_valid_custom_ssh_port(v) else t("ob_ssh_port_err"),
             )
             change_ssh_port_safe(repo_root, d_dir, int(raw), user=user)
+        elif choice == "mail":
+            with ui.Spinner(t("sec_updating_mail")):
+                changed = toggle_mail_ports(repo_root, d_dir, not mail_on, user=user)
+            if changed:
+                ui.ok(t("sec_mail_done", state=t("sec_on") if not mail_on else t("sec_off")))
         elif choice == "motd":
             with ui.Spinner(t("sec_updating_motd")):
                 toggle_motd_banner(repo_root, d_dir, not motd_on, user=user)

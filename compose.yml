@@ -1,19 +1,11 @@
 # ==============================================================================
-# serverup — Modular VPS Stack
+# serverup v5.0 — Minimal Docker Compose (Ultra-Light Caddy Engine)
 # ==============================================================================
-# Active services are controlled via COMPOSE_PROFILES in .env (managed by `serverup`).
-# Every module is self-contained under stack/<name>.yml with segmented networks.
+# Managed by `serverup`. Used ONLY when DEPLOY_ENGINE=caddy (~20 MB RAM).
+# Openship, Dokploy, and Coolify are managed through their official installers.
 # ==============================================================================
 
 name: serverup
 
 include:
-  - stack/openship.yml
   - stack/caddy.yml
-  - stack/sso.yml
-  - stack/data.yml
-  - stack/storage.yml
-  - stack/backup.yml
-  - stack/monitoring.yml
-  - stack/mail.yml
-  - stack/vpn.yml

@@ -7,7 +7,7 @@ set -euo pipefail
 # One-liner on a fresh VPS:
 #   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | sudo bash
 # Pinned release version:
-#   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v4.2.0/install.sh | sudo bash -s -- --version v4.2.0
+#   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.0.0/install.sh | sudo bash -s -- --version v5.0.0
 # One-liner on macOS / Linux PC:
 #   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | bash
 # Local repo install:
@@ -60,7 +60,7 @@ upgrade_non_git_install() {
     return 1
   fi
 
-  # Preserve legacy DATA_DIR files (.env, state.json, .age-identity, backups/, credentials/, files/, projects/, reports/, caddy/)
+  # Preserve DATA_DIR files (.env, state.json, credentials/, caddy/, reports/)
   local code_items=(cli system stack compose.yml .env.example install.sh README.md README.ru.md ADR.md CHANGELOG.md CONTRIBUTING.md LICENSE)
   local swapped=() item
   for item in "${code_items[@]}"; do
@@ -165,8 +165,7 @@ main() {
   fi
 
   chmod +x "${repo_dir}/cli/main.py" "${repo_dir}/install.sh"
-  chmod +x "${repo_dir}/system/"*.sh "${repo_dir}/stack/backup/"*.sh 2>/dev/null || true
-  [ -f "${repo_dir}/stack/backup/backup-failure.py" ] && chmod +x "${repo_dir}/stack/backup/backup-failure.py"
+  chmod +x "${repo_dir}/system/"*.sh 2>/dev/null || true
 
   local target_dir
   if [ "$EUID" -eq 0 ] || [ -w /usr/local/bin ]; then

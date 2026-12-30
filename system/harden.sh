@@ -60,12 +60,12 @@ for SSH_PORT in $SSH_PORTS; do
   [[ "$SSH_PORT" =~ ^[0-9]+$ ]] && ((SSH_PORT >= 1 && SSH_PORT <= 65535)) || { echo "Invalid SSH port: ${SSH_PORT}" >&2; exit 1; }
 done
 
-# Read active profiles and ports from DATA_DIR/.env and canonical security settings from state.json
+# Read active profiles from DATA_DIR/.env and canonical security settings from state.json
 DATA_DIR="${SERVERUP_DATA_DIR:-$(python3 "${ROOT_DIR}/cli/state.py" --resolve-data-dir "$ROOT_DIR" 2>/dev/null || printf '%s' "$ROOT_DIR")}"
 ENV_FILE="${SERVER_ENV_FILE:-${DATA_DIR}/.env}"
 [ -f "$ENV_FILE" ] || ENV_FILE="${ROOT_DIR}/.env"
 
-SEC_JSON=$(python3 "${ROOT_DIR}/cli/state.py" --security-json "$DATA_DIR" 2>/dev/null || printf '{"ips_engine":"fail2ban","ssh_auth_mode":"key","ssh_tailscale_only":false,"ssh_port":0,"deploy_engine":"none","firewall_mode":"ufw","docker_user_extra_ports_csv":"","keep_existing_web_ports":true,"panel_expose_active":false,"panel_expose_src_ip":""}')
+SEC_JSON=$(python3 "${ROOT_DIR}/cli/state.py" --security-json "$DATA_DIR" 2>/dev/null || printf '{"ips_engine":"fail2ban","ssh_auth_mode":"key","ssh_tailscale_only":false,"ssh_port":0,"deploy_engine":"none","firewall_mode":"ufw","docker_user_extra_ports_csv":"","keep_existing_web_ports":true,"panel_expose_active":false,"panel_expose_src_ip":"","open_mail_ports":false}')
 state_sec_val() {
   python3 -c 'import json,sys; d=json.loads(sys.argv[1]); v=d.get(sys.argv[2], sys.argv[3]); print("1" if v is True else ("0" if v is False else v))' "$SEC_JSON" "$1" "$2"
 }
@@ -79,10 +79,7 @@ DOCKER_USER_EXTRA_PORTS="${DOCKER_USER_EXTRA_PORTS:-$(state_sec_val docker_user_
 KEEP_EXISTING_WEB_PORTS="${KEEP_EXISTING_WEB_PORTS:-$(state_sec_val keep_existing_web_ports 1)}"
 PANEL_EXPOSE_ACTIVE="${PANEL_EXPOSE_ACTIVE:-$(state_sec_val panel_expose_active 0)}"
 PANEL_EXPOSE_SRC_IP="${PANEL_EXPOSE_SRC_IP:-$(state_sec_val panel_expose_src_ip "")}"
-STATE_SSH_PORT=$(state_sec_val ssh_port 0)
-if [[ "$STATE_SSH_PORT" =~ ^[0-9]+$ ]] && (( STATE_SSH_PORT >= 1 && STATE_SSH_PORT <= 65535 )); then
-  SSH_PORTS=$(printf '%s\n%s\n' "$SSH_PORTS" "$STATE_SSH_PORT" | awk '/^[0-9]+$/ && !seen[$1]++ {print $1}')
-fi
+OPEN_MAIL_PORTS="${OPEN_MAIL_PORTS:-$(state_sec_val open_mail_ports 0)}"
 
 # Safely retire an old SSH port after verified Day-2 port change (only if absent from sshd -T & ssh.socket and >=1 port remains)
 RETIRED_PORT_CONFIRMED=""
@@ -109,22 +106,8 @@ get_env_val() {
   printf '%s' "${val:-$2}"
 }
 
-validate_port() {
-  [[ "$1" =~ ^[0-9]+$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535)) || { echo "Invalid port: $1" >&2; exit 1; }
-}
-
 SERVER_TZ=$(get_env_val TZ "UTC")
 ACTIVE_PROFILES=$(get_env_val COMPOSE_PROFILES "")
-WG_UDP_PORT=$(get_env_val WG_EASY_UDP_PORT "51820")
-MAIL_SMTP_PORT=$(get_env_val MAIL_SMTP_PORT "25")
-MAIL_SMTPS_PORT=$(get_env_val MAIL_SMTPS_PORT "465")
-MAIL_SUBMISSION_PORT=$(get_env_val MAIL_SUBMISSION_PORT "587")
-MAIL_IMAPS_PORT=$(get_env_val MAIL_IMAPS_PORT "993")
-MAIL_SIEVE_PORT=$(get_env_val MAIL_SIEVE_PORT "4190")
-
-for p in "$WG_UDP_PORT" "$MAIL_SMTP_PORT" "$MAIL_SMTPS_PORT" "$MAIL_SUBMISSION_PORT" "$MAIL_IMAPS_PORT" "$MAIL_SIEVE_PORT"; do
-  validate_port "$p"
-done
 
 DOCKER_SWARM_ACTIVE=0
 if command -v docker >/dev/null 2>&1 && [ "$(docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null || echo inactive)" = "active" ]; then
@@ -221,9 +204,6 @@ echo "[3/5] Installing security packages, zram & unattended-upgrades..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
 BASE_PKGS=(sudo ufw nano curl wget git ca-certificates gnupg lsb-release python3 unattended-upgrades)
-has_profile openship && BASE_PKGS+=(certbot)
-has_profile sso && BASE_PKGS+=(apache2-utils)
-has_profile backup-cli && BASE_PKGS+=(age)
 apt-get -o DPkg::Lock::Timeout=120 install -y "${BASE_PKGS[@]}" >/dev/null
 
 if [ -z "$CONTAINER_VIRT" ] && [ ! -f /etc/default/zramswap ]; then
@@ -267,8 +247,9 @@ build_docker_user_rules() {
   local extra_csv="${DOCKER_USER_EXTRA_PORTS:-}"
   local expose_on="${PANEL_EXPOSE_ACTIVE:-0}"
   local expose_src="${PANEL_EXPOSE_SRC_IP:-}"
+  local mail_on="${OPEN_MAIL_PORTS:-0}"
   local web_active=0
-  if has_profile openship || has_profile caddy || [ "$eng" = "openship" ] || [ "$eng" = "caddy" ] || [ "$eng" = "dokploy" ] || [ "$eng" = "coolify" ]; then
+  if has_profile caddy || [ "$eng" = "openship" ] || [ "$eng" = "caddy" ] || [ "$eng" = "dokploy" ] || [ "$eng" = "coolify" ]; then
     web_active=1
   fi
 
@@ -336,14 +317,12 @@ $(if [ -n "$extra_csv" ]; then
     fi
   done
 fi)
-$(if has_profile mail; then printf '%s\n' \
-  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_SMTP_PORT} -j RETURN" \
-  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_SMTPS_PORT} -j RETURN" \
-  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_SUBMISSION_PORT} -j RETURN" \
-  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_IMAPS_PORT} -j RETURN" \
-  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport ${MAIL_SIEVE_PORT} -j RETURN"; fi)
-$(if has_profile wg-easy; then printf '%s\n' \
-  "-A DOCKER-USER -p udp -m conntrack --ctstate DNAT --ctorigdstport ${WG_UDP_PORT} -j RETURN"; fi)
+$(if [ "$mail_on" = "1" ]; then printf '%s\n' \
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 25 -j RETURN" \
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 465 -j RETURN" \
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 587 -j RETURN" \
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 993 -j RETURN" \
+  "-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 4190 -j RETURN"; fi)
 -A DOCKER-USER -j DROP
 COMMIT
 # END SERVERUP DOCKER-USER
@@ -355,6 +334,11 @@ DOCKER_USER_RULES_V6=$(build_docker_user_rules v6)
 
 if [ "$FIREWALL_MODE" = "external" ]; then
   echo "External firewall mode active: skipping UFW takeover and DOCKER-USER flush."
+  if [ "${PANEL_EXPOSE_ACTIVE:-0}" != "1" ] && { [ -f /etc/systemd/system/serverup-panel-close.timer ] || [ -f /etc/systemd/system/serverup-panel-close.service ]; }; then
+    systemctl disable --now serverup-panel-close.timer >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/serverup-panel-close.timer /etc/systemd/system/serverup-panel-close.service
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
 else
   # Stop & disable competing boot-time firewall persistence units cleanly
   seen_units=$'\n'
@@ -367,6 +351,12 @@ else
       systemctl disable --now "$canon" >/dev/null 2>&1 || true
     fi
   done
+
+  OPENSHIP_BRIDGE=""
+  if [ "${DEPLOY_ENGINE:-none}" = "openship" ] && command -v docker >/dev/null 2>&1; then
+    OPENSHIP_BRIDGE=$(docker network inspect openship_default --format 'br-{{slice .Id 0 12}}' 2>/dev/null || true)
+    [[ "$OPENSHIP_BRIDGE" =~ ^br-[0-9a-f]{12}$ ]] || OPENSHIP_BRIDGE=""
+  fi
 
   TAILSCALE_SSH_VERIFIED=0
   if [ "$SSH_TAILSCALE_ONLY" = "1" ]; then
@@ -387,8 +377,8 @@ else
       ufw delete limit OpenSSH >/dev/null 2>&1 || true
       # Sweep any remaining public numbered rules for SSH ports or OpenSSH (highest index first)
       PORT_ALT=$(printf '%s' "$SSH_PORTS" | tr '\n' '|' | sed 's/|$//')
-      REM_NUMS=$(ufw status numbered 2>/dev/null | awk -v pat="^\\[[[:space:]]*[0-9]+\\][[:space:]]+(${PORT_ALT}|22|OpenSSH)(/tcp)?([[:space:]]|$)" '
-        $0 ~ pat && $0 ~ /(ALLOW|LIMIT)/ && $0 !~ /tailscale0/ && $0 !~ /br-coolify/ {
+      REM_NUMS=$(ufw status numbered 2>/dev/null | awk -v pat="^\\[[[:space:]]*[0-9]+\\][[:space:]]+(${PORT_ALT}|22|OpenSSH)(/tcp)?([[:space:]]|$)" -v osb="$OPENSHIP_BRIDGE" '
+        $0 ~ pat && $0 ~ /(ALLOW|LIMIT)/ && $0 !~ /tailscale0/ && $0 !~ /br-coolify/ && (osb == "" || index($0, osb) == 0) {
           sub(/^\[[[:space:]]*/, ""); sub(/\].*$/, ""); print
         }' | sort -rn || true)
       for num in $REM_NUMS; do
@@ -405,10 +395,15 @@ else
     done
   fi
 
-  # Coolify localhost SSH over deterministic br-coolify bridge (for Tailscale-only SSH hosts)
+  # Coolify / Openship container-to-host SSH over bridge (for Tailscale-only SSH hosts)
   if [ "$TAILSCALE_SSH_VERIFIED" -eq 1 ] && [ "${DEPLOY_ENGINE:-none}" = "coolify" ] && ip link show br-coolify >/dev/null 2>&1; then
     for SSH_PORT in $SSH_PORTS; do
       ufw allow in on br-coolify to any port "${SSH_PORT}" proto tcp comment 'serverup:coolify-ssh' >/dev/null
+    done
+  fi
+  if [ "$TAILSCALE_SSH_VERIFIED" -eq 1 ] && [ "${DEPLOY_ENGINE:-none}" = "openship" ] && [ -n "$OPENSHIP_BRIDGE" ] && ip link show "$OPENSHIP_BRIDGE" >/dev/null 2>&1; then
+    for SSH_PORT in $SSH_PORTS; do
+      ufw allow in on "$OPENSHIP_BRIDGE" to any port "${SSH_PORT}" proto tcp comment 'serverup:openship-ssh' >/dev/null
     done
   fi
 
@@ -422,7 +417,7 @@ else
   ufw default allow outgoing >/dev/null
 
   WEB_ENGINE_ACTIVE=0
-  if has_profile openship || has_profile caddy || [ "$DEPLOY_ENGINE" = "openship" ] || [ "$DEPLOY_ENGINE" = "caddy" ] || [ "$DEPLOY_ENGINE" = "dokploy" ] || [ "$DEPLOY_ENGINE" = "coolify" ]; then
+  if has_profile caddy || [ "$DEPLOY_ENGINE" = "openship" ] || [ "$DEPLOY_ENGINE" = "caddy" ] || [ "$DEPLOY_ENGINE" = "dokploy" ] || [ "$DEPLOY_ENGINE" = "coolify" ]; then
     WEB_ENGINE_ACTIVE=1
   fi
 
@@ -466,22 +461,18 @@ else
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
 
-  if has_profile mail; then
-    ufw allow "${MAIL_SMTP_PORT}/tcp" comment 'serverup:SMTP' >/dev/null
-    ufw allow "${MAIL_SMTPS_PORT}/tcp" comment 'serverup:SMTPS' >/dev/null
-    ufw allow "${MAIL_SUBMISSION_PORT}/tcp" comment 'serverup:Submission' >/dev/null
-    ufw allow "${MAIL_IMAPS_PORT}/tcp" comment 'serverup:IMAPS' >/dev/null
-    ufw allow "${MAIL_SIEVE_PORT}/tcp" comment 'serverup:ManageSieve' >/dev/null
-  elif [ "$KEEP_EXISTING_WEB_PORTS" != "1" ]; then
-    for mp in "$MAIL_SMTP_PORT" "$MAIL_SMTPS_PORT" "$MAIL_SUBMISSION_PORT" "$MAIL_IMAPS_PORT" "$MAIL_SIEVE_PORT"; do
-      ufw delete allow "${mp}/tcp" >/dev/null 2>&1 || true
+  # Optional mail ports for Openship built-in mail (sweep only serverup-tagged rules)
+  MAIL_RULE_NUMS=$(ufw status numbered 2>/dev/null | awk '
+    /serverup:(mail|SMTP|SMTPS|Submission|IMAPS|ManageSieve)([[:space:]]|$)/ {
+      sub(/^\[[[:space:]]*/, ""); sub(/\].*$/, ""); print
+    }' | sort -rn || true)
+  for num in $MAIL_RULE_NUMS; do
+    [[ "$num" =~ ^[0-9]+$ ]] && ufw --force delete "$num" >/dev/null 2>&1 || true
+  done
+  if [ "${OPEN_MAIL_PORTS:-0}" = "1" ]; then
+    for mp in 25 465 587 993 4190; do
+      ufw allow "${mp}/tcp" comment 'serverup:mail' >/dev/null
     done
-  fi
-
-  if has_profile wg-easy; then
-    ufw allow "${WG_UDP_PORT}/udp" comment 'serverup:WireGuard' >/dev/null
-  elif [ "$KEEP_EXISTING_WEB_PORTS" != "1" ]; then
-    ufw delete allow "${WG_UDP_PORT}/udp" >/dev/null 2>&1 || true
   fi
 
   if [ -f /etc/ufw/after.rules ]; then
@@ -501,17 +492,21 @@ else
 
   # Verify real kernel firewall state (do not trust `ufw status` alone)
   if command -v iptables >/dev/null 2>&1; then
+    ALLOWED_SSH_IFACES="tailscale0|br-coolify"
+    if [ -n "$OPENSHIP_BRIDGE" ]; then
+      ALLOWED_SSH_IFACES="${ALLOWED_SSH_IFACES}|${OPENSHIP_BRIDGE}"
+    fi
     for SSH_PORT in $SSH_PORTS; do
       if [ "$TAILSCALE_SSH_VERIFIED" -eq 1 ]; then
         iptables -S ufw-user-input 2>/dev/null | grep -Eq -- "-i tailscale0 .*-p tcp .*--dport ${SSH_PORT} .*-j ACCEPT" || {
           echo "Kernel iptables verification failed: Tailscale SSH port ${SSH_PORT}/tcp missing in ufw-user-input." >&2
           exit 1
         }
-        if iptables -S ufw-user-input 2>/dev/null | grep -Ev -- "-i (tailscale0|br-coolify) " | grep -Eq -- "-p tcp .*--dport ${SSH_PORT} .*-j (ACCEPT|ufw-user-limit)"; then
+        if iptables -S ufw-user-input 2>/dev/null | grep -Ev -- "-i (${ALLOWED_SSH_IFACES}) " | grep -Eq -- "-p tcp .*--dport ${SSH_PORT} .*-j (ACCEPT|ufw-user-limit)"; then
           echo "Kernel iptables verification failed: public SSH rule for port ${SSH_PORT}/tcp survived in ufw-user-input." >&2
           exit 1
         fi
-        if command -v ip6tables >/dev/null 2>&1 && ip6tables -S ufw6-user-input 2>/dev/null | grep -Ev -- "-i (tailscale0|br-coolify) " | grep -Eq -- "-p tcp .*--dport ${SSH_PORT} .*-j (ACCEPT|ufw6-user-limit)"; then
+        if command -v ip6tables >/dev/null 2>&1 && ip6tables -S ufw6-user-input 2>/dev/null | grep -Ev -- "-i (${ALLOWED_SSH_IFACES}) " | grep -Eq -- "-p tcp .*--dport ${SSH_PORT} .*-j (ACCEPT|ufw6-user-limit)"; then
           echo "Kernel ip6tables verification failed: public IPv6 SSH rule for port ${SSH_PORT}/tcp survived in ufw6-user-input." >&2
           exit 1
         fi

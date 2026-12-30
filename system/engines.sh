@@ -2,10 +2,15 @@
 set -euo pipefail
 
 # ==============================================================================
-# serverup — Stateless Root Primitives for External Deploy Engines (Dokploy / Coolify)
+# serverup — Stateless Root Primitives for Deploy Engines
+#            (Openship official installer, Dokploy, Coolify)
 # ==============================================================================
 # Orchestration, port checks, state/env updates & rollback live in cli/engines.py.
 # Usage:
+#   sudo system/engines.sh openship-start [public_url] [admin_email] [ssh_port] [ssh_user]
+#   sudo system/engines.sh openship-stop
+#   sudo system/engines.sh openship-update
+#   sudo system/engines.sh openship-reset-password
 #   sudo system/engines.sh dokploy-stop
 #   sudo system/engines.sh dokploy-start
 #   sudo system/engines.sh coolify-stop
@@ -22,12 +27,204 @@ CMD="${1:-}"
 shift || true
 
 TMP_INSTALLER=""
+OPENSHIP_BIN=""
 cleanup_tmp() {
   if [ -n "${TMP_INSTALLER:-}" ] && [ -f "$TMP_INSTALLER" ]; then
     rm -f "$TMP_INSTALLER"
   fi
 }
 trap cleanup_tmp EXIT
+
+# Canonical root environment for official Openship CLI (avoids split-brain ~/.openship)
+set_openship_env() {
+  export HOME=/root
+  export OPENSHIP_HOME="${OPENSHIP_HOME:-/root/.openship}"
+}
+
+find_openship_bin() {
+  if [ -x "${OPENSHIP_HOME}/bin/openship" ]; then
+    OPENSHIP_BIN="${OPENSHIP_HOME}/bin/openship"
+    return 0
+  fi
+  if [ -x /usr/local/bin/openship ]; then
+    OPENSHIP_BIN="/usr/local/bin/openship"
+    return 0
+  fi
+  local found
+  found=$(command -v openship 2>/dev/null || true)
+  if [ -n "$found" ] && [ -x "$found" ]; then
+    OPENSHIP_BIN="$found"
+    return 0
+  fi
+  OPENSHIP_BIN=""
+  return 1
+}
+
+ensure_openship_cli() {
+  set_openship_env
+  if find_openship_bin; then
+    return 0
+  fi
+  TMP_INSTALLER=$(mktemp)
+  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 \
+    https://get.openship.io -o "$TMP_INSTALLER"
+  HOME=/root OPENSHIP_HOME="$OPENSHIP_HOME" OPENSHIP_NO_LAUNCH=1 sh "$TMP_INSTALLER"
+  find_openship_bin || {
+    echo "Openship installer finished, but openship CLI binary was not found under ${OPENSHIP_HOME}/bin or PATH." >&2
+    exit 1
+  }
+}
+
+check_openship_v4_collision() {
+  command -v docker >/dev/null 2>&1 || return 0
+  local legacy_containers=""
+  legacy_containers=$(docker ps -a --filter label=com.docker.compose.project=serverup --format '{{.Names}}' 2>/dev/null | grep -E '^openship(-|$)' || true)
+  if [ -n "$legacy_containers" ]; then
+    echo "Refusing silent Openship takeover: legacy serverup v4 Openship containers detected (${legacy_containers//$'\n'/, })." >&2
+    echo "Back up your data and remove legacy v4 containers/volumes first, or stay on v4 via: serverup update --to v4.2.0" >&2
+    exit 1
+  fi
+  if docker volume inspect openship-postgres >/dev/null 2>&1 && ! docker volume inspect openship_postgres_data >/dev/null 2>&1; then
+    echo "Refusing silent Openship takeover: legacy v4 volume 'openship-postgres' exists without official 'openship_postgres_data'." >&2
+    echo "Back up and migrate or remove 'openship-postgres' first, or stay on v4 via: serverup update --to v4.2.0" >&2
+    exit 1
+  fi
+}
+
+seed_openship_bind_addr() {
+  local compose_dir="${OPENSHIP_HOME}/compose"
+  local env_path="${compose_dir}/.env"
+  mkdir -p "$compose_dir"
+  chmod 700 "$compose_dir" 2>/dev/null || true
+  if [ -L "$env_path" ]; then
+    echo "Refusing symlinked Openship compose env: ${env_path}" >&2
+    exit 1
+  fi
+  if [ ! -f "$env_path" ]; then
+    (
+      umask 077
+      printf 'OPENSHIP_BIND_ADDR=127.0.0.1\n' > "$env_path"
+    )
+    chmod 600 "$env_path"
+  elif ! grep -q '^OPENSHIP_BIND_ADDR=' "$env_path"; then
+    printf '\nOPENSHIP_BIND_ADDR=127.0.0.1\n' >> "$env_path"
+    chmod 600 "$env_path"
+  fi
+}
+
+clean_legacy_v4_edge_configs() {
+  local sites_dir="/var/lib/openship/edge/sites-enabled"
+  [ -d "$sites_dir" ] || return 0
+  rm -f "${sites_dir}/00-infra-ws.conf" "${sites_dir}"/zz-infra-*.conf 2>/dev/null || true
+}
+
+cmd_openship_start() {
+  local public_url="${1:-}"
+  local admin_email="${2:-}"
+  local ssh_port="${3:-}"
+  local ssh_user="${4:-}"
+
+  command -v docker >/dev/null 2>&1 || { echo "Docker is required before starting Openship." >&2; exit 1; }
+
+  if [ -n "$public_url" ]; then
+    [[ "$public_url" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}$ ]] || {
+      echo "Invalid Openship public URL: ${public_url}" >&2
+      exit 1
+    }
+  fi
+  if [ -n "$admin_email" ]; then
+    [[ "$admin_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || {
+      echo "Invalid admin/ACME email: ${admin_email}" >&2
+      exit 1
+    }
+  fi
+  if [ -n "$ssh_port" ]; then
+    [[ "$ssh_port" =~ ^[0-9]+$ ]] && (( 10#$ssh_port >= 1 && 10#$ssh_port <= 65535 )) || {
+      echo "Invalid SSH port: ${ssh_port}" >&2
+      exit 1
+    }
+  fi
+  if [ -n "$ssh_user" ]; then
+    [[ "$ssh_user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || {
+      echo "Invalid SSH user: ${ssh_user}" >&2
+      exit 1
+    }
+  fi
+
+  set_openship_env
+  check_openship_v4_collision
+  ensure_openship_cli
+  clean_legacy_v4_edge_configs
+
+  # Determine whether this is a genuinely fresh Openship install BEFORE seeding bind addr
+  local compose_yml="${OPENSHIP_HOME}/compose/docker-compose.yml"
+  local env_path="${OPENSHIP_HOME}/compose/.env"
+  local is_fresh=1
+  if [ -f "$compose_yml" ]; then
+    is_fresh=0
+  elif [ -f "$env_path" ] && grep -Eqv '^[[:space:]]*(#|$|OPENSHIP_BIND_ADDR=)' "$env_path"; then
+    is_fresh=0
+  fi
+
+  seed_openship_bind_addr
+
+  local args=(up)
+  if [ -n "$public_url" ]; then
+    args+=(--public-url "$public_url" --managed-edge)
+    if [ -n "$admin_email" ]; then
+      args+=(--acme-email "$admin_email")
+    fi
+  fi
+
+  if [ -n "$ssh_port" ] && [ -n "$ssh_user" ]; then
+    args+=(--host-ssh-port "$ssh_port" --host-ssh-user "$ssh_user")
+  elif [ -n "$ssh_port" ] && [ "${OPENSHIP_HOST_CONTROL:-0}" = "1" ]; then
+    args+=(--host-ssh-port "$ssh_port")
+  else
+    args+=(--no-host-control)
+  fi
+
+  # NEVER pass --non-interactive or OPENSHIP_ADMIN_PASSWORD after initial bootstrap
+  if [ "${OPENSHIP_BOOTSTRAP:-0}" = "1" ] && [ "$is_fresh" -eq 1 ] && [ -n "${OPENSHIP_ADMIN_PASSWORD:-}" ] && [ -n "$admin_email" ]; then
+    args+=(--non-interactive --admin-email "$admin_email")
+    HOME=/root OPENSHIP_HOME="$OPENSHIP_HOME" OPENSHIP_ADMIN_PASSWORD="$OPENSHIP_ADMIN_PASSWORD" "$OPENSHIP_BIN" "${args[@]}"
+  else
+    env -u OPENSHIP_ADMIN_PASSWORD HOME=/root OPENSHIP_HOME="$OPENSHIP_HOME" "$OPENSHIP_BIN" "${args[@]}"
+  fi
+  echo "OK Openship started"
+}
+
+cmd_openship_stop() {
+  set_openship_env
+  if find_openship_bin; then
+    HOME=/root OPENSHIP_HOME="$OPENSHIP_HOME" "$OPENSHIP_BIN" stop >/dev/null 2>&1 || true
+  fi
+  if command -v docker >/dev/null 2>&1; then
+    local cid
+    for cid in $(
+      {
+        docker ps -q --filter label=com.docker.compose.project=openship 2>/dev/null || true
+        docker ps -q --filter 'name=^openship-' 2>/dev/null || true
+      } | awk '!seen[$0]++'
+    ); do
+      docker update --restart=no "$cid" >/dev/null 2>&1 || true
+      docker stop "$cid" >/dev/null 2>&1 || true
+    done
+  fi
+  echo "OK Openship stopped cleanly (volumes and ${OPENSHIP_HOME} preserved)"
+}
+
+cmd_openship_update() {
+  set_openship_env
+  ensure_openship_cli
+  HOME=/root OPENSHIP_HOME="$OPENSHIP_HOME" "$OPENSHIP_BIN" update
+}
+
+cmd_openship_reset_password() {
+  set_openship_env
+  ensure_openship_cli
+  HOME=/root OPENSHIP_HOME="$OPENSHIP_HOME" "$OPENSHIP_BIN" reset-admin-password
+}
 
 ensure_live_restore_disabled() {
   local daemon_json="/etc/docker/daemon.json"
@@ -212,13 +409,17 @@ cmd_coolify_ssh_sync() {
 }
 
 case "$CMD" in
-  dokploy-stop)     cmd_dokploy_stop ;;
-  dokploy-start)    cmd_dokploy_start ;;
-  coolify-stop)     cmd_coolify_stop ;;
-  coolify-start)    cmd_coolify_start ;;
-  coolify-ssh-sync) cmd_coolify_ssh_sync "${1:-22}" ;;
+  openship-start)          cmd_openship_start "${1:-}" "${2:-}" "${3:-}" "${4:-}" ;;
+  openship-stop)           cmd_openship_stop ;;
+  openship-update)         cmd_openship_update ;;
+  openship-reset-password) cmd_openship_reset_password ;;
+  dokploy-stop)            cmd_dokploy_stop ;;
+  dokploy-start)           cmd_dokploy_start ;;
+  coolify-stop)            cmd_coolify_stop ;;
+  coolify-start)           cmd_coolify_start ;;
+  coolify-ssh-sync)        cmd_coolify_ssh_sync "${1:-22}" ;;
   *)
-    echo "Usage: $0 {dokploy-stop|dokploy-start|coolify-stop|coolify-start|coolify-ssh-sync [port]}" >&2
+    echo "Usage: $0 {openship-start [url] [email] [ssh_port] [ssh_user]|openship-stop|openship-update|openship-reset-password|dokploy-stop|dokploy-start|coolify-stop|coolify-start|coolify-ssh-sync [port]}" >&2
     exit 64
     ;;
 esac

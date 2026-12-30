@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # ==============================================================================
-# serverup — Official Docker CE, Compose v2.20+, Segmented Networks,
-#            Caddy Bootstrap Config, Directories & Systemd Timers
+# serverup — Official Docker CE, Compose v2.20+, Edge Network,
+#            Caddy Bootstrap Config, Data Directories & Hygiene Timer
 # ==============================================================================
 
 if [ "$EUID" -ne 0 ]; then
@@ -72,7 +72,7 @@ if [ "$DEPLOY_ENGINE" = "dokploy" ] || [ "$SWARM_STATE" = "active" ]; then
   LIVE_RESTORE_VAL="false"
 fi
 
-RUNNING_CONTAINERS=$(docker ps -q 2>/dev/null | wc -l | tr -d ' ' || echo 0)
+RUNNING_CONTAINERS=$({ docker ps -q 2>/dev/null || true; } | wc -l | tr -d ' ')
 
 mkdir -p /etc/docker
 if [ ! -f /etc/docker/daemon.json ]; then
@@ -113,154 +113,85 @@ PY
       systemctl restart docker
     fi
   fi
-  systemctl enable --now docker >/dev/null
 fi
 
+systemctl enable --now docker >/dev/null
 docker info >/dev/null
 
 ensure_network() {
-  local name="$1" internal="${2:-false}"
+  local name="$1"
   if ! docker network inspect "$name" >/dev/null 2>&1; then
-    if [ "$internal" = true ]; then
-      docker network create --driver bridge --internal "$name" >/dev/null
-    else
-      docker network create --driver bridge "$name" >/dev/null
-    fi
+    docker network create --driver bridge "$name" >/dev/null
   fi
 }
 
-ensure_network data-internal true
-ensure_network data-app true
-ensure_network edge-proxy false
-ensure_network data-backup-egress false
-ensure_network data-mail-internal true
-ensure_network data-mail-egress false
-ensure_network data-proxy-egress false
+ensure_network edge-proxy
 
 SERVER_USER="${SERVERUP_USER:-}"
 if [ -z "$SERVER_USER" ] && [ -f /etc/serverup/server.conf ] && [ ! -L /etc/serverup/server.conf ]; then
   SERVER_USER=$(sed -n 's/^SERVERUP_USER=//p' /etc/serverup/server.conf | tail -n 1 | tr -d "\"'" || true)
 fi
 
-chown_if_user() {
-  if [ -n "$SERVER_USER" ] && id "$SERVER_USER" >/dev/null 2>&1; then
-    local grp p
-    grp=$(id -gn "$SERVER_USER")
-    for p in "$@"; do
-      [ ! -L "$p" ] || { echo "Refusing symlink: ${p}" >&2; exit 1; }
-    done
-    chown -h "${SERVER_USER}:${grp}" "$@" 2>/dev/null || true
-  fi
-}
-
-for _dp in "${DATA_DIR}" "${DATA_DIR}/backups" "${DATA_DIR}/credentials" "${DATA_DIR}/credentials/backup-ssh" "${DATA_DIR}/reports" "${DATA_DIR}/files" "${DATA_DIR}/projects" "${DATA_DIR}/caddy" "${DATA_DIR}/caddy/sites"; do
-  [ ! -L "$_dp" ] || { echo "Refusing symlinked data path: ${_dp}" >&2; exit 1; }
-done
-
-mkdir -p \
-  "${DATA_DIR}" \
-  "${DATA_DIR}/backups" \
-  "${DATA_DIR}/credentials" \
-  "${DATA_DIR}/credentials/backup-ssh" \
-  "${DATA_DIR}/reports" \
-  "${DATA_DIR}/files" \
-  "${DATA_DIR}/projects" \
-  "${DATA_DIR}/caddy/sites" \
-  /var/lib/openship/edge/sites-enabled \
-  /var/lib/openship/edge/acme \
-  /etc/letsencrypt/renewal-hooks/deploy \
-  /opt/openship/static
-
-# Seed bootstrap Caddyfile BEFORE compose_up so server-caddy always starts cleanly
-if [ ! -e "${DATA_DIR}/caddy/Caddyfile" ] && [ ! -L "${DATA_DIR}/caddy" ] && [ ! -L "${DATA_DIR}/caddy/Caddyfile" ]; then
-  python3 - "${DATA_DIR}/caddy/Caddyfile" <<'PY'
+PREPARE_DATA_DIRS_PY='
 import os, pathlib, sys, tempfile
-p = pathlib.Path(sys.argv[1])
-if p.is_symlink() or p.parent.is_symlink():
-    raise SystemExit(f"Refusing symlink: {p}")
-fd, tmp = tempfile.mkstemp(prefix=".Caddyfile.", dir=str(p.parent))
-try:
-    os.fchmod(fd, 0o644)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write("# Managed by serverup — custom sites go in ~/Server/caddy/sites/*.caddy\nimport /etc/caddy/serverup/sites/*.caddy\n")
-    pathlib.Path(tmp).replace(p)
-except Exception:
-    pathlib.Path(tmp).unlink(missing_ok=True)
-    raise
-PY
-fi
 
-chmod 700 "${DATA_DIR}" "${DATA_DIR}/backups" "${DATA_DIR}/credentials" "${DATA_DIR}/credentials/backup-ssh" "${DATA_DIR}/reports"
-chown_if_user "${DATA_DIR}" "${DATA_DIR}/backups" "${DATA_DIR}/credentials" "${DATA_DIR}/credentials/backup-ssh" "${DATA_DIR}/reports" "${DATA_DIR}/files" "${DATA_DIR}/projects" "${DATA_DIR}/caddy" "${DATA_DIR}/caddy/sites" "${DATA_DIR}/caddy/Caddyfile"
+base = pathlib.Path(sys.argv[1])
+if base.is_symlink():
+    raise SystemExit(f"Refusing symlinked DATA_DIR: {base}")
+
+dirs_700 = [base, base / "credentials", base / "reports"]
+dirs_all = [*dirs_700, base / "caddy", base / "caddy" / "sites"]
+for dp in dirs_all:
+    if dp.is_symlink():
+        raise SystemExit(f"Refusing symlinked data path: {dp}")
+    dp.mkdir(parents=True, exist_ok=True)
+
+o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+o_dir = getattr(os, "O_DIRECTORY", 0)
+for dp in dirs_700:
+    fd = os.open(str(dp), os.O_RDONLY | o_nofollow | o_dir)
+    try:
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+
+caddyfile = base / "caddy" / "Caddyfile"
+if not caddyfile.exists() and not caddyfile.is_symlink():
+    if caddyfile.parent.is_symlink():
+        raise SystemExit(f"Refusing symlink: {caddyfile.parent}")
+    fd, tmp = tempfile.mkstemp(prefix=".Caddyfile.", dir=str(caddyfile.parent))
+    try:
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("# Managed by serverup — custom sites go in ~/Server/caddy/sites/*.caddy\nimport /etc/caddy/serverup/sites/*.caddy\n")
+        pathlib.Path(tmp).replace(caddyfile)
+    except Exception:
+        pathlib.Path(tmp).unlink(missing_ok=True)
+        raise
+'
+
+# Drop privileges to SERVER_USER when preparing user-owned DATA_DIR (eliminates root chmod/chown symlink TOCTOU)
+if [ -n "$SERVER_USER" ] && id "$SERVER_USER" >/dev/null 2>&1; then
+  USER_HOME=$(getent passwd "$SERVER_USER" | cut -d: -f6)
+  if [[ "$DATA_DIR" == "${USER_HOME}"/* ]]; then
+    runuser -u "$SERVER_USER" -- env -i HOME="$USER_HOME" USER="$SERVER_USER" PATH=/usr/local/bin:/usr/bin:/bin \
+      python3 -c "$PREPARE_DATA_DIRS_PY" "$DATA_DIR"
+  else
+    python3 -c "$PREPARE_DATA_DIRS_PY" "$DATA_DIR"
+  fi
+else
+  python3 -c "$PREPARE_DATA_DIRS_PY" "$DATA_DIR"
+fi
 rm -f /etc/profile.d/ssh-telegram-alert.sh
 
-# Reconcile age key (always stored outside ./backups) & systemd timers
-ENV_FILE="${DATA_DIR}/.env"
-[ -f "$ENV_FILE" ] || ENV_FILE="${ROOT_DIR}/.env"
-[ ! -L "$ENV_FILE" ] || { echo "Refusing symlinked env file: ${ENV_FILE}" >&2; exit 1; }
-ACTIVE_PROFILES=""
-if [ -f "$ENV_FILE" ]; then
-  ACTIVE_PROFILES=$(sed -n 's/^COMPOSE_PROFILES=//p' "$ENV_FILE" | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)
-fi
-
-has_profile() {
-  case ",${ACTIVE_PROFILES}," in
-    *",$1,"*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-AGE_KEY_FILE="${DATA_DIR}/.age-identity"
-LEGACY_AGE_KEY="${DATA_DIR}/backups/.age-identity"
-[ ! -L "$AGE_KEY_FILE" ] || { echo "Refusing symlinked age identity: ${AGE_KEY_FILE}" >&2; exit 1; }
-[ ! -L "$LEGACY_AGE_KEY" ] || { echo "Refusing symlinked legacy age identity: ${LEGACY_AGE_KEY}" >&2; exit 1; }
-if [ -f "$LEGACY_AGE_KEY" ] && [ ! -f "$AGE_KEY_FILE" ]; then
-  umask 077
-  mv "$LEGACY_AGE_KEY" "$AGE_KEY_FILE"
-  chmod 600 "$AGE_KEY_FILE"
-  chown_if_user "$AGE_KEY_FILE"
-fi
-
-if has_profile backup-cli && [ -f "$ENV_FILE" ]; then
-  BACKUP_AGE_RECIPIENT=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$ENV_FILE" | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)
-  if [ -z "$BACKUP_AGE_RECIPIENT" ]; then
-    if ! command -v age-keygen >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
-      apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null 2>&1 || true
-      apt-get -o DPkg::Lock::Timeout=120 install -y age >/dev/null 2>&1 || true
-    fi
-    umask 077
-    [ -f "$AGE_KEY_FILE" ] || age-keygen -o "$AGE_KEY_FILE" >/dev/null 2>&1
-    chmod 600 "$AGE_KEY_FILE"
-    chown_if_user "$AGE_KEY_FILE"
-    BACKUP_AGE_RECIPIENT=$(age-keygen -y "$AGE_KEY_FILE")
-    python3 - "$ENV_FILE" "BACKUP_AGE_RECIPIENT" "$BACKUP_AGE_RECIPIENT" <<'PY'
-import os, pathlib, sys, tempfile
-p = pathlib.Path(sys.argv[1])
-if p.is_symlink() or p.parent.is_symlink():
-    raise SystemExit(f"Refusing symlinked env file: {p}")
-key, val = sys.argv[2], sys.argv[3]
-lines = p.read_text(encoding="utf-8").splitlines()
-out, replaced = [], False
-for line in lines:
-    if line.startswith(key + "="):
-        out.append(f"{key}={val}")
-        replaced = True
-    else:
-        out.append(line)
-if not replaced:
-    out.append(f"{key}={val}")
-fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
-try:
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(out) + "\n")
-    pathlib.Path(tmp).replace(p)
-except Exception:
-    pathlib.Path(tmp).unlink(missing_ok=True)
-    raise
-PY
-    chown_if_user "$ENV_FILE"
+# Clean up stale v4 nightly backup systemd units when legacy backup stack is absent
+if [ ! -f "${ROOT_DIR}/stack/backup/run-backup.sh" ]; then
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl disable --now data-backup.timer data-backup.service >/dev/null 2>&1 || true
   fi
+  rm -f /etc/systemd/system/data-backup.timer \
+        /etc/systemd/system/data-backup.service \
+        /etc/systemd/system/data-backup-failure.service
 fi
 
 # Weekly rollback-safe Docker hygiene timer
@@ -290,56 +221,9 @@ Unit=server-hygiene.service
 WantedBy=timers.target
 EOF
 
-# Nightly encrypted CLI backup timer
-if has_profile backup-cli; then
-  cat > /etc/systemd/system/data-backup.service <<EOF
-[Unit]
-Description=Encrypted offsite backup for serverup stack
-OnFailure=data-backup-failure.service
-Requires=docker.service
-After=docker.service
-
-[Service]
-Type=oneshot
-EnvironmentFile=-/etc/serverup/server.conf
-WorkingDirectory=${ROOT_DIR}
-ExecStart=${ROOT_DIR}/stack/backup/run-backup.sh
-TimeoutStartSec=6h
-EOF
-
-  cat > /etc/systemd/system/data-backup-failure.service <<EOF
-[Unit]
-Description=Report failed serverup backup
-
-[Service]
-Type=oneshot
-EnvironmentFile=-/etc/serverup/server.conf
-WorkingDirectory=${ROOT_DIR}
-ExecStart=/usr/bin/env python3 ${ROOT_DIR}/stack/backup/backup-failure.py
-EOF
-
-  cat > /etc/systemd/system/data-backup.timer <<'EOF'
-[Unit]
-Description=Daily serverup backup
-
-[Timer]
-OnCalendar=*-*-* 03:00:00
-Persistent=true
-Unit=data-backup.service
-
-[Install]
-WantedBy=timers.target
-EOF
-fi
-
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
   systemctl enable --now server-hygiene.timer >/dev/null
-  if has_profile backup-cli; then
-    systemctl enable --now data-backup.timer >/dev/null
-  else
-    systemctl disable --now data-backup.timer >/dev/null 2>&1 || true
-  fi
 fi
 
-echo "OK Docker, segmented networks, Caddy bootstrap, directories, and timers ready"
+echo "OK Docker, edge-proxy network, Caddy bootstrap, directories, and hygiene timer ready"

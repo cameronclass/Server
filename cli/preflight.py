@@ -19,6 +19,7 @@ from cli.state import (
     REPO_ROOT,
     SERVER_CONF_PATH,
     detect_ram_mb,
+    get_openship_home,
     is_server_configured,
     load_server_state,
     read_env,
@@ -218,7 +219,7 @@ def discover_user_docker_ports() -> tuple[list[str], list[str], bool, int]:
             engines.add("coolify")
 
         labels = (c.get("Config") or {}).get("Labels") or {}
-        if labels.get("com.docker.compose.project") == "serverup":
+        if labels.get("com.docker.compose.project") in ("serverup", "openship"):
             continue
         if name.startswith(("dokploy", "coolify", "openship-", "server-caddy")):
             continue
@@ -263,6 +264,8 @@ def collect_preflight(repo_root: Path = REPO_ROOT, data_dir: Path | None = None)
     podman = bool(docker_ver and "podman" in (docker_ver.stdout + docker_ver.stderr).lower())
 
     user_ports, engines, swarm, running = discover_user_docker_ports()
+    if (get_openship_home() / "compose" / "docker-compose.yml").is_file() and "openship" not in engines:
+        engines.append("openship")
     if Path("/data/coolify/source/docker-compose.yml").is_file() and "coolify" not in engines:
         engines.append("coolify")
     if Path("/etc/dokploy").is_dir() and "dokploy" not in engines:

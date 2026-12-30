@@ -21,6 +21,7 @@ from cli.state import (
     REPO_ROOT,
     active_profiles,
     compute_effective_role,
+    get_deploy_engine,
     get_security_settings,
     get_server_user,
     get_user_home,
@@ -201,7 +202,7 @@ def apply_ai_setup(
     st = load_server_state(data_dir)
     prev_tools = set(st.get("ai_tools", []))
     prev_tools.update(installed)
-    has_web = bool(st.get("web_enabled")) or bool(active_profiles(data_dir / ".env"))
+    has_web = bool(st.get("web_enabled")) or get_deploy_engine(data_dir) != "none" or bool(active_profiles(data_dir / ".env"))
     st["ai_tools"] = sorted(prev_tools)
     st["web_enabled"] = has_web
     st["agents_enabled"] = True

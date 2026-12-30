@@ -1,7 +1,9 @@
-"""Isolated tests for CLI service operations (DB creation, RustFS bucket, dynamic doctor)."""
+"""Isolated tests for v5.0 CLI operations: Caddy Compose, engine-aware doctor & access card."""
 
-import io
 import contextlib
+import io
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,190 +15,176 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from cli import actions  # noqa: E402
+from cli import actions, engines, state
 
 
-class ServiceActionsTests(unittest.TestCase):
-    def test_create_project_db_rejects_unprivileged_and_bad_names(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(actions.os, 'geteuid', return_value=1000):
-                with self.assertRaises(PermissionError):
-                    actions.create_project_database('shop', repo_root=Path(tmp))
-            with patch.object(actions.os, 'geteuid', return_value=0):
-                with self.assertRaises(ValueError):
-                    actions.create_project_database('a;DROP', repo_root=Path(tmp))
-
-    def test_create_project_db_rolls_back_role_on_db_create_failure(self):
+class ServiceActionsV5Tests(unittest.TestCase):
+    def test_compose_up_and_down_target_caddy_without_remove_orphans(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            calls = []
+            (root / ".env.example").write_text((ROOT / ".env.example").read_text(), encoding="utf-8")
+            state.save_server_state(root, {"role": "web", "deploy_engine": "caddy", "web_enabled": True})
+            (root / ".env").write_text("DEPLOY_ENGINE=caddy\nCOMPOSE_PROFILES=caddy\n", encoding="utf-8")
 
-            def fake_run(cmd, **kwargs):
-                sql = kwargs.get('input') or ' '.join(cmd)
-                calls.append(sql)
-                if 'pg_roles' in sql:
-                    return subprocess.CompletedProcess(cmd, 0, '0\n', '')
-                if 'CREATE ROLE' in sql:
-                    self.assertTrue((root / 'credentials/shop.env').is_file())
-                    return subprocess.CompletedProcess(cmd, 0, '', '')
-                if 'CREATE DATABASE' in sql:
-                    return subprocess.CompletedProcess(cmd, 1, '', 'boom')
-                if 'DROP ROLE' in sql:
-                    return subprocess.CompletedProcess(cmd, 0, '', '')
-                return subprocess.CompletedProcess(cmd, 0, 'data-postgres\n', '')
+            seen = []
+            with patch.object(actions, "run_cmd", side_effect=lambda cmd, **_kw: seen.append(cmd)), \
+                 patch.object(actions.shutil, "which", return_value="/usr/bin/docker"):
+                actions.compose_up(root, root, wait=True)
+                actions.compose_down(root, root)
 
-            with patch.object(actions.os, 'geteuid', return_value=0), \
-                 patch.object(actions, 'run_cmd', return_value=subprocess.CompletedProcess([], 0, 'data-postgres\n', '')), \
-                 patch.object(actions.subprocess, 'run', side_effect=fake_run):
-                with self.assertRaises(RuntimeError):
-                    actions.create_project_database('shop', repo_root=root)
+            self.assertEqual(len(seen), 2)
+            self.assertIn("caddy", seen[0])
+            self.assertNotIn("--remove-orphans", seen[0])
+            self.assertNotIn("--build", seen[0])
+            self.assertEqual(seen[1][-2:], ["stop", "caddy"])
 
-            self.assertFalse((root / 'credentials/shop.env').exists())
-            self.assertTrue(any('DROP ROLE "shop_user"' in c for c in calls))
+            # Non-caddy engine -> compose_up is a clean no-op
+            state.save_server_state(root, {"role": "web", "deploy_engine": "openship", "web_enabled": True})
+            (root / ".env").write_text("DEPLOY_ENGINE=openship\nCOMPOSE_PROFILES=\n", encoding="utf-8")
+            with patch.object(actions, "run_cmd") as mrun:
+                actions.compose_up(root, root)
+                mrun.assert_not_called()
 
-    def test_create_s3_bucket_uses_rustfs_rc(self):
-        with patch.object(actions.os, 'geteuid', return_value=0), \
-             patch.object(actions, 'run_cmd') as mrun:
-            mrun.side_effect = [
-                subprocess.CompletedProcess([], 0, 'data-rustfs\n', ''),
-                subprocess.CompletedProcess([], 0, '', ''),
-            ]
-            actions.create_s3_bucket('media-files')
-            second_cmd = mrun.call_args_list[1].args[0]
-            self.assertIn('data-rustfs', second_cmd)
-            self.assertIn('rc alias set', ' '.join(second_cmd))
-
-    def test_doctor_dynamic_checks_and_kernel_docker_user(self):
+    def test_doctor_openship_uses_root_json_status_and_dynamic_ports_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / '.env').write_text('COMPOSE_PROFILES=openship,sso,valkey\n', encoding='utf-8')
+            ohome = root / "openship-home"
+            (ohome / "bin").mkdir(parents=True)
+            fake_bin = ohome / "bin" / "openship"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n")
+            fake_bin.chmod(0o755)
+            (ohome / "ports.json").write_text(json.dumps({"api": 4111, "dashboard": 3111}), encoding="utf-8")
+            state.save_server_state(root, {"role": "web", "deploy_engine": "openship", "web_enabled": True})
+
+            seen_cmds = []
 
             def fake_sub(cmd, **kwargs):
-                joined = ' '.join(cmd)
-                if cmd[0] == 'ufw':
-                    return subprocess.CompletedProcess(cmd, 0, 'Status: active\n', '')
-                if cmd[0] == 'iptables':
-                    return subprocess.CompletedProcess(cmd, 0, '-N DOCKER-USER\n-A DOCKER-USER -j DROP\n', '')
-                if cmd[0] == 'curl':
-                    return subprocess.CompletedProcess(cmd, 0, '200', '')
-                if 'valkey-cli ping' in joined:
-                    return subprocess.CompletedProcess(cmd, 0, 'PONG\n', '')
-                return subprocess.CompletedProcess(cmd, 0, 'ok\n', '')
+                seen_cmds.append((cmd, kwargs.get("env") or {}))
+                if cmd[0] == "ufw":
+                    return subprocess.CompletedProcess(cmd, 0, "Status: active\n", "")
+                if cmd[0] == "iptables":
+                    return subprocess.CompletedProcess(cmd, 0, "-N DOCKER-USER\n-A DOCKER-USER -j DROP\n", "")
+                if cmd[0] == str(fake_bin):
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps({"reachable": True}), "")
+                return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
 
             buf = io.StringIO()
-            with patch.object(actions.os, 'geteuid', return_value=0), \
-                 patch.object(actions.shutil, 'which', return_value='/usr/sbin/iptables'), \
-                 patch.object(actions.subprocess, 'run', side_effect=fake_sub), \
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(actions.os, "geteuid", return_value=0), \
+                 patch.object(actions.shutil, "which", return_value="/usr/sbin/iptables"), \
+                 patch.object(actions.subprocess, "run", side_effect=fake_sub), \
                  contextlib.redirect_stdout(buf):
-                rc = actions.run_doctor(root)
-            self.assertEqual(rc, 0, buf.getvalue())
-            out = buf.getvalue()
-            self.assertIn('Kernel DOCKER-USER chain active', out)
-            self.assertIn('Openship API', out)
-            self.assertIn('Valkey 9 PONG', out)
-            self.assertNotIn('Stalwart', out)
+                rc = actions.run_doctor(root, root)
 
-    def test_doctor_passes_on_security_only_server_without_docker(self):
+            self.assertEqual(rc, 0, buf.getvalue())
+            # Must call root-level `--json status` (NEVER `status --json`) with canonical HOME=/root
+            os_call = next((c, e) for c, e in seen_cmds if c[0] == str(fake_bin))
+            self.assertEqual(os_call[0], [str(fake_bin), "--json", "status"])
+            self.assertEqual(os_call[1].get("HOME"), "/root")
+            self.assertEqual(os_call[1].get("OPENSHIP_HOME"), str(ohome))
+            # Openship does NOT check Caddy's edge-proxy network
+            self.assertFalse(any("edge-proxy" in c for c, _ in seen_cmds))
+
+            # Unreachable status MUST fail (never silently pass via loopback fallback)
+            def fake_unreachable(cmd, **kwargs):
+                if cmd[0] == str(fake_bin):
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps({"reachable": False}), "")
+                return fake_sub(cmd, **kwargs)
+
+            buf_bad = io.StringIO()
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(actions.os, "geteuid", return_value=0), \
+                 patch.object(actions.shutil, "which", return_value="/usr/sbin/iptables"), \
+                 patch.object(actions.subprocess, "run", side_effect=fake_unreachable), \
+                 contextlib.redirect_stdout(buf_bad), \
+                 contextlib.redirect_stderr(buf_bad):
+                rc_bad = actions.run_doctor(root, root)
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("unreachable", buf_bad.getvalue())
+
+            # When openship binary is absent -> loopback HTTP fallback uses dynamic ports.json (4111 / 3111)
+            urls_probed = []
+
+            def fake_absent(cmd, **kwargs):
+                if cmd[0] == "curl":
+                    urls_probed.append(cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0, "200", "")
+                return fake_sub(cmd, **kwargs)
+
+            with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
+                 patch.object(engines, "_find_openship_bin", return_value=None), \
+                 patch.object(actions.os, "geteuid", return_value=0), \
+                 patch.object(actions.shutil, "which", return_value="/usr/sbin/iptables"), \
+                 patch.object(actions.subprocess, "run", side_effect=fake_absent), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                rc_fb = actions.run_doctor(root, root)
+            self.assertEqual(rc_fb, 0)
+            self.assertIn("http://127.0.0.1:4111/api/health", urls_probed)
+            self.assertIn("http://127.0.0.1:3111/login", urls_probed)
+
+    def test_doctor_security_only_and_caddy_external_firewall(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'state.json').write_text('{"role":"security","web_enabled":false,"agents_enabled":false}\n', encoding='utf-8')
+            state.save_server_state(root, {"role": "security", "web_enabled": False, "agents_enabled": False})
 
-            def fake_sub(cmd, **kwargs):
-                if cmd[0] == 'ufw':
-                    return subprocess.CompletedProcess(cmd, 0, 'Status: active\n', '')
-                if cmd[0] == 'iptables':
-                    return subprocess.CompletedProcess(cmd, 0, '-N DOCKER-USER\n-A DOCKER-USER -j DROP\n', '')
-                return subprocess.CompletedProcess(cmd, 0, 'ok\n', '')
+            def fake_f2b(cmd, **kwargs):
+                if cmd[0] == "ufw":
+                    return subprocess.CompletedProcess(cmd, 0, "Status: active\n", "")
+                if cmd[0] == "iptables":
+                    return subprocess.CompletedProcess(cmd, 0, "-N DOCKER-USER\n-A DOCKER-USER -j DROP\n", "")
+                if cmd[:2] == ["systemctl", "is-active"] and cmd[-1] in ("crowdsec", "crowdsec-firewall-bouncer", "reaction"):
+                    return subprocess.CompletedProcess(cmd, 3, "", "")
+                if cmd[0] == "fail2ban-client":
+                    return subprocess.CompletedProcess(cmd, 0, "Status for the jail: sshd\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
 
             buf = io.StringIO()
-            with patch.object(actions.os, 'geteuid', return_value=0), \
-                 patch.object(actions.shutil, 'which', return_value='/usr/sbin/iptables'), \
-                 patch.object(actions.subprocess, 'run', side_effect=fake_sub), \
+            with patch.object(actions.os, "geteuid", return_value=0), \
+                 patch.object(actions.shutil, "which", return_value="/usr/bin/fail2ban-client"), \
+                 patch.object(actions.subprocess, "run", side_effect=fake_f2b), \
                  contextlib.redirect_stdout(buf):
                 rc = actions.run_doctor(root, root)
             self.assertEqual(rc, 0, buf.getvalue())
-            self.assertNotIn('Docker daemon', buf.getvalue())
+            self.assertNotIn("Docker daemon", buf.getvalue())
+            self.assertIn("Fail2Ban sshd jail active", buf.getvalue())
 
-            # Doctor passes when only Fail2Ban is active (CrowdSec & legacy Reaction inactive)
-            def fake_f2b(cmd, **kwargs):
-                if cmd[0] == 'ufw':
-                    return subprocess.CompletedProcess(cmd, 0, 'Status: active\n', '')
-                if cmd[0] == 'iptables':
-                    return subprocess.CompletedProcess(cmd, 0, '-N DOCKER-USER\n-A DOCKER-USER -j DROP\n', '')
-                if cmd[:2] == ['systemctl', 'is-active'] and cmd[-1] in ('crowdsec', 'crowdsec-firewall-bouncer', 'reaction'):
-                    return subprocess.CompletedProcess(cmd, 3, '', '')
-                if cmd[0] == 'fail2ban-client':
-                    return subprocess.CompletedProcess(cmd, 0, 'Status for the jail: sshd\n', '')
-                return subprocess.CompletedProcess(cmd, 0, 'ok\n', '')
+            # Caddy + external firewall checks edge-proxy & server-caddy, skips UFW
+            state.save_server_state(root, {"role": "web", "deploy_engine": "caddy", "firewall_mode": "external", "web_enabled": True})
+            (root / ".env").write_text("DEPLOY_ENGINE=caddy\nCOMPOSE_PROFILES=caddy\n", encoding="utf-8")
+
+            caddy_cmds = []
+
+            def fake_caddy(cmd, **kwargs):
+                caddy_cmds.append(cmd)
+                if cmd[:2] == ["docker", "inspect"] and "server-caddy" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "true\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
 
             buf2 = io.StringIO()
-            with patch.object(actions.os, 'geteuid', return_value=0), \
-                 patch.object(actions.shutil, 'which', return_value='/usr/bin/fail2ban-client'), \
-                 patch.object(actions.subprocess, 'run', side_effect=fake_f2b), \
+            with patch.object(actions.os, "geteuid", return_value=0), \
+                 patch.object(actions.subprocess, "run", side_effect=fake_caddy), \
                  contextlib.redirect_stdout(buf2):
                 rc2 = actions.run_doctor(root, root)
             self.assertEqual(rc2, 0, buf2.getvalue())
-            self.assertIn('Fail2Ban sshd jail active', buf2.getvalue())
+            self.assertIn("External firewall mode", buf2.getvalue())
+            self.assertIn("Caddy container running", buf2.getvalue())
+            self.assertTrue(any("edge-proxy" in c for c in caddy_cmds))
 
-    def test_toggle_modules_prompts_domain_strips_mail_on_temp_and_updates_role(self):
+    def test_access_card_renders_openship_url_and_saved_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / '.env.example').write_text((ROOT / '.env.example').read_text(), encoding='utf-8')
-            (root / 'state.json').write_text('{"role":"agents","web_enabled":false,"agents_enabled":true}\n', encoding='utf-8')
+            state.save_server_state(root, {"role": "web", "deploy_engine": "openship", "web_enabled": True, "user": "alice"})
+            (root / ".env").write_text("DEPLOY_ENGINE=openship\nSERVER_DOMAIN=server.demo.example\n", encoding="utf-8")
+            state.save_openship_credentials(root, "admin@demo.example", "ABCDE-12345-FGHIJ-67890")
 
-            with patch.object(actions, 'require_root', return_value=True), \
-                 patch.object(actions.ui, 'multiselect', return_value=['openship', 'mail']), \
-                 patch.object(actions, 'prompt_domain_choice', return_value='1-2-3-4.sslip.io') as m_dom, \
-                 patch.object(actions, 'run_cmd'), \
-                 patch.object(actions, 'compose_up'), \
-                 patch.object(actions, 'show_access_card'):
-                actions.action_toggle_modules(root, root)
-                m_dom.assert_called_once()
-            env_text = (root / '.env').read_text(encoding='utf-8')
-            self.assertIn('SERVER_DOMAIN=1-2-3-4.sslip.io', env_text)
-            self.assertNotIn('mail', env_text.split('COMPOSE_PROFILES=')[1].splitlines()[0])
-            st = __import__('json').loads((root / 'state.json').read_text(encoding='utf-8'))
-            self.assertEqual(st['role'], 'full')
-
-            # Disabling all modules calls compose_down (no -v volume wipe) and returns role -> agents
-            with patch.object(actions, 'require_root', return_value=True), \
-                 patch.object(actions.ui, 'multiselect', return_value=[]), \
-                 patch.object(actions, 'run_cmd'), \
-                 patch.object(actions, 'compose_down') as m_down, \
-                 patch.object(actions, 'show_access_card'):
-                actions.action_toggle_modules(root, root)
-                m_down.assert_called_once()
-            st2 = __import__('json').loads((root / 'state.json').read_text(encoding='utf-8'))
-            self.assertEqual(st2['role'], 'agents')
-
-    def test_doctor_supports_caddy_dokploy_external_firewall_and_granular_monitoring(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'state.json').write_text(
-                '{"role":"web","deploy_engine":"caddy","firewall_mode":"external","web_enabled":true}\n',
-                encoding='utf-8',
-            )
-            (root / '.env').write_text('DEPLOY_ENGINE=caddy\nCOMPOSE_PROFILES=caddy,beszel\n', encoding='utf-8')
-
-            def fake_sub(cmd, **kwargs):
-                if cmd[:2] == ['docker', 'inspect'] and 'server-caddy' in cmd:
-                    return subprocess.CompletedProcess(cmd, 0, 'true\n', '')
-                if cmd[0] == 'curl':
-                    return subprocess.CompletedProcess(cmd, 0, '200', '')
-                return subprocess.CompletedProcess(cmd, 0, 'ok\n', '')
-
-            buf = io.StringIO()
-            with patch.object(actions.os, 'geteuid', return_value=0), \
-                 patch.object(actions.subprocess, 'run', side_effect=fake_sub), \
-                 contextlib.redirect_stdout(buf):
-                rc = actions.run_doctor(root, root)
-            self.assertEqual(rc, 0, buf.getvalue())
-            out = buf.getvalue()
-            self.assertIn('External firewall mode', out)
-            self.assertIn('Caddy container running', out)
-            self.assertIn('Beszel', out)
-            self.assertNotIn('Dozzle', out)
+            captured = {}
+            with patch.object(actions.ui, "note_box", side_effect=lambda title, lines: captured.update(title=title, lines=lines)):
+                actions.show_access_card(root, root)
+            body = "\n".join(captured["lines"])
+            self.assertIn("https://server.demo.example", body)
+            self.assertIn("admin@demo.example", body)
+            self.assertIn("ABCDE-12345-FGHIJ-67890", body)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

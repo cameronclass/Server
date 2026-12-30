@@ -1,4 +1,4 @@
-"""Strictly opt-in Tailscale Serve manager for loopback panels and 24/7 AI services."""
+"""Strictly opt-in Tailscale Serve manager for loopback PaaS panels and 24/7 AI services."""
 
 from __future__ import annotations
 
@@ -14,14 +14,13 @@ from cli.catalog import background_tools, detect_installed_tools, get_tool
 from cli.i18n import get_lang, t
 from cli.state import (
     REPO_ROOT,
-    active_profiles,
     get_deploy_engine,
+    get_openship_ports,
     get_security_settings,
     get_server_user,
     get_user_home,
     is_valid_port,
     load_server_state,
-    read_env,
     save_server_state,
 )
 
@@ -70,15 +69,8 @@ def get_tailscale_status() -> dict[str, object]:
     return base
 
 
-def _port_from_env(env: dict[str, str], key: str, default: int) -> int:
-    raw = env.get(key, "").strip()
-    return int(raw) if is_valid_port(raw) else default
-
-
 def list_serve_targets(data_dir: Path) -> list[dict[str, object]]:
-    """Return all loopback panels & 24/7 AI services eligible for opt-in Tailscale Serve."""
-    env = read_env(data_dir / ".env")
-    profiles = set(active_profiles(data_dir / ".env"))
+    """Return active PaaS loopback panel & installed 24/7 AI services eligible for Tailscale Serve."""
     engine = get_deploy_engine(data_dir)
     sec = get_security_settings(data_dir)
     active_map = {int(e["port"]): str(e["id"]) for e in sec["tailscale_serve"]}  # type: ignore[index]
@@ -89,20 +81,8 @@ def list_serve_targets(data_dir: Path) -> list[dict[str, object]]:
     elif engine == "coolify":
         candidates.append(("coolify", "Coolify Panel", "Панель Coolify", 8000))
     elif engine == "openship":
-        candidates.append(("openship", "Openship Dashboard", "Панель Openship", _port_from_env(env, "OPENSHIP_DASHBOARD_PORT", 3001)))
-
-    if "whodb" in profiles:
-        candidates.append(("whodb", "WhoDB (databases)", "WhoDB (базы данных)", _port_from_env(env, "WHODB_PORT", 8080)))
-    if "databasus" in profiles:
-        candidates.append(("databasus", "Databasus (DB backups)", "Databasus (бэкапы баз)", _port_from_env(env, "DATABASUS_PORT", 4005)))
-    if "monitoring" in profiles or "beszel" in profiles:
-        candidates.append(("beszel", "Beszel (metrics)", "Beszel (графики)", _port_from_env(env, "BESZEL_PORT", 8090)))
-    if "monitoring" in profiles or "dozzle" in profiles:
-        candidates.append(("dozzle", "Dozzle (logs)", "Dozzle (логи)", _port_from_env(env, "DOZZLE_PORT", 8082)))
-    if "monitoring" in profiles or "cup" in profiles:
-        candidates.append(("cup", "Cup (updates)", "Cup (обновления)", _port_from_env(env, "CUP_PORT", 8000)))
-    if "wg-easy" in profiles:
-        candidates.append(("wg-easy", "WireGuard UI", "Панель WireGuard", _port_from_env(env, "WG_EASY_PORT", 51821)))
+        _, dash_port = get_openship_ports()
+        candidates.append(("openship", "Openship Dashboard", "Панель Openship", dash_port))
 
     st = load_server_state(data_dir)
     user = get_server_user(data_dir)
@@ -112,7 +92,6 @@ def list_serve_targets(data_dir: Path) -> list[dict[str, object]]:
         if tool.service_port and tool.id in installed_ai:
             candidates.append((tool.id, tool.title_en, tool.title_ru, tool.service_port))
 
-    # Include any already-registered serve target even if service was stopped
     seen_ports: set[int] = set()
     out: list[dict[str, object]] = []
     for tid, label_en, label_ru, port in candidates:

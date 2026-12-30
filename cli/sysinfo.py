@@ -216,9 +216,9 @@ def format_passport_lines(info: dict[str, object], lang: str = "en", *, include_
     if include_hint and 0 < ram_tot < 3000:
         lines.append("")
         lines.append(
-            "▲ Мало памяти: для сайтов лучше «Лёгкий» набор, для защиты — Fail2Ban."
+            "▲ Мало памяти: для сайтов лучше Caddy или Чистый Docker, для защиты — Fail2Ban."
             if ru else
-            "▲ Compact RAM: Lite web bundle and native Fail2Ban are recommended."
+            "▲ Compact RAM: Caddy or Clean Docker and native Fail2Ban are recommended."
         )
     return lines
 

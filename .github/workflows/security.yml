@@ -10,29 +10,20 @@ permissions:
 jobs:
   images:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Build custom runtime images from fresh packages
-        run: |
-          COMPOSE_PROFILES=backup-cli,proxy,mail \
-            docker compose --env-file .env.example -p server-check build --pull --no-cache backup proxy stalwart
-      - name: Scan default stack images for fixable HIGH/CRITICAL vulnerabilities
+      - name: Scan Caddy stack image for fixable HIGH/CRITICAL vulnerabilities
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/trivy-cache"
-          COMPOSE_PROFILES='*' docker compose --env-file .env.example -p server-check config --images | sort -u > "$RUNNER_TEMP/images.txt"
+          COMPOSE_PROFILES=caddy docker compose --env-file .env.example -p server-check config --images | sort -u > "$RUNNER_TEMP/images.txt"
           status=0
           while IFS= read -r image; do
-            extra=()
-            if [[ "$image" == postgres:* ]]; then
-              docker run --rm --network none --entrypoint cat "$image" /usr/local/bin/gosu > "$RUNNER_TEMP/gosu"
-              go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -mode=binary "$RUNNER_TEMP/gosu" || status=1
-              extra=(--skip-files /usr/local/bin/gosu)
-            fi
+            [ -n "$image" ] || continue
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
               -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
               ghcr.io/aquasecurity/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa \
-              image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${extra[@]}" "$image" || status=1
+              image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$image" || status=1
           done < "$RUNNER_TEMP/images.txt"
           exit "$status"

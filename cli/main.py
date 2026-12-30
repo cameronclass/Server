@@ -31,11 +31,11 @@ from cli.menus import (
 )
 from cli.onboard import run_onboard
 from cli.remote import run_pc_dashboard
-from cli.sysinfo import collect_server_passport, format_passport_lines
 from cli.state import (
     REPO_ROOT,
     active_profiles,
     detect_ram_mb,
+    get_deploy_engine,
     infer_server_role,
     is_server_configured,
     load_server_state,
@@ -43,6 +43,7 @@ from cli.state import (
     resolve_data_dir,
     save_user_config,
 )
+from cli.sysinfo import collect_server_passport, format_passport_lines
 
 
 def _ensure_language(cli_lang: str | None) -> None:
@@ -91,6 +92,17 @@ def _is_server_mode(args: argparse.Namespace) -> bool:
     return False
 
 
+def _has_web_surface(data_dir: Path) -> bool:
+    st = load_server_state(data_dir)
+    role = infer_server_role(data_dir)
+    return (
+        role in ("web", "full")
+        or bool(st.get("web_enabled"))
+        or get_deploy_engine(data_dir) != "none"
+        or bool(active_profiles(data_dir / ".env"))
+    )
+
+
 def _server_status_banner(data_dir: Path) -> str:
     ram_gb = round(detect_ram_mb() / 1024, 1)
     lang = get_lang()
@@ -105,11 +117,15 @@ def _server_status_banner(data_dir: Path) -> str:
 
     st = load_server_state(data_dir)
     role = infer_server_role(data_dir)
+    engine = get_deploy_engine(data_dir)
     active_labels = ["Защита" if lang == "ru" else "Security"]
     if st.get("shell"):
         active_labels.append("Терминал" if lang == "ru" else "Terminal")
-    if role in ("web", "full") or st.get("web_enabled") or active_profiles(data_dir / ".env"):
-        active_labels.append("Сайты" if lang == "ru" else "Websites")
+    if _has_web_surface(data_dir):
+        if engine != "none":
+            active_labels.append(engine.title())
+        else:
+            active_labels.append("Docker")
     if role in ("agents", "full") or st.get("agents_enabled"):
         active_labels.append("ИИ-агенты" if lang == "ru" else "AI Agents")
 
@@ -122,7 +138,7 @@ def build_main_menu_options(data_dir: Path) -> list[tuple[str, str, str]]:
     """Build dynamic 4-to-6 item plain-language main menu based on active server role."""
     st = load_server_state(data_dir)
     role = infer_server_role(data_dir)
-    has_web = role in ("web", "full") or bool(st.get("web_enabled")) or bool(active_profiles(data_dir / ".env"))
+    has_web = _has_web_surface(data_dir)
     has_agents = role in ("agents", "full") or bool(st.get("agents_enabled")) or bool(st.get("ai_tools"))
 
     opts: list[tuple[str, str, str]] = []
@@ -203,8 +219,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pc", action="store_true", help="Force PC server manager mode")
     p.add_argument("--onboard", action="store_true", help="Launch interactive VPS setup wizard")
     p.add_argument("--role", choices=("security", "web", "agents", "full"), help="Server role for --onboard")
-    p.add_argument("--preset", choices=("lean", "base", "lite", "app", "full", "standard", "maximum", "docker-only"), help="Web preset for --onboard")
     p.add_argument("--engine", choices=DEPLOY_ENGINES, help="Deploy engine for --onboard")
+    p.add_argument("--domain", help="Public domain for Openship during --onboard")
     p.add_argument("--user", help="Target non-root Linux username for --onboard")
     p.add_argument("--to", dest="target_ref", default="", help="Target git tag or branch for `serverup update`")
     p.add_argument("--non-interactive", action="store_true", help="Apply setup without prompts")
@@ -252,7 +268,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.onboard:
-        return run_onboard(REPO_ROOT, role=args.role, preset=args.preset, engine=args.engine, user=args.user, non_interactive=args.non_interactive)
+        return run_onboard(
+            REPO_ROOT,
+            role=args.role,
+            engine=args.engine,
+            domain=args.domain,
+            user=args.user,
+            non_interactive=args.non_interactive,
+        )
 
     if _is_server_mode(args):
         return run_server_dashboard(REPO_ROOT)

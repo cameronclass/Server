@@ -1,8 +1,7 @@
-"""Interactive Day-2 menus & host tools: websites, features, health, settings, mail, backups & ship."""
+"""Interactive Day-2 menus & host tools: hosting platform, features, health, settings & ship."""
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import re
@@ -13,13 +12,6 @@ import tempfile
 
 from cli import VERSION, ui
 from cli.actions import (
-    _data_env,
-    action_connect_passkeys,
-    action_create_db,
-    action_create_s3,
-    action_switch_domain,
-    action_toggle_modules,
-    compose_up,
     fetch_github_keys,
     generate_redacted_report,
     require_root,
@@ -30,28 +22,33 @@ from cli.actions import (
 )
 from cli.agents import apply_ai_setup, prompt_ai_selection
 from cli.catalog import is_valid_git_ref
-from cli.engines import action_switch_engine_menu
+from cli.engines import (
+    _detect_ssh_client_ipv4,
+    action_switch_engine_menu,
+    enable_temp_panel_window,
+    openship_change_domain,
+    openship_reset_password,
+    revoke_temp_panel_window,
+    update_active_engine,
+)
 from cli.i18n import set_lang, t
 from cli.security import action_security_menu
-from cli.sysinfo import run_benchmark
 from cli.state import (
     REPO_ROOT,
-    active_profiles,
     atomic_write_text,
-    chown_to_server_user,
-    ensure_env_file,
+    get_deploy_engine,
+    get_security_settings,
     get_server_user,
     get_user_home,
-    is_valid_bucket,
     load_server_state,
     load_user_config,
-    normalize_profiles,
     read_env,
     resolve_data_dir,
     save_server_state,
     save_user_config,
     set_env_vars,
 )
+from cli.sysinfo import run_benchmark
 from cli.tailscale import action_tailscale_menu
 
 DEFAULT_REPO_URL = "https://github.com/cameronclass/Server.git"
@@ -87,9 +84,7 @@ def parse_lynis_summary(stdout: str, report_path: Path = Path("/var/log/lynis-re
     suggestions: list[str] = []
     for raw in stdout.splitlines():
         line = raw.strip()
-        if line.startswith("* ") and len(line) > 4:
-            suggestions.append(line[2:].strip())
-        elif line.startswith("! ") and len(line) > 4:
+        if (line.startswith("* ") or line.startswith("! ")) and len(line) > 4:
             suggestions.append(line[2:].strip())
     return score, suggestions[:6]
 
@@ -107,9 +102,7 @@ def action_security_audit() -> None:
     score, suggestions = parse_lynis_summary(res.stdout)
     lines = [t("lynis_score", score=score or "?")]
     if suggestions:
-        lines.append("")
-        lines.append(t("lynis_suggestions"))
-        lines.extend(f"  · {item}" for item in suggestions)
+        lines.extend(["", t("lynis_suggestions"), *(f"  · {item}" for item in suggestions)])
     else:
         lines.append(t("lynis_clean"))
     ui.note_box(t("lynis_title"), lines)
@@ -124,11 +117,7 @@ def action_benchmark() -> None:
     if choice not in ("quick", "full"):
         return
     ui.step_header(t("bench_running"))
-    rc = run_benchmark(choice)
-    if rc == 0:
-        ui.ok(t("bench_done"))
-    else:
-        ui.warn(t("bench_failed"))
+    ui.ok(t("bench_done")) if run_benchmark(choice) == 0 else ui.warn(t("bench_failed"))
 
 
 def action_install_shell(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
@@ -144,8 +133,7 @@ def action_install_shell(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         ("plain", t("ob_shell_plain_title"), t("ob_shell_plain_hint")),
     ], default=0) or "nerd"
     want_motd = ui.confirm(t("ob_shell_motd_ask"), default=True)
-    cmd = ["bash", str(repo_root / "system/shell.sh"), user, "--style", style]
-    cmd.append("--motd" if want_motd else "--no-motd")
+    cmd = ["bash", str(repo_root / "system/shell.sh"), user, "--style", style, "--motd" if want_motd else "--no-motd"]
     with ui.Spinner(t("ob_step_shell")):
         run_cmd(cmd, cwd=repo_root, capture=True)
     st = load_server_state(d_dir)
@@ -200,8 +188,7 @@ def action_self_update(repo_root: Path = REPO_ROOT, target_ref: str = "") -> int
                 run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "checkout", "-B", ref, "FETCH_HEAD"], capture=True)
         else:
             with tempfile.TemporaryDirectory(prefix="serverup-upd-") as tmp:
-                stage = Path(tmp) / "src"
-                backup = Path(tmp) / "backup"
+                stage, backup = Path(tmp) / "src", Path(tmp) / "backup"
                 backup.mkdir()
                 run_cmd(["git", "clone", "--depth", "1", "--branch", ref, repo_url, str(stage)], capture=True)
                 swapped: list[str] = []
@@ -228,19 +215,13 @@ def action_self_update(repo_root: Path = REPO_ROOT, target_ref: str = "") -> int
                             shutil.move(str(old), str(dst))
                     raise
 
-        for sh_file in [*repo_root.glob("install.sh"), *(repo_root / "system").glob("*.sh"), *(repo_root / "stack/backup").glob("*.sh")]:
+        for sh_file in [*repo_root.glob("install.sh"), *(repo_root / "system").glob("*.sh")]:
             sh_file.chmod(0o755)
-        bf_py = repo_root / "stack/backup/backup-failure.py"
-        if bf_py.is_file():
-            bf_py.chmod(0o755)
         if (repo_root / "cli/main.py").is_file():
             (repo_root / "cli/main.py").chmod(0o755)
 
     new_ver = _read_repo_version(repo_root)
-    if new_ver != old_ver:
-        ui.ok(t("set_updated_ver", old=old_ver, new=new_ver))
-    else:
-        ui.ok(t("set_updated"))
+    ui.ok(t("set_updated_ver", old=old_ver, new=new_ver) if new_ver != old_ver else t("set_updated"))
     return 0
 
 
@@ -263,7 +244,6 @@ def action_git_deploy_key(data_dir: Path = REPO_ROOT) -> None:
     comment = f"serverup-{key_name}-{socket.gethostname()}"
 
     if os.geteuid() == 0 and user and user_home:
-        # Drop privileges to target user so root never creates/chmods/chowns inside user-owned ~/.ssh
         script = (
             'set -euo pipefail; '
             'ssh_dir="$HOME/.ssh"; '
@@ -288,8 +268,7 @@ def action_git_deploy_key(data_dir: Path = REPO_ROOT) -> None:
             return
         ssh_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(ssh_dir, 0o700)
-        key_path = ssh_dir / key_name
-        pub_path = Path(f"{key_path}.pub")
+        key_path, pub_path = ssh_dir / key_name, ssh_dir / f"{key_name}.pub"
         if key_path.is_symlink() or pub_path.is_symlink():
             ui.err(f"Refusing symlink: {key_path}")
             return
@@ -301,115 +280,61 @@ def action_git_deploy_key(data_dir: Path = REPO_ROOT) -> None:
     ui.note_box("Read-only GitHub Deploy Key", [pub, "", "GitHub -> Repo -> Settings -> Deploy keys (keep write access OFF)."])
 
 
-def action_mail_webmail(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
-    if not require_root():
-        return
-    d_dir = data_dir or resolve_data_dir(repo_root)
-    env = read_env(ensure_env_file(d_dir, template_root=repo_root))
-    domain, sub, ver = env.get("SERVER_DOMAIN", "example.com"), env.get("SUBDOMAIN_MAIL", "mail"), env.get("BULWARK_LITE_VERSION", "1.25.0")
-    if "data-stalwart" not in run_cmd(["docker", "ps", "--format", "{{.Names}}"], capture=True).stdout.splitlines():
-        ui.err("Stalwart container (data-stalwart) is not running.")
-        return
-    user = ui.prompt_text(t("mail_user_prompt"), default="admin")
-    passwd = ui.prompt_text(t("mail_pass_prompt"), secret=True, validator=lambda v: None if v else "Required")
-    webmail_uri = f"https://{sub}.{domain}/webmail/"
-    ops = [
-        {"@type": "upsert", "object": "OAuthClient", "matchOn": ["clientId"], "value": {"bulwark": {
-            "clientId": "bulwark-webmail", "description": "Bulwark Lite Webmail",
-            "redirectUris": {webmail_uri: True}, "postLogoutRedirectUris": {webmail_uri: True},
-        }}},
-        {"@type": "upsert", "object": "Application", "matchOn": ["description"], "value": {"webmail": {
-            "enable": True, "description": "Bulwark Webmail",
-            "resourceUrl": f"https://github.com/bulwarkmail/webmail/releases/download/{ver}/bulwark-lite-stalwart.zip",
-            "urlPrefix": {"/webmail": True}, "oauthClientId": "bulwark-webmail",
-        }}},
-        {"@type": "create", "object": "Action", "value": {"reload_apps": {"action": "updateApps"}}},
-    ]
-    with ui.Spinner("Bulwark Lite -> Stalwart"):
-        proc_env = dict(os.environ, STALWART_PASSWORD=passwd)
-        res = subprocess.run(
-            ["docker", "exec", "-i", "-e", "HOME=/tmp", "-e", "STALWART_URL=http://127.0.0.1:8080",
-             "-e", "STALWART_AUTH=basic", "-e", f"STALWART_USER={user}", "-e", "STALWART_PASSWORD",
-             "data-stalwart", "stalwart-cli", "apply", "--stdin", "--quiet"],
-            input="\n".join(json.dumps(op) for op in ops) + "\n", text=True, capture_output=True, env=proc_env,
-        )
-        if res.returncode != 0:
-            raise RuntimeError((res.stderr or "").strip() or "Failed to configure Bulwark Lite webmail in Stalwart.")
-    ui.ok(t("mail_done", domain=domain))
-
-
-def action_backups(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
-    if not require_root():
-        return
-    d_dir = data_dir or resolve_data_dir(repo_root)
-    user = get_server_user(d_dir)
-    choice = ui.select(t("bkp_menu"), [
-        ("cfg", t("bkp_cfg")), ("run", t("bkp_run")), ("restore", t("bkp_restore")), ("back", t("back")),
-    ], allow_cancel=True)
-    if choice in (None, "back"):
-        return
-    if choice == "run":
-        run_cmd(["bash", str(repo_root / "stack/backup/run-backup.sh")], cwd=repo_root, check=False, env=_data_env(d_dir))
-        return
-    if choice == "restore":
-        run_cmd(["bash", str(repo_root / "stack/backup/restore.sh")], cwd=repo_root, check=False, env=_data_env(d_dir))
-        return
-
-    env_path = ensure_env_file(d_dir, template_root=repo_root, user=user)
-    dest = ui.select(t("bkp_dest_prompt"), [("s3", t("bkp_dest_s3")), ("ssh", t("bkp_dest_ssh")), ("tg", t("bkp_dest_tg"))])
-    updates: dict[str, str] = {}
-    if dest == "s3":
-        updates["BACKUP_EXTERNAL_S3_ENDPOINT"] = ui.prompt_text("S3 HTTPS endpoint", validator=lambda v: None if v.startswith("https://") else "Must start with https://")
-        updates["BACKUP_EXTERNAL_S3_BUCKET"] = ui.prompt_text("Bucket", validator=lambda v: None if is_valid_bucket(v) else "Invalid bucket")
-        updates["BACKUP_EXTERNAL_S3_ACCESS_KEY"] = ui.prompt_text("Access key")
-        updates["BACKUP_EXTERNAL_S3_SECRET_KEY"] = ui.prompt_text("Secret key", secret=True)
-        updates["BACKUP_EXTERNAL_S3_REGION"] = ui.prompt_text("Region", default="us-east-1")
-    elif dest == "ssh":
-        updates["BACKUP_REMOTE_HOST"] = ui.prompt_text("Remote SSH host")
-        updates["BACKUP_REMOTE_PORT"] = ui.prompt_text("Remote SSH port", default="22")
-        updates["BACKUP_REMOTE_USER"] = ui.prompt_text("Remote SSH user", default="backup")
-        updates["BACKUP_REMOTE_PATH"] = ui.prompt_text("Remote path", default="/srv/backups/serverup")
-        ui.dim(f"SSH key path: {d_dir / 'credentials/backup-ssh/id_ed25519'} (chmod 600)")
-
-    if dest == "tg" or ui.confirm("Telegram alerts?", default=False):
-        updates["TELEGRAM_BOT_TOKEN"] = ui.prompt_text("Telegram Bot Token", secret=True)
-        updates["TELEGRAM_CHAT_ID"] = ui.prompt_text("Telegram Chat ID")
-
-    updates["COMPOSE_PROFILES"] = ",".join(normalize_profiles(active_profiles(env_path) + ["backup-cli"]))
-    set_env_vars(env_path, updates, user=user)
-    with ui.Spinner(t("ob_step_docker")):
-        run_cmd(["bash", str(repo_root / "system/docker.sh")], cwd=repo_root, capture=True, env=_data_env(d_dir))
-        compose_up(repo_root, d_dir, wait=False)
-    ui.ok(t("bkp_saved"))
+def build_web_menu_options(data_dir: Path) -> list[tuple[str, str, str]]:
+    """Build strictly engine-filtered hosting menu options (zero 20m window duplication)."""
+    engine = get_deploy_engine(data_dir)
+    sec = get_security_settings(data_dir)
+    opts: list[tuple[str, str, str]] = []
+    if engine == "openship":
+        opts.extend([
+            ("update", t("web_act_update_openship"), ""),
+            ("domain", t("web_act_domain"), ""),
+            ("reset_pw", t("web_act_reset_pw"), ""),
+        ])
+    elif engine in ("dokploy", "coolify"):
+        if sec["panel_expose_active"]:
+            opts.append(("panel_close", t("eng_panel_close"), t("card_panel_window", until=sec["panel_expose_until_utc"], port=3000 if engine == "dokploy" else 8000)))
+        elif sec["firewall_mode"] == "ufw":
+            opts.append(("panel_open", t("eng_panel_open"), t("eng_panel_open_hint")))
+        opts.append(("update", t("web_act_update_paas", engine=engine.title()), ""))
+    elif engine == "caddy":
+        opts.append(("update", t("web_act_update_caddy"), ""))
+    opts.extend([("switch", t("feat_engine"), ""), ("back", t("back"), "")])
+    return opts
 
 
 def action_web_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
-    profiles = set(active_profiles(d_dir / ".env"))
-    opts: list[tuple[str, str]] = [
-        ("domain", t("web_act_domain")),
-        ("db", t("web_act_db")),
-        ("s3", t("web_act_s3")),
-        ("passkeys", t("web_act_passkeys")),
-    ]
-    if "mail" in profiles:
-        opts.append(("mail", t("web_act_mail")))
-    opts.extend([("backup", t("web_act_backup")), ("back", t("back"))])
-    choice = ui.select(t("web_menu_title"), opts, allow_cancel=True)
+    user = get_server_user(d_dir)
+    choice = ui.select(t("web_menu_title"), build_web_menu_options(d_dir), allow_cancel=True)
     if choice in (None, "back"):
         return False
-    if choice == "domain":
-        action_switch_domain(repo_root, d_dir)
-    elif choice == "db":
-        action_create_db(d_dir)
-    elif choice == "s3":
-        action_create_s3()
-    elif choice == "passkeys":
-        action_connect_passkeys(repo_root, d_dir)
-    elif choice == "mail":
-        action_mail_webmail(repo_root, d_dir)
-    elif choice == "backup":
-        action_backups(repo_root, d_dir)
+    if choice == "switch":
+        action_switch_engine_menu(repo_root, d_dir)
+    elif choice == "update":
+        if require_root():
+            update_active_engine(repo_root, d_dir, user=user)
+    elif choice == "domain":
+        if require_root():
+            dom = openship_change_domain(repo_root, d_dir, user=user)
+            ui.ok(t("domain_switched", domain=dom))
+            show_access_card(repo_root, d_dir)
+    elif choice == "reset_pw":
+        if require_root():
+            openship_reset_password(repo_root, d_dir)
+    elif choice == "panel_open":
+        if require_root():
+            client_ip = _detect_ssh_client_ipv4()
+            if not client_ip and not ui.confirm(t("eng_panel_any_ip_confirm"), default=False):
+                return False
+            with ui.Spinner(t("eng_panel_opening")):
+                until = enable_temp_panel_window(repo_root, d_dir, user=user, minutes=20, src_ip=client_ip)
+            ui.ok(t("eng_panel_opened", until=until))
+    elif choice == "panel_close":
+        if require_root():
+            with ui.Spinner(t("eng_panel_closing")):
+                revoke_temp_panel_window(repo_root, d_dir, user=user)
+            ui.ok(t("eng_panel_closed"))
     return True
 
 
@@ -417,7 +342,6 @@ def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
     d_dir = data_dir or resolve_data_dir(repo_root)
     choice = ui.select(t("feat_menu_title"), [
         ("engine", t("feat_engine")),
-        ("web", t("feat_web_modules")),
         ("ai", t("feat_ai")),
         ("shell", t("feat_shell")),
         ("ts", t("feat_tailscale")),
@@ -427,8 +351,6 @@ def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         return False
     if choice == "engine":
         action_switch_engine_menu(repo_root, d_dir)
-    elif choice == "web":
-        action_toggle_modules(repo_root, d_dir)
     elif choice == "ai":
         if not require_root():
             return True
@@ -452,11 +374,7 @@ def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
 
 def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
-    opts = [
-        ("doctor", t("health_doctor")),
-        ("lynis", t("health_lynis")),
-        ("bench", t("health_bench")),
-    ]
+    opts = [("doctor", t("health_doctor")), ("lynis", t("health_lynis")), ("bench", t("health_bench"))]
     if shutil.which("docker"):
         opts.extend([("stats", t("health_stats")), ("clean", t("health_clean"))])
     opts.extend([("report", t("health_report")), ("back", t("back"))])
@@ -518,8 +436,7 @@ def action_ship_local_image(default_target: str = "", port: int = 22) -> None:
     proj_dir = ui.prompt_text(t("ship_dir"), validator=lambda v: None if Path(v).expanduser().is_dir() else "Directory not found.")
     img = ui.prompt_text(t("ship_img"), validator=lambda v: None if re.fullmatch(r"[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+", v) else "Format: app:tag")
     raw_target = ui.prompt_text(t("ship_target"), default=default_target, validator=lambda v: None if re.fullmatch(r"[A-Za-z0-9._@-]+(:[0-9]+)?", v) and not v.startswith("-") else "Format: admin@IP")
-    target = raw_target
-    ssh_port = int(port)
+    target, ssh_port = raw_target, int(port)
     if ":" in raw_target:
         host_part, port_part = raw_target.rsplit(":", 1)
         if port_part.isdigit() and 1 <= int(port_part) <= 65535:
