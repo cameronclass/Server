@@ -227,6 +227,54 @@ EOF
   echo "OK RAM guardrails configured (user-${USER_UID}.slice: ${mem_high}M/${mem_max}M, CPU ${cpu_quota}%)"
 }
 
+configure_paseo_tinyasr() {
+  # Auto-wire Paseo dictation to local TinyASR (127.0.0.1:8765) without overwriting custom user settings
+  local cfg_file="${USER_HOME}/.paseo/config.json"
+  [[ ! -L "${USER_HOME}/.paseo" && ! -L "$cfg_file" ]] || return 0
+  runuser -u "$TARGET_USER" -- env -i HOME="$USER_HOME" USER="$TARGET_USER" PATH="/usr/local/bin:/usr/bin:/bin" \
+    python3 - "$cfg_file" <<'PY'
+import json, os, pathlib, sys, tempfile
+cfg_path = pathlib.Path(sys.argv[1])
+if cfg_path.is_symlink() or cfg_path.parent.is_symlink():
+    raise SystemExit(0)
+cfg_path.parent.mkdir(parents=True, exist_ok=True)
+data = {}
+if cfg_path.is_file():
+    try:
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+data.setdefault("version", 1)
+features = data.setdefault("features", {})
+if not isinstance(features, dict):
+    features = {}
+    data["features"] = features
+dictation = features.setdefault("dictation", {})
+if not isinstance(dictation, dict):
+    dictation = {}
+    features["dictation"] = dictation
+cur_stt = dictation.get("stt")
+if not isinstance(cur_stt, dict) or cur_stt.get("provider") in (None, "", "local"):
+    dictation["stt"] = {
+        "provider": "openai",
+        "baseUrl": "http://127.0.0.1:8765/v1",
+        "model": "tinyasr-en-ru-uk",
+    }
+fd, tmp = tempfile.mkstemp(prefix=".config.", dir=str(cfg_path.parent))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, cfg_path)
+except Exception:
+    pathlib.Path(tmp).unlink(missing_ok=True)
+    raise
+PY
+}
+
 cmd_install() {
   local tool_id="${1:-}"
   case "$tool_id" in
@@ -242,20 +290,63 @@ cmd_install() {
     agy)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://antigravity.google/cli/install.sh | bash'
       ;;
-    agy-swap)
-      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://raw.githubusercontent.com/aklkbqx/agy-swap/main/install.sh | bash'
+    omp)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://omp.sh/install | sh'
+      ;;
+    command-code)
+      run_as_user 'npm install -g command-code@latest'
+      ;;
+    orca)
+      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 240 https://github.com/stablyai/orca/releases/latest/download/install-orca-server.sh | sh'
+      ;;
+    paseo)
+      run_as_user 'npm install -g @getpaseo/cli'
+      if [ -x "${USER_HOME}/.local/bin/tinyasr-server" ]; then
+        configure_paseo_tinyasr
+      fi
+      ;;
+    hapi)
+      run_as_user 'npm install -g @twsxtd/hapi --registry=https://registry.npmjs.org'
       ;;
     t3code)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://t3.codes/install.sh | sh'
-      ;;
-    happy)
-      run_as_user 'npm install -g happy'
       ;;
     hermes)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 240 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --skip-setup --skip-browser'
       ;;
     openclaw)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 240 https://openclaw.ai/install.sh | OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash -s -- --no-onboard'
+      ;;
+    tinyasr)
+      if ! command -v ffmpeg >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
+        apt-get -o DPkg::Lock::Timeout=120 install -y ffmpeg >/dev/null
+      fi
+      local tasr_dir="${USER_HOME}/.local/share/tinyasr-openai"
+      local tasr_bin="${USER_HOME}/.local/bin/tinyasr-server"
+      [[ ! -L "${USER_HOME}/.local" && ! -L "${USER_HOME}/.local/share" && ! -L "$tasr_dir" && ! -L "$tasr_bin" ]] || {
+        echo "Refusing symlinked TinyASR path: ${tasr_dir}" >&2
+        exit 1
+      }
+      run_as_user '
+        dir="$HOME/.local/share/tinyasr-openai"
+        mkdir -p "$HOME/.local/share" "$HOME/.local/bin"
+        if [ -d "$dir/.git" ]; then
+          git -C "$dir" pull --ff-only
+        else
+          rm -rf "$dir"
+          git clone --depth 1 https://github.com/lattelix/tinyasr-openai.git "$dir"
+        fi
+        cd "$dir"
+        node assets.mjs
+        printf "%s\n" "#!/usr/bin/env bash" "set -euo pipefail" "exec node \"\$HOME/.local/share/tinyasr-openai/server.mjs\" \"\$@\"" > "$HOME/.local/bin/tinyasr-server"
+        chmod 755 "$HOME/.local/bin/tinyasr-server"
+      '
+      cmd_service tinyasr enable
+      if run_as_user 'command -v paseo >/dev/null 2>&1' || [ -d "${USER_HOME}/.paseo" ]; then
+        configure_paseo_tinyasr
+      fi
       ;;
     skillshare)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 120 https://raw.githubusercontent.com/runkids/skillshare/main/install.sh | sh'
@@ -273,14 +364,23 @@ cmd_install() {
 
 build_agent_service_unit() {
   local tool_id="$1" bin_path="$2"
-  local exec_args=""
+  local exec_args="" extra_env=""
   case "$tool_id" in
+    orca)     exec_args="serve --bind 127.0.0.1 --port 6768 --pairing-address 127.0.0.1" ;;
+    paseo)    exec_args="daemon run"; extra_env=$'Environment="PASEO_LISTEN=127.0.0.1:6767"\nEnvironment="PASEO_WEB_UI_ENABLED=true"' ;;
+    hapi)     exec_args="hub"; extra_env='Environment="HAPI_LISTEN_HOST=127.0.0.1"' ;;
     t3code)   exec_args="serve --host 127.0.0.1 --port 3773" ;;
     opencode) exec_args="serve --hostname 127.0.0.1 --port 4096" ;;
     openclaw) exec_args="gateway --bind loopback --port 18789" ;;
     hermes)   exec_args="gateway run" ;;
+    tinyasr)  exec_args=""; extra_env='Environment="PORT=8765"' ;;
     *) echo "Tool does not support 24/7 background service: ${tool_id}" >&2; return 1 ;;
   esac
+
+  local exec_line="${bin_path}"
+  if [ -n "$exec_args" ]; then
+    exec_line="${bin_path} ${exec_args}"
+  fi
 
   cat <<EOF
 # Managed by serverup — strictly loopback-bound 24/7 AI service (no public firewall ports)
@@ -297,7 +397,8 @@ WorkingDirectory=${USER_HOME}
 Environment="HOME=${USER_HOME}"
 Environment="USER=${TARGET_USER}"
 Environment="PATH=${USER_PATH}"
-ExecStart=${bin_path} ${exec_args}
+${extra_env}
+ExecStart=${exec_line}
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
@@ -311,10 +412,14 @@ cmd_service() {
   local tool_id="${1:-}" action="${2:-}"
   local bin_name=""
   case "$tool_id" in
+    orca)     bin_name="orca-ide" ;;
+    paseo)    bin_name="paseo" ;;
+    hapi)     bin_name="hapi" ;;
     t3code)   bin_name="t3" ;;
     opencode) bin_name="opencode" ;;
     openclaw) bin_name="openclaw" ;;
     hermes)   bin_name="hermes" ;;
+    tinyasr)  bin_name="tinyasr-server" ;;
     *)
       echo "Tool does not support 24/7 service: ${tool_id}" >&2
       exit 1
@@ -372,7 +477,7 @@ cmd_service() {
 cmd_uninstall() {
   local tool_id="${1:-}"
   case "$tool_id" in
-    claude|codex|opencode|agy|agy-swap|t3code|happy|hermes|openclaw|skillshare|rtk) ;;
+    claude|codex|agy|opencode|omp|command-code|orca|paseo|hapi|t3code|hermes|openclaw|tinyasr|skillshare|rtk) ;;
     *)
       echo "Unknown tool_id: ${tool_id}" >&2
       exit 1
@@ -388,17 +493,21 @@ cmd_uninstall() {
   fi
 
   case "$tool_id" in
-    codex)      run_as_user 'npm uninstall -g @openai/codex >/dev/null 2>&1 || true' ;;
-    opencode)   run_as_user 'npm uninstall -g opencode-ai >/dev/null 2>&1 || true' ;;
-    happy)      run_as_user 'npm uninstall -g happy >/dev/null 2>&1 || true' ;;
-    openclaw)   run_as_user 'npm uninstall -g openclaw >/dev/null 2>&1 || true; rm -f "$HOME/.local/bin/openclaw"' ;;
-    claude)     run_as_user 'rm -f "$HOME/.local/bin/claude"' ;;
-    agy)        run_as_user 'rm -f "$HOME/.local/bin/agy"' ;;
-    agy-swap)   run_as_user 'rm -f "$HOME/.local/bin/agy-swap"' ;;
-    t3code)     run_as_user 'rm -f "$HOME/.local/bin/t3" "$HOME/.local/bin/t3code"' ;;
-    hermes)     run_as_user 'rm -f "$HOME/.local/bin/hermes" "$HOME/.hermes/bin/hermes"' ;;
-    skillshare) run_as_user 'rm -f "$HOME/.local/bin/skillshare"' ;;
-    rtk)        run_as_user 'rm -f "$HOME/.local/bin/rtk" "$HOME/.cargo/bin/rtk"' ;;
+    codex)        run_as_user 'npm uninstall -g @openai/codex >/dev/null 2>&1 || true' ;;
+    opencode)     run_as_user 'npm uninstall -g opencode-ai >/dev/null 2>&1 || true' ;;
+    command-code) run_as_user 'npm uninstall -g command-code >/dev/null 2>&1 || true' ;;
+    paseo)        run_as_user 'npm uninstall -g @getpaseo/cli >/dev/null 2>&1 || true' ;;
+    hapi)         run_as_user 'npm uninstall -g @twsxtd/hapi >/dev/null 2>&1 || true' ;;
+    openclaw)     run_as_user 'npm uninstall -g openclaw >/dev/null 2>&1 || true; rm -f "$HOME/.local/bin/openclaw"' ;;
+    claude)       run_as_user 'rm -f "$HOME/.local/bin/claude"' ;;
+    agy)          run_as_user 'rm -f "$HOME/.local/bin/agy"' ;;
+    omp)          run_as_user 'rm -f "$HOME/.local/bin/omp"' ;;
+    orca)         run_as_user 'rm -rf "$HOME/.local/share/orca-server" "$HOME/.local/bin/orca-ide"' ;;
+    t3code)       run_as_user 'rm -f "$HOME/.local/bin/t3" "$HOME/.local/bin/t3code"' ;;
+    hermes)       run_as_user 'rm -f "$HOME/.local/bin/hermes" "$HOME/.hermes/bin/hermes"' ;;
+    tinyasr)      run_as_user 'rm -rf "$HOME/.local/share/tinyasr-openai" "$HOME/.local/bin/tinyasr-server"' ;;
+    skillshare)   run_as_user 'rm -f "$HOME/.local/bin/skillshare"' ;;
+    rtk)          run_as_user 'rm -f "$HOME/.local/bin/rtk" "$HOME/.cargo/bin/rtk"' ;;
   esac
 
   echo "OK uninstalled ${tool_id} for ${TARGET_USER} (user data folders untouched)"

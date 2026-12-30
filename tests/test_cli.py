@@ -23,7 +23,7 @@ _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2704\u2708-
 
 class CliUnitV5Tests(unittest.TestCase):
     def test_version_and_i18n_en_ru_parity_placeholders_and_zero_emojis(self):
-        self.assertEqual(VERSION, "5.0.1")
+        self.assertEqual(VERSION, "5.1.0")
         en_keys = set(i18n.STRINGS["en"])
         ru_keys = set(i18n.STRINGS["ru"])
         self.assertEqual(en_keys, ru_keys, f"Key mismatch: en-ru={en_keys - ru_keys}, ru-en={ru_keys - en_keys}")
@@ -85,7 +85,7 @@ class CliUnitV5Tests(unittest.TestCase):
 
         self.assertTrue(catalog.is_valid_extra_port_rule("8443/tcp"))
         self.assertTrue(catalog.is_valid_extra_port_rule("198.51.100.5:9000/udp"))
-        for bad in ("8080/tcp", "08080/tcp", "2377/tcp", "18789/tcp", "127.0.0.1:9000/tcp", "00.0.0.0:8443/tcp"):
+        for bad in ("8080/tcp", "08080/tcp", "2377/tcp", "3006/tcp", "6767/tcp", "6768/tcp", "8765/tcp", "18789/tcp", "127.0.0.1:9000/tcp", "00.0.0.0:8443/tcp"):
             self.assertFalse(catalog.is_valid_extra_port_rule(bad), bad)
 
         self.assertTrue(catalog.is_valid_git_ref("v5.0.0"))
@@ -103,8 +103,38 @@ class CliUnitV5Tests(unittest.TestCase):
         self.assertFalse(hasattr(catalog, "ALL_MODULES"))
 
         cli_ids = {t.id for t in catalog.tools_by_layer("cli", include_conditional=True)}
-        self.assertTrue({"claude", "codex", "opencode", "agy", "agy-swap"}.issubset(cli_ids))
-        self.assertEqual({t.id for t in catalog.background_tools()}, {"t3code", "opencode", "hermes", "openclaw"})
+        self.assertEqual(cli_ids, {"claude", "codex", "agy", "opencode", "omp", "command-code"})
+        ui_ids = {t.id for t in catalog.tools_by_layer("ui")}
+        self.assertEqual(ui_ids, {"orca", "paseo", "hapi", "t3code"})
+        self.assertEqual(
+            {t.id for t in catalog.background_tools()},
+            {"orca", "paseo", "hapi", "t3code", "opencode", "hermes", "openclaw", "tinyasr"},
+        )
+        for tid in ("orca", "paseo", "hapi", "t3code", "tinyasr"):
+            spec = catalog.get_tool(tid)
+            self.assertIsNotNone(spec)
+            self.assertTrue(spec.connect_en and spec.connect_ru, f"Missing connect guide for {tid}")
+
+        # Quick onboarding selection uses 2 multiselects, auto-enables skillshare, and warns if shell chosen without CLI agent
+        with patch.object(agents.ui, "multiselect", side_effect=[[], ["paseo", "tinyasr"]]), \
+             patch.object(agents.ui, "warn") as m_warn:
+            picked, ws, needs_ts = agents.prompt_ai_selection(quick=True)
+        self.assertEqual(picked, ["paseo", "tinyasr", "skillshare"])
+        self.assertEqual(ws, "")
+        self.assertFalse(needs_ts)
+        m_warn.assert_called_once()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            state.save_server_state(d, {"role": "agents", "ai_tools": ["paseo", "orca", "hapi", "t3code", "tinyasr"]})
+            with patch.object(agents, "detect_installed_tools", return_value=[]):
+                i18n.set_lang("ru")
+                guide_ru = "\n".join(agents.agent_connect_lines(d))
+                i18n.set_lang("en")
+                guide_en = "\n".join(agents.agent_connect_lines(d))
+            for needle in ("paseo daemon pair --relay", "orca-ide pair", "hapi hub --relay", "t3 up", "127.0.0.1:8765/v1"):
+                self.assertIn(needle, guide_ru)
+                self.assertIn(needle, guide_en)
 
     def test_ram_guardrails_math_and_data_dir_fail_closed(self):
         g2 = state.compute_ram_guardrails(1968, 2048, cpu_count=2)

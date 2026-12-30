@@ -7,7 +7,7 @@ set -euo pipefail
 # One-liner on a fresh VPS:
 #   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | sudo bash
 # Pinned release version:
-#   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.0.1/install.sh | sudo bash -s -- --version v5.0.1
+#   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.1.0/install.sh | sudo bash -s -- --version v5.1.0
 # One-liner on macOS / Linux PC:
 #   curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh | bash
 # Local repo install:

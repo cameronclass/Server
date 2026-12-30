@@ -75,7 +75,7 @@ def is_valid_folder_name(value: str, *, allow_reserved: bool = False) -> bool:
     return True
 
 
-_DENYLISTED_EXTRA_PORTS = frozenset({2377, 7946, 4789, 3773, 4096, 18789})
+_DENYLISTED_EXTRA_PORTS = frozenset({2377, 7946, 4789, 3006, 3773, 4096, 6767, 6768, 8765, 18789})
 
 
 def is_valid_extra_port_rule(value: str) -> bool:
@@ -233,7 +233,7 @@ ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {e.id: e for e in ENGINE_SPECS}
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """Single registry entry for an AI agent, remote UI, 24/7 assistant, or skill tool."""
+    """Single registry entry for an AI agent, remote shell, 24/7 assistant, voice STT, or skill tool."""
 
     id: str
     layer: str  # cli | ui | assistant | skills
@@ -244,27 +244,30 @@ class ToolSpec:
     hint_ru: str
     usage_en: str
     usage_ru: str
+    connect_en: tuple[str, ...] = ()
+    connect_ru: tuple[str, ...] = ()
     requires_node: bool = False
     needs_private_net: bool = False
     conditional_on: str = ""
     extra_bins: tuple[str, ...] = ()
     service_cmd: tuple[str, ...] = ()
     service_port: int = 0
+    tailscale_expose: bool = True
     version_cmd: tuple[str, ...] = ("--version",)
 
 
 AI_TOOLS: tuple[ToolSpec, ...] = (
-    # Layer 1 — CLI coding agents
+    # Layer 1 — CLI coding agents (exact curated 6)
     ToolSpec(
         id="claude",
         layer="cli",
         binary="claude",
         title_en="Claude Code (claude)",
         title_ru="Claude Code (claude)",
-        hint_en="Anthropic coding agent in your terminal.",
-        hint_ru="Агент для кода от Anthropic прямо в терминале.",
-        usage_en="claude — start Claude Code in any project folder",
-        usage_ru="claude — запустить Claude Code в папке проекта",
+        hint_en="Anthropic coding agent (Claude Pro/Max or API).",
+        hint_ru="Агент от Anthropic (подписка Claude Pro/Max или API).",
+        usage_en="claude — sign in with `claude auth login` and start in any project",
+        usage_ru="claude — вход: `claude auth login`, запуск в папке проекта: `claude`",
     ),
     ToolSpec(
         id="codex",
@@ -272,25 +275,11 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
         binary="codex",
         title_en="OpenAI Codex (codex)",
         title_ru="OpenAI Codex (codex)",
-        hint_en="OpenAI coding agent using your ChatGPT plan or API.",
-        hint_ru="Агент OpenAI по подписке ChatGPT или API.",
-        usage_en="codex — start Codex CLI",
-        usage_ru="codex — запустить Codex",
+        hint_en="OpenAI coding agent (ChatGPT plan or API).",
+        hint_ru="Агент от OpenAI (подписка ChatGPT или API).",
+        usage_en="codex — sign in with `codex login` and start Codex CLI",
+        usage_ru="codex — вход: `codex login`, запуск: `codex`",
         requires_node=True,
-    ),
-    ToolSpec(
-        id="opencode",
-        layer="cli",
-        binary="opencode",
-        title_en="OpenCode (opencode)",
-        title_ru="OpenCode (opencode)",
-        hint_en="Open-source agent for any model + built-in phone/web access.",
-        hint_ru="Открытый агент под любые модели + встроенный веб-доступ.",
-        usage_en="opencode (or `opencode pair --remote` for browser/phone)",
-        usage_ru="opencode (или `opencode pair --remote` для браузера/телефона)",
-        requires_node=True,
-        service_cmd=("serve", "--hostname", "127.0.0.1", "--port", "4096"),
-        service_port=4096,
     ),
     ToolSpec(
         id="agy",
@@ -298,50 +287,159 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
         binary="agy",
         title_en="Antigravity CLI (agy)",
         title_ru="Antigravity CLI (agy)",
-        hint_en="Google terminal coding agent (replaces Gemini CLI).",
-        hint_ru="Терминальный агент от Google (пришёл на смену Gemini CLI).",
+        hint_en="Google coding agent in your terminal.",
+        hint_ru="Терминальный агент от Google.",
         usage_en="agy — start Antigravity CLI",
         usage_ru="agy — запустить Antigravity CLI",
     ),
     ToolSpec(
-        id="agy-swap",
+        id="opencode",
         layer="cli",
-        binary="agy-swap",
-        title_en="Account switcher for agy (agy-swap)",
-        title_ru="Переключатель аккаунтов для agy (agy-swap)",
-        hint_en="Track quotas and switch Google accounts in one terminal.",
-        hint_ru="Показывает квоты и переключает аккаунты Google в одном окне.",
-        usage_en="agy-swap — switch Antigravity accounts & view quotas",
-        usage_ru="agy-swap — переключить аккаунт Antigravity и проверить квоты",
-        conditional_on="agy",
+        binary="opencode",
+        title_en="OpenCode (opencode)",
+        title_ru="OpenCode (opencode)",
+        hint_en="Open-source coding agent supporting many providers & subscriptions.",
+        hint_ru="Открытый агент для разных моделей и подписок.",
+        usage_en="opencode — start OpenCode in any project folder",
+        usage_ru="opencode — запустить OpenCode в папке проекта",
+        requires_node=True,
+        service_cmd=("serve", "--hostname", "127.0.0.1", "--port", "4096"),
+        service_port=4096,
     ),
-    # Layer 2 — Mobile / desktop / web control planes
+    ToolSpec(
+        id="omp",
+        layer="cli",
+        binary="omp",
+        title_en="OMP / Oh My Pi (omp)",
+        title_ru="OMP / Oh My Pi (omp)",
+        hint_en="Fast open-source coding agent with LSP, worktrees & ACP support.",
+        hint_ru="Быстрый открытый агент с LSP, изолированными ветками и поддержкой ACP.",
+        usage_en="omp — start Oh My Pi in any project folder",
+        usage_ru="omp — запустить Oh My Pi в папке проекта",
+    ),
+    ToolSpec(
+        id="command-code",
+        layer="cli",
+        binary="cmd",
+        extra_bins=("command-code",),
+        title_en="Command Code (cmd)",
+        title_ru="Command Code (cmd)",
+        hint_en="Adaptive coding agent that learns your style & project taste.",
+        hint_ru="Агент, который запоминает ваш стиль кода и предпочтения.",
+        usage_en="cmd — sign in with `cmd login` and launch in any project",
+        usage_ru="cmd — вход: `cmd login`, запуск в папке проекта: `cmd`",
+        requires_node=True,
+    ),
+    # Layer 2 — Cross-platform desktop, web & mobile control shells (4 choices)
+    ToolSpec(
+        id="orca",
+        layer="ui",
+        binary="orca-ide",
+        title_en="Orca (Mac, Win, Linux, iOS, Android · all 6 agents · TinyASR)",
+        title_ru="Orca (Mac, Win, Linux, iOS, Android · все 6 агентов · свой голос TinyASR)",
+        hint_en="Full workspace: chat/terminal switch, diffs, editor, browser & bots. Uses SSH or Tailscale.",
+        hint_ru="Мощная среда: чат/терминал, редактор, браузер, боты. Работает по SSH или через Tailscale.",
+        usage_en="orca-ide serve — headless Orca server (pair with desktop & mobile over Tailscale)",
+        usage_ru="orca-ide serve — сервер Orca на VPS (подключение с ПК и телефона через Tailscale)",
+        connect_en=(
+            "Desktop (Mac/Win/Linux): download at https://orca.dev/download",
+            "  Option A (simplest, SSH): Settings -> Remote hosts -> Add SSH host -> this VPS.",
+            "  Option B (server + mobile): enable Tailscale, run `orca-ide serve service install` and `orca-ide pair --address <tailscale-IP>` -> paste Access link in Settings -> Remote hosts -> Add server.",
+            "Phone (iOS/Android): install Orca IDE from App Store / Google Play -> scan QR code from Orca.",
+            "Voice (TinyASR): Settings -> Voice -> OpenAI-compatible -> URL http://127.0.0.1:8765/v1, model tinyasr-en-ru-uk (mobile inherits automatically).",
+        ),
+        connect_ru=(
+            "Компьютер (Mac/Win/Linux): скачайте приложение на https://orca.dev/download",
+            "  Способ 1 (проще, по SSH): Settings -> Remote hosts -> Add SSH host -> укажите этот VPS.",
+            "  Способ 2 (сервер + телефон): включите Tailscale, на VPS выполните `orca-ide serve service install` и `orca-ide pair --address <IP-Tailscale>` -> вставьте ссылку в Settings -> Remote hosts -> Add server.",
+            "Телефон (iOS/Android): поставьте Orca IDE из App Store / Google Play -> отсканируйте QR-код из Orca.",
+            "Голос (TinyASR): Settings -> Voice -> OpenAI-compatible -> адрес http://127.0.0.1:8765/v1, модель tinyasr-en-ru-uk (подхватится и на телефоне).",
+        ),
+        needs_private_net=True,
+        service_cmd=("serve", "--bind", "127.0.0.1", "--port", "6768", "--pairing-address", "127.0.0.1"),
+        service_port=6768,
+    ),
+    ToolSpec(
+        id="paseo",
+        layer="ui",
+        binary="paseo",
+        title_en="Paseo (Mac, Win, Linux, iOS, Android, web · auto TinyASR)",
+        title_ru="Paseo (Mac, Win, Linux, iOS, Android, веб · автонастройка TinyASR)",
+        hint_en="VPS-native daemon with free E2E relay (no Tailscale needed) & shared phone terminals.",
+        hint_ru="Лучший серверный демон для VPS: бесплатный шифрованный релей (без Tailscale) и общие терминалы на телефоне.",
+        usage_en="paseo daemon pair --relay — pair phone & desktop with QR code (or `paseo daemon start`)",
+        usage_ru="paseo daemon pair --relay — подключить телефон и ПК по QR-коду (без Tailscale)",
+        connect_en=(
+            "Phone (iOS/Android, no Tailscale needed): install Paseo (App Store / Google Play) -> on VPS run `paseo daemon start && paseo daemon pair --relay` -> scan QR code.",
+            "Desktop (Mac/Win/Linux): download at https://paseo.sh/download -> Settings -> Add host -> Remote SSH (`ssh://user@VPS`) or paste the pairing link.",
+            "Web browser: enable 24/7 service in serverup -> open via Tailscale (`:6767`) or SSH tunnel (`http://127.0.0.1:6767`).",
+            "Voice (TinyASR): auto-configured when TinyASR is installed (`http://127.0.0.1:8765/v1`, `tinyasr-en-ru-uk`) — works on PC, web & mobile.",
+        ),
+        connect_ru=(
+            "Телефон (iOS/Android, без Tailscale): поставьте Paseo (App Store / Google Play) -> на VPS выполните `paseo daemon start && paseo daemon pair --relay` -> отсканируйте QR-код.",
+            "Компьютер (Mac/Win/Linux): скачайте на https://paseo.sh/download -> Settings -> Add host -> Remote SSH (`ssh://user@VPS`) или вставьте ссылку подключения.",
+            "Браузер (веб): включите службу 24/7 в меню serverup -> откройте через Tailscale (`:6767`) или SSH-туннель (`http://127.0.0.1:6767`).",
+            "Голос (TinyASR): если выбран TinyASR, настраивается автоматически — диктовка сразу работает на ПК, в вебе и в телефоне.",
+        ),
+        requires_node=True,
+        needs_private_net=False,
+        service_cmd=("daemon", "run"),
+        service_port=6767,
+    ),
+    ToolSpec(
+        id="hapi",
+        layer="ui",
+        binary="hapi",
+        title_en="HAPI (iOS, Android, web/PWA + Telegram Mini App · TinyASR)",
+        title_ru="HAPI (iOS, Android, веб + Telegram Mini App · свой голос TinyASR)",
+        hint_en="Live terminal <-> phone handoff, free PWA & Telegram Mini App, encrypted relay.",
+        hint_ru="Живая передача сессии терминал <-> телефон, бесплатный веб/PWA и Telegram Mini App (нативные приложения платные).",
+        usage_en="hapi hub --relay — start hub & print QR codes (`hapi runner start` for remote spawning)",
+        usage_ru="hapi hub --relay — запустить хаб и показать QR-коды (`hapi runner start` для запуска задач с телефона)",
+        connect_en=(
+            "Start on VPS (no Tailscale needed): run `hapi hub --relay` (prints web URL + 2 QR codes) and `hapi runner start`.",
+            "Free Web / Phone PWA: open the printed URL or scan Web QR -> Add to Home Screen (includes push notifications).",
+            "Telegram Mini App: connect your Telegram bot in HAPI Settings to steer agents inside Telegram.",
+            "Native Phone App (paid): install HAPI (App Store / Google Play) -> scan Companion QR code.",
+            "Voice (TinyASR): Settings -> Voice -> OpenAI-compatible -> URL http://127.0.0.1:8765/v1, model tinyasr-en-ru-uk.",
+        ),
+        connect_ru=(
+            "Запуск на VPS (без Tailscale): выполните `hapi hub --relay` (выдаст ссылку и 2 QR-кода) и `hapi runner start`.",
+            "Бесплатный веб и телефон (PWA): отсканируйте Web QR-код -> «На экран Домой» (есть пуш-уведомления).",
+            "Telegram Mini App: привяжите Telegram-бота в настройках HAPI, чтобы управлять агентами прямо в Telegram.",
+            "Нативное приложение (платное): HAPI в App Store / Google Play -> отсканируйте Companion QR-код.",
+            "Голос (TinyASR): Settings -> Voice -> OpenAI-compatible -> адрес http://127.0.0.1:8765/v1, модель tinyasr-en-ru-uk.",
+        ),
+        requires_node=True,
+        needs_private_net=False,
+        service_cmd=("hub",),
+        service_port=3006,
+    ),
     ToolSpec(
         id="t3code",
         layer="ui",
         binary="t3",
-        title_en="T3 Code (Mac, Windows, iOS, Android & web)",
-        title_ru="T3 Code (приложение на Mac, Windows, iPhone, Android и веб)",
-        hint_en="Control Claude, Codex & OpenCode from phone or desktop with Git diffs.",
-        hint_ru="Управляйте Claude, Codex и OpenCode с телефона или компьютера.",
-        usage_en="t3 — start T3 Code server (connect via Tailscale or T3 Connect)",
-        usage_ru="t3 — запустить сервер T3 Code (подключение через Tailscale или T3 Connect)",
-        needs_private_net=True,
+        title_en="T3 Code (Mac, Win, Linux, iOS, Android, web · cloud voice only)",
+        title_ru="T3 Code (Mac, Win, Linux, iOS, Android, веб · голос только через облако)",
+        hint_en="Fast control plane with T3 Connect (free up to 3 VPS). Does NOT support local TinyASR.",
+        hint_ru="Быстрый пульт с T3 Connect (бесплатно до 3 VPS). Локальный TinyASR не поддерживает.",
+        usage_en="t3 up — pair this VPS with T3 Connect (or `t3 status` to check connection)",
+        usage_ru="t3 up — привязать сервер через T3 Connect (`t3 status` покажет статус)",
+        connect_en=(
+            "Pair VPS (no Tailscale, free up to 3 hosts): run `t3 up` (or `t3 connect --for you@email.com`) -> approve the printed link.",
+            "Desktop (Mac/Win/Linux): download at https://t3.codes/download -> sign in to T3 Connect (VPS appears automatically).",
+            "Phone & Web: install T3 Code (App Store / Google Play) or open https://app.t3.codes -> sign in to the same account.",
+            "Voice note: supports cloud API keys only (OpenAI / xAI / OpenRouter / ElevenLabs), not local TinyASR.",
+        ),
+        connect_ru=(
+            "Привязка VPS (без Tailscale, бесплатно до 3 серверов): на VPS выполните `t3 up` (или `t3 connect --for ваш@email`) -> подтвердите ссылку.",
+            "Компьютер (Mac/Win/Linux): скачайте на https://t3.codes/download -> войдите в T3 Connect (сервер появится сам).",
+            "Телефон и веб: поставьте T3 Code (App Store / Google Play) или откройте https://app.t3.codes -> войдите в тот же аккаунт.",
+            "Голос: работают только облачные ключи (OpenAI / xAI / OpenRouter / ElevenLabs), локальный TinyASR не поддерживается.",
+        ),
+        needs_private_net=False,
         service_cmd=("serve", "--host", "127.0.0.1", "--port", "3773"),
         service_port=3773,
-    ),
-    ToolSpec(
-        id="happy",
-        layer="ui",
-        binary="happy",
-        title_en="Happy Coder (lightweight phone alerts)",
-        title_ru="Happy Coder (лёгкий пульт с уведомлениями на телефон)",
-        hint_en="Approve agent steps from your phone over an encrypted relay.",
-        hint_ru="Подтверждайте шаги Claude и Codex с телефона через шифрованный канал.",
-        usage_en="happy — launch Claude/Codex with phone notifications",
-        usage_ru="happy — запустить Claude/Codex с уведомлениями на телефон",
-        requires_node=True,
-        needs_private_net=False,
     ),
     # Layer 3 — 24/7 autonomous assistants in messengers
     ToolSpec(
@@ -354,7 +452,7 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
         hint_ru="Работает в Telegram, WhatsApp и Discord, сам запоминает полезные навыки.",
         usage_en="hermes setup — connect models and Telegram/WhatsApp",
         usage_ru="hermes setup — подключить модели и Telegram/WhatsApp",
-        needs_private_net=True,
+        needs_private_net=False,
         service_cmd=("gateway", "run"),
         service_port=0,
     ),
@@ -369,11 +467,37 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
         usage_en="openclaw onboard — link your messenger and start 24/7 gateway",
         usage_ru="openclaw onboard — привязать мессенджер и запустить ассистента 24/7",
         requires_node=True,
-        needs_private_net=True,
+        needs_private_net=False,
         service_cmd=("gateway", "--bind", "loopback", "--port", "18789"),
         service_port=18789,
     ),
-    # Layer 4 — Shared skills, rules, MCP & token optimization
+    # Layer 4 — Local voice STT, shared skills, rules, MCP & token optimization
+    ToolSpec(
+        id="tinyasr",
+        layer="skills",
+        binary="tinyasr-server",
+        title_en="Telegram TinyASR local voice STT (EN/RU/UK, ~100 MB RAM)",
+        title_ru="Голосовой ввод Telegram TinyASR на сервере (RU/EN/UK, ~100 МБ памяти)",
+        hint_en="Private CPU speech-to-text on 127.0.0.1:8765 for Paseo (auto), Orca & HAPI. No GPU needed.",
+        hint_ru="Бесплатная локальная транскрибация без GPU на 127.0.0.1:8765 для Paseo (авто), Orca и HAPI.",
+        usage_en="TinyASR local STT -> http://127.0.0.1:8765/v1 (model: tinyasr-en-ru-uk, token: local)",
+        usage_ru="TinyASR локальный голос -> http://127.0.0.1:8765/v1 (модель: tinyasr-en-ru-uk, ключ: local)",
+        connect_en=(
+            "Local OpenAI-compatible STT endpoint (loopback-only): http://127.0.0.1:8765/v1",
+            "Model: tinyasr-en-ru-uk  ·  Token (if UI requires one): local  ·  Languages: EN, RU, UK.",
+            "Paseo picks it up automatically; in Orca & HAPI select OpenAI-compatible voice and paste the URL above.",
+        ),
+        connect_ru=(
+            "Локальный OpenAI-совместимый адрес (только внутри VPS): http://127.0.0.1:8765/v1",
+            "Модель: tinyasr-en-ru-uk  ·  Ключ (если поле обязательно): local  ·  Языки: RU, EN, UK.",
+            "Paseo подхватывает его сам; в Orca и HAPI выберите OpenAI-compatible голос и вставьте адрес выше.",
+        ),
+        requires_node=True,
+        service_cmd=(),
+        service_port=8765,
+        tailscale_expose=False,
+        version_cmd=(),
+    ),
     ToolSpec(
         id="skillshare",
         layer="skills",
@@ -417,7 +541,7 @@ def get_tool(tool_id: str) -> ToolSpec | None:
 
 
 def background_tools() -> list[ToolSpec]:
-    return [tool for tool in AI_TOOLS if tool.service_cmd]
+    return [tool for tool in AI_TOOLS if tool.service_cmd or tool.service_port]
 
 
 def resolve_tool_binary(tool: ToolSpec, user_home: Path | None = None) -> Path | None:

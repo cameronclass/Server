@@ -35,14 +35,15 @@ class TailscaleServeTests(unittest.TestCase):
             ohome = d / "openship"
             ohome.mkdir()
             (ohome / "ports.json").write_text(json.dumps({"api": 4200, "dashboard": 3201}), encoding="utf-8")
-            state.save_server_state(d, {"role": "full", "deploy_engine": "openship", "ai_tools": ["t3code"]})
+            state.save_server_state(d, {"role": "full", "deploy_engine": "openship", "ai_tools": ["orca", "paseo", "hapi", "t3code", "tinyasr"]})
             (d / ".env").write_text("DEPLOY_ENGINE=openship\nCOMPOSE_PROFILES=whodb,beszel,wg-easy\n", encoding="utf-8")
 
             with patch.dict(os.environ, {"OPENSHIP_HOME": str(ohome)}), \
                  patch.object(tailscale, "detect_installed_tools", return_value=[]):
                 targets = tailscale.list_serve_targets(d)
             by_id = {str(t["id"]): int(t["port"]) for t in targets}
-            self.assertEqual(by_id, {"openship": 3201, "t3code": 3773})
+            self.assertEqual(by_id, {"openship": 3201, "orca": 6768, "paseo": 6767, "hapi": 3006, "t3code": 3773})
+            self.assertNotIn("tinyasr", by_id)
             for legacy in ("whodb", "beszel", "dozzle", "cup", "wg-easy"):
                 self.assertNotIn(legacy, by_id)
 

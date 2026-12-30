@@ -2,6 +2,15 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.1.0] - 2026-12-30
+
+### Added & Changed (AI Agents Hub, 4 Cross-Platform Shells & Local TinyASR Voice)
+- **Curated 6 terminal coding agents (`cli/catalog.py`, `system/agents.sh`):** Claude Code (`claude`), OpenAI Codex (`codex`), Antigravity CLI (`agy`), OpenCode (`opencode`), **OMP / Oh My Pi (`omp`)**, and **Command Code (`cmd`)** (removed `agy-swap`).
+- **4 cross-platform desktop/mobile/web shells (`cli/catalog.py`, `system/agents.sh`, `cli/tailscale.py`, `cli/remote.py`):** **Orca** (headless `orca-ide` server, loopback `:6768`), **Paseo** (`@getpaseo/cli` daemon, loopback `:6767`), **HAPI** (`@twsxtd/hapi` hub + Telegram Mini App, loopback `:3006`), and **T3 Code** (`t3`, loopback `:3773`) — replacing legacy `happy`. All loopback ports are protected in `DOCKER_USER` denylist and exposed via PC SSH tunnel & opt-in Tailscale Serve.
+- **Local CPU Speech-to-Text (`tinyasr`):** installs `lattelix/tinyasr-openai` (zero-npm-dep Node.js + SHA-256 verified Telegram `en-ru-uk` TinyASR WASM model + `ffmpeg`, ~36 MB disk, ~100 MB RAM, strictly loopback `127.0.0.1:8765`), auto-starts its systemd service, and automatically configures Paseo (`~/.paseo/config.json`) while keeping Orca and HAPI one paste away.
+- **Built-in Desktop & Mobile Connection Guides (`cli/agents.py`, `cli/actions.py`):** automatically prints step-by-step PC, iOS/Android, web, and TinyASR voice pairing instructions on the final Access Card and in **AI agents & apps -> Status & connect guide**.
+- **2-step streamlined AI onboarding (`cli/agents.py`, `cli/onboard.py`):** collapsed 6–7 sequential AI prompts into 2 clean multiselects, auto-enabling `skillshare` by default and moving `skillshare`/`RTK`/`Workspace`/`Tailscale` toggles into the Plan Card's **Customize details** submenu (also fixed Russian `Отмена` button label).
+
 ## [5.0.1] - 2026-12-30
 
 ### Fixed

@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 Pin a specific release tag:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.0.1/install.sh | sudo bash -s -- --version v5.0.1
+curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.1.0/install.sh | sudo bash -s -- --version v5.1.0
 ```
 
 Manage **multiple servers from your Mac or Linux PC**:
@@ -42,7 +42,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 ## How It Works
 
 ```text
-┌  serverup v5.0.1
+┌  serverup v5.1.0
 │
 │  ╭─ Server passport ────────────────────────────────────────╮
 │  │ ◆ System   Ubuntu 24.04 · 6.8.0 (x86_64 · kvm)           │
@@ -92,8 +92,9 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 
 | Layer | Tools | Purpose |
 |---|---|---|
-| **Terminal Coding Agents** | Claude Code, OpenAI Codex, OpenCode, Antigravity CLI (`agy` + `agy-swap`) | Code, refactor & debug directly in your projects |
-| **Phone, Desktop & Web Apps** | [T3 Code](https://github.com/pingdotgg/t3code), Happy Coder | Control agents from phone or desktop with diffs & alerts |
+| **Terminal Coding Agents** | Claude Code, OpenAI Codex, Antigravity CLI (`agy`), OpenCode, [OMP](https://github.com/can1357/oh-my-pi), [Command Code](https://commandcode.ai) | Code, refactor & debug directly in your projects |
+| **Desktop, Phone & Web Shells** | [Orca](https://github.com/stablyai/orca), [Paseo](https://github.com/getpaseo/paseo), [HAPI](https://github.com/tiann/hapi), [T3 Code](https://github.com/pingdotgg/t3code) | Control VPS agents from Mac, Windows, iOS, Android, web & Telegram with step-by-step connect guides |
+| **Local Voice STT (Optional)** | [Telegram TinyASR](https://github.com/dkaraush/tinyasr) (`127.0.0.1:8765`) | Private CPU speech-to-text (EN/RU/UK, ~100 MB RAM) — auto-wired in Paseo, ready for Orca & HAPI |
 | **24/7 Messenger Assistants** | [Hermes Agent](https://github.com/NousResearch/hermes-agent), [OpenClaw](https://openclaw.ai) | Always-on assistants in Telegram, WhatsApp, Discord & Slack |
 | **Skills, Rules & Savings** | [skillshare](https://github.com/runkids/skillshare), [RTK](https://github.com/rtk-ai/rtk), optional `~/Workspace` | Sync skills/rules/MCP across 45+ agents + 60–90% log compression |
 
@@ -107,7 +108,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 
 - **From your Mac / Linux PC (`serverup`):** onboard fresh VPS hosts with your local `~/.ssh/id_ed25519` key (no GitHub account required), GitHub keys, or password mode; add existing VPS hosts without re-onboarding; run remote `status`, `doctor`, `update`, `panel`, `ssh`, local port tunnels (`ssh -N -L`), or build-and-push Docker images.
 - **Day-2 Security (`sudo serverup` -> Settings -> Security & SSH):** switch `Fail2Ban` <-> `CrowdSec`, safely change SSH port with dual-port verification (re-syncs Openship/Coolify SSH bridges automatically), toggle mail ports (`25/465/587/993/4190`), or toggle the SSH MOTD banner.
-- **Direct CLI commands:** `sudo serverup --onboard --engine openship --domain server.example.org --non-interactive`, `sudo serverup status`, `sudo serverup doctor`, `sudo serverup urls`, `sudo serverup report`, `sudo serverup update --to v5.0.1`.
+- **Direct CLI commands:** `sudo serverup --onboard --engine openship --domain server.example.org --non-interactive`, `sudo serverup status`, `sudo serverup doctor`, `sudo serverup urls`, `sudo serverup report`, `sudo serverup update --to v5.1.0`.
 - **Safe on dirty hosts:** preserves pre-existing user Docker container ports (`DOCKER_USER_EXTRA_PORTS`), respects external firewalls (`firewalld`/`nftables`), refuses silent takeover of legacy v4 Openship containers/volumes, and scopes Docker hygiene strictly to `serverup` containers.
 
 ---

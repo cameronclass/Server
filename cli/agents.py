@@ -214,8 +214,13 @@ def apply_ai_setup(
     return installed, failed
 
 
-def prompt_ai_selection(preselected: list[str] | None = None) -> tuple[list[str], str, bool]:
-    """3 plain-language prompts covering all 4 layers.
+def prompt_ai_selection(
+    preselected: list[str] | None = None,
+    *,
+    quick: bool = False,
+) -> tuple[list[str], str, bool]:
+    """2 crisp plain-language prompts covering agents, remote apps, local TinyASR voice & 24/7 assistants.
+    In onboarding (`quick=True`), auto-enables skillshare and leaves RTK/Workspace to Customize details.
     Returns (selected_tool_ids, workspace_repo, needs_tailscale).
     """
     lang = get_lang()
@@ -226,34 +231,54 @@ def prompt_ai_selection(preselected: list[str] | None = None) -> tuple[list[str]
         for tool in tools_by_layer("cli")
     ]
     picked_cli = ui.multiselect(t("ai_pick_cli"), cli_opts, selected=[x for x in pre if x in {o[0] for o in cli_opts}])
-    if "agy" in picked_cli:
-        if ui.confirm(t("ai_pick_agy_swap"), default=("agy-swap" in pre or True)):
-            picked_cli.append("agy-swap")
 
-    app_tools = tools_by_layer("ui") + tools_by_layer("assistant")
+    app_tools = tools_by_layer("ui") + [t_spec for t_spec in tools_by_layer("skills") if t_spec.id == "tinyasr"] + tools_by_layer("assistant")
+    if not quick:
+        app_tools += [t_spec for t_spec in tools_by_layer("skills") if t_spec.id in ("skillshare", "rtk")]
     app_opts = [
         (tool.id, tool.title_ru if lang == "ru" else tool.title_en, tool.hint_ru if lang == "ru" else tool.hint_en)
         for tool in app_tools
     ]
     picked_apps = ui.multiselect(t("ai_pick_apps"), app_opts, selected=[x for x in pre if x in {o[0] for o in app_opts}])
 
-    picked_skills: list[str] = []
-    if ui.confirm(t("ai_pick_skillshare"), default=True):
-        picked_skills.append("skillshare")
+    ui_ids = {tool.id for tool in tools_by_layer("ui")}
+    if (set(picked_apps) & ui_ids) and not picked_cli:
+        ui.warn(t("ai_shell_needs_agent_warn"))
 
+    picked_skills: list[str] = ["skillshare"] if quick else []
     workspace_repo = ""
-    if ui.confirm(t("ai_pick_workspace"), default=False):
+    if not quick and ui.confirm(t("ai_pick_workspace"), default=False):
         workspace_repo = ui.prompt_text(
             t("ai_repo_prompt"),
             validator=lambda v: None if is_valid_repo_spec(v) else t("ai_repo_err"),
         )
 
-    if ui.confirm(t("ai_pick_rtk"), default=("rtk" in pre)):
-        picked_skills.append("rtk")
-
     all_picked = list(dict.fromkeys(picked_cli + picked_apps + picked_skills))
     needs_private_net = any((get_tool(tid) and get_tool(tid).needs_private_net) for tid in all_picked)
     return all_picked, workspace_repo, needs_private_net
+
+
+def agent_connect_lines(data_dir: Path, user: str = "") -> list[str]:
+    """Return step-by-step desktop, phone, web & TinyASR connect guides for installed shells."""
+    lang = get_lang()
+    target_user = user or get_server_user(data_dir)
+    user_home = get_user_home(target_user) if target_user else None
+    st = load_server_state(data_dir)
+    found = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
+    lines: list[str] = []
+    for tool in AI_TOOLS:
+        if tool.id not in found:
+            continue
+        guide = tool.connect_ru if lang == "ru" else tool.connect_en
+        if not guide:
+            continue
+        if lines:
+            lines.append("")
+        title = tool.title_ru if lang == "ru" else tool.title_en
+        lines.append(f"  ◆ {title.split(' (', 1)[0]}")
+        for step in guide:
+            lines.append(f"    {step}")
+    return lines
 
 
 def agent_usage_lines(data_dir: Path, user: str = "", *, with_status: bool = False) -> list[str]:
@@ -273,7 +298,7 @@ def agent_usage_lines(data_dir: Path, user: str = "", *, with_status: bool = Fal
             ver = get_tool_version(target_user, tool)
             if ver:
                 badges.append(ver)
-            if tool.service_cmd:
+            if tool.service_cmd or tool.service_port:
                 svc = get_service_state(tool.id)
                 port_tag = f"127.0.0.1:{tool.service_port}" if tool.service_port else "loopback"
                 badges.append(f"24/7: {svc} ({port_tag})")
@@ -376,10 +401,13 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             return
         if choice == "install":
             st = load_server_state(data_dir)
-            picked, ws_repo, _ = prompt_ai_selection(preselected=st.get("ai_tools", []))
+            picked, ws_repo, _ = prompt_ai_selection(preselected=st.get("ai_tools", []), quick=False)
             if picked or ws_repo:
                 apply_ai_setup(repo_root, data_dir, user, picked, ws_repo, interactive=True)
                 ui.ok(t("ai_updated"))
+                connect_lines = agent_connect_lines(data_dir, user)
+                if connect_lines:
+                    ui.note_box(t("ai_connect_title"), connect_lines)
         elif choice == "services":
             action_manage_services(repo_root, data_dir, user)
         elif choice == "sync":
@@ -406,3 +434,6 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
         elif choice == "status":
             lines = agent_usage_lines(data_dir, user, with_status=True)
             ui.note_box(t("ai_status_title"), lines or [t("ai_none_installed")])
+            connect_lines = agent_connect_lines(data_dir, user)
+            if connect_lines:
+                ui.note_box(t("ai_connect_title"), connect_lines)

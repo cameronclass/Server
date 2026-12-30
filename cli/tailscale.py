@@ -89,7 +89,7 @@ def list_serve_targets(data_dir: Path) -> list[dict[str, object]]:
     user_home = get_user_home(user) if user else None
     installed_ai = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
     for tool in background_tools():
-        if tool.service_port and tool.id in installed_ai:
+        if tool.service_port and tool.tailscale_expose and tool.id in installed_ai:
             candidates.append((tool.id, tool.title_en, tool.title_ru, tool.service_port))
 
     seen_ports: set[int] = set()

@@ -12,7 +12,7 @@ import subprocess
 import urllib.request
 
 from cli import APP_NAME, VERSION, ui
-from cli.agents import agent_usage_lines
+from cli.agents import agent_connect_lines, agent_usage_lines
 from cli.engines import (
     detect_public_ipv4,
     engine_access_lines,
@@ -141,6 +141,13 @@ def show_access_card(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) 
             lines.append("")
         lines.append(t("card_ai_heading", user=user))
         lines.extend(ai_lines)
+
+    connect_lines = agent_connect_lines(d_dir, user)
+    if connect_lines:
+        if lines:
+            lines.append("")
+        lines.append(t("ai_connect_heading"))
+        lines.extend(connect_lines)
 
     if st.get("shell_style") == "nerd":
         if lines:

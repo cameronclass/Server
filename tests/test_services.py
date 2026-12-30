@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from cli import actions, engines, state
+from cli import actions, agents, engines, state
 
 
 class ServiceActionsV5Tests(unittest.TestCase):
@@ -173,17 +173,23 @@ class ServiceActionsV5Tests(unittest.TestCase):
     def test_access_card_renders_openship_url_and_saved_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            state.save_server_state(root, {"role": "web", "deploy_engine": "openship", "web_enabled": True, "user": "alice"})
+            state.save_server_state(root, {
+                "role": "full", "deploy_engine": "openship", "web_enabled": True,
+                "agents_enabled": True, "ai_tools": ["paseo", "tinyasr"], "user": "alice",
+            })
             (root / ".env").write_text("DEPLOY_ENGINE=openship\nSERVER_DOMAIN=server.demo.example\n", encoding="utf-8")
             state.save_openship_credentials(root, "admin@demo.example", "ABCDE-12345-FGHIJ-67890")
 
             captured = {}
-            with patch.object(actions.ui, "note_box", side_effect=lambda title, lines: captured.update(title=title, lines=lines)):
+            with patch.object(actions.ui, "note_box", side_effect=lambda title, lines: captured.update(title=title, lines=lines)), \
+                 patch.object(agents, "detect_installed_tools", return_value=[]):
                 actions.show_access_card(root, root)
             body = "\n".join(captured["lines"])
             self.assertIn("https://server.demo.example", body)
             self.assertIn("admin@demo.example", body)
             self.assertIn("ABCDE-12345-FGHIJ-67890", body)
+            self.assertIn("paseo daemon pair --relay", body)
+            self.assertIn("127.0.0.1:8765/v1", body)
 
 
 if __name__ == "__main__":

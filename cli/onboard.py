@@ -38,6 +38,7 @@ from cli.catalog import (
     is_valid_folder_name,
     is_valid_github_user,
     is_valid_linux_user,
+    is_valid_repo_spec,
     is_valid_ssh_pubkey,
     normalize_domain,
 )
@@ -419,9 +420,9 @@ def run_onboard(
                         validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
                     )
 
-        # Step 3: AI Agents (only for agents / full)
+        # Step 3: AI Agents (2 crisp prompts for agents / full)
         if has_agents:
-            ai_tools, workspace_repo, needs_private_net = prompt_ai_selection()
+            ai_tools, workspace_repo, needs_private_net = prompt_ai_selection(quick=True)
             if needs_private_net and not want_tailscale and not ssh_tailscale_only:
                 want_tailscale = ui.confirm(t("ai_tailscale_offer"), default=False)
 
@@ -458,7 +459,7 @@ def run_onboard(
             action = ui.select(t("plan_action_prompt"), [
                 ("go", t("plan_start")),
                 ("tune", t("plan_tune")),
-                ("cancel", t("cancel")),
+                ("cancel", t("plan_cancel")),
             ], default=0, allow_cancel=True)
             if action == "go":
                 break
@@ -473,6 +474,14 @@ def run_onboard(
                 tune_opts.append(("proj", t("plan_tune_proj", folder=projects_dir)))
             if has_web and chosen_engine == "openship":
                 tune_opts.append(("email", t("plan_tune_email", email=acme_email)))
+            if has_agents:
+                has_ss = "skillshare" in ai_tools
+                has_rtk = "rtk" in ai_tools
+                tune_opts.append(("skillshare", t("plan_tune_skillshare", state=t("sec_on") if has_ss else t("sec_off"))))
+                tune_opts.append(("rtk", t("plan_tune_rtk", state=t("sec_on") if has_rtk else t("sec_off"))))
+                tune_opts.append(("ws", t("plan_tune_ws", repo=workspace_repo or "—")))
+                if not ssh_tailscale_only:
+                    tune_opts.append(("ts", t("plan_tune_ts", state=t("sec_on") if want_tailscale else t("sec_off"))))
             if want_shell:
                 tune_opts.append(("motd", t("sec_toggle_motd", state=t("sec_on") if want_motd else t("sec_off"))))
             tune_opts.append(("back", t("back")))
@@ -490,6 +499,24 @@ def run_onboard(
                     default=acme_email,
                     validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
                 )
+            elif t_pick == "skillshare":
+                if "skillshare" in ai_tools:
+                    ai_tools = [x for x in ai_tools if x != "skillshare"]
+                else:
+                    ai_tools = [*ai_tools, "skillshare"]
+            elif t_pick == "rtk":
+                if "rtk" in ai_tools:
+                    ai_tools = [x for x in ai_tools if x != "rtk"]
+                else:
+                    ai_tools = [*ai_tools, "rtk"]
+            elif t_pick == "ws":
+                workspace_repo = ui.prompt_text(
+                    t("ai_repo_prompt"),
+                    default=workspace_repo,
+                    validator=lambda v: None if (not v or is_valid_repo_spec(v)) else t("ai_repo_err"),
+                )
+            elif t_pick == "ts":
+                want_tailscale = not want_tailscale
             elif t_pick == "motd":
                 want_motd = not want_motd
     else:
