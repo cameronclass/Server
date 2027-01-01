@@ -5,9 +5,15 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import subprocess
 import time
+
+try:
+    import pwd
+except ImportError:
+    pwd = None
 
 from cli import ui
 from cli.catalog import (
@@ -16,6 +22,11 @@ from cli.catalog import (
     background_tools,
     detect_installed_tools,
     get_tool,
+    ip_to_sslip,
+    is_opsh_cloud_domain,
+    is_temp_domain,
+    is_valid_domain,
+    normalize_domain,
     resolve_tool_binary,
     tools_by_layer,
 )
@@ -31,6 +42,7 @@ from cli.state import (
     get_user_home,
     is_valid_repo_spec,
     load_server_state,
+    read_env,
     save_server_state,
 )
 from cli.tailscale import teardown_serve_for_ids
@@ -343,6 +355,215 @@ def configure_installed_shells(
             ui.warn(f"{sid}: {str(exc).splitlines()[-1] if str(exc) else 'error'}")
 
 
+def _chown_user(path: Path, user: str) -> None:
+    if not user or pwd is None or os.geteuid() != 0:
+        return
+    try:
+        pw = pwd.getpwnam(user)
+        os.chown(path, pw.pw_uid, pw.pw_gid)
+    except Exception:
+        pass
+
+
+def _suggest_speaches_domains(data_dir: Path, pub_ip: str = "") -> tuple[str, str]:
+    """Return (free_sslip_subdomain, custom_subdomain_suggestion) for Speaches in Openship."""
+    cur_dom = normalize_domain(read_env(data_dir / ".env").get("SERVER_DOMAIN", ""))
+    ip = pub_ip or detect_public_ipv4()
+    free_dom = ""
+    custom_dom = ""
+    if cur_dom and is_temp_domain(cur_dom):
+        free_dom = cur_dom if cur_dom.startswith("voice.") else f"voice.{cur_dom}"
+    elif ip:
+        free_dom = f"voice.{ip_to_sslip(ip)}"
+    if cur_dom and is_valid_domain(cur_dom) and not is_temp_domain(cur_dom) and not is_opsh_cloud_domain(cur_dom):
+        parts = cur_dom.split(".")
+        base = ".".join(parts[1:]) if len(parts) >= 3 else cur_dom
+        custom_dom = cur_dom if cur_dom.startswith("voice.") else f"voice.{base}"
+    return free_dom, custom_dom
+
+
+def _hash_caddy_password(password: str) -> str:
+    """Hash a password with official caddy:2-alpine via stdin (never passes password in argv)."""
+    res = subprocess.run(
+        ["docker", "run", "--rm", "-i", "caddy:2-alpine", "caddy", "hash-password"],
+        input=password,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or "").strip() or (res.stdout or "").strip() or f"Exit code {res.returncode}"
+        raise RuntimeError(detail)
+    hashed = (res.stdout or "").strip().splitlines()[-1].strip()
+    if not hashed.startswith("$"):
+        raise RuntimeError("Unexpected Caddy password hash output.")
+    return hashed
+
+
+def create_speaches_openship_bundle(
+    data_dir: Path,
+    domain: str,
+    user: str = "",
+    *,
+    password_hash_fn=None,
+) -> dict[str, str]:
+    """Generate a password-protected Openship Compose bundle for Speaches in <data_dir>/speaches/."""
+    bundle_dir = data_dir / "speaches"
+    if bundle_dir.is_symlink():
+        raise RuntimeError(f"Refusing symlinked directory: {bundle_dir}")
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(bundle_dir, 0o700)
+    _chown_user(bundle_dir, user)
+
+    ui_user = "admin"
+    ui_password = secrets.token_urlsafe(15)
+    api_key = f"sk-speaches-{secrets.token_hex(20)}"
+    hash_fn = password_hash_fn or _hash_caddy_password
+    ui_hash = hash_fn(ui_password)
+
+    compose_text = (
+        "services:\n"
+        "  proxy:\n"
+        "    image: caddy:2-alpine\n"
+        "    restart: unless-stopped\n"
+        "    depends_on:\n"
+        "      - speaches\n"
+        "    env_file:\n"
+        "      - .env\n"
+        "    volumes:\n"
+        "      - ./Caddyfile:/etc/caddy/Caddyfile:ro\n"
+        "    expose:\n"
+        "      - \"8080\"\n"
+        "\n"
+        "  speaches:\n"
+        "    image: ghcr.io/speaches-ai/speaches:latest-cpu\n"
+        "    restart: unless-stopped\n"
+        "    volumes:\n"
+        "      - speaches-cache:/home/ubuntu/.cache/huggingface/hub\n"
+        "    environment:\n"
+        "      - STT_MODEL_TTL=300\n"
+        "      - TTS_MODEL_TTL=300\n"
+        "      - WHISPER__INFERENCE_DEVICE=cpu\n"
+        "      - WHISPER__COMPUTE_TYPE=int8\n"
+        "      - PRELOAD_MODELS=[\"Systran/faster-whisper-small\"]\n"
+        "    expose:\n"
+        "      - \"8000\"\n"
+        "\n"
+        "volumes:\n"
+        "  speaches-cache:\n"
+    )
+    caddyfile_text = (
+        ":8080 {\n"
+        "    @health path /health\n"
+        "    handle @health {\n"
+        "        reverse_proxy speaches:8000\n"
+        "    }\n"
+        "\n"
+        "    @api_key {\n"
+        "        path /v1/*\n"
+        "        header Authorization \"Bearer {$SPEACHES_API_KEY}\"\n"
+        "    }\n"
+        "    handle @api_key {\n"
+        "        reverse_proxy speaches:8000 {\n"
+        "            header_up -Authorization\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    handle {\n"
+        "        basic_auth {\n"
+        f"            {ui_user} {ui_hash}\n"
+        "        }\n"
+        "        reverse_proxy speaches:8000 {\n"
+        "            header_up -Authorization\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    env_text = f"SPEACHES_API_KEY={api_key}\n"
+    creds_text = (
+        f"Web UI: https://{domain}\n"
+        f"Login:  {ui_user}\n"
+        f"Pass:   {ui_password}\n"
+        f"API:    https://{domain}/v1\n"
+        f"Key:    {api_key}\n"
+        "Model:  Systran/faster-whisper-small\n"
+    )
+
+    files: list[tuple[str, str, int]] = [
+        ("docker-compose.yml", compose_text, 0o644),
+        ("Caddyfile", caddyfile_text, 0o600),
+        (".env", env_text, 0o600),
+        ("credentials.txt", creds_text, 0o600),
+    ]
+    for fname, content, mode in files:
+        target = bundle_dir / fname
+        if target.is_symlink():
+            raise RuntimeError(f"Refusing symlinked file: {target}")
+        target.write_text(content, encoding="utf-8")
+        os.chmod(target, mode)
+        _chown_user(target, user)
+
+    return {
+        "dir": str(bundle_dir),
+        "domain": domain,
+        "ui_user": ui_user,
+        "ui_password": ui_password,
+        "api_key": api_key,
+        "model": "Systran/faster-whisper-small",
+        "creds_file": str(bundle_dir / "credentials.txt"),
+    }
+
+
+def _prompt_speaches_openship_domain(data_dir: Path) -> str:
+    free_dom, custom_dom = _suggest_speaches_domains(data_dir)
+    opts: list[tuple[str, str]] = []
+    if free_dom:
+        opts.append(("free", t("sp_dom_free", domain=free_dom)))
+    if custom_dom:
+        opts.append(("suggested", t("sp_dom_suggested", domain=custom_dom)))
+    opts.append(("custom", t("sp_dom_custom")))
+
+    pick = ui.select(t("sp_dom_prompt"), opts, default=0) or "custom"
+    if pick == "free" and free_dom:
+        return free_dom
+    if pick == "suggested" and custom_dom:
+        ip = detect_public_ipv4() or "<VPS_IP>"
+        ui.info(t("dom_dns_hint", ip=ip))
+        return custom_dom
+    ip = detect_public_ipv4() or "<VPS_IP>"
+    ui.info(t("dom_dns_hint", ip=ip))
+    raw = ui.prompt_text(
+        t("sp_dom_enter"),
+        default=custom_dom or "",
+        validator=lambda v: (
+            t("dom_opsh_cloud_err")
+            if is_opsh_cloud_domain(v)
+            else (None if is_valid_domain(normalize_domain(v)) else t("dom_err"))
+        ),
+    )
+    return normalize_domain(raw)
+
+
+def _setup_speaches_for_openship(data_dir: Path, user: str) -> dict[str, str]:
+    domain = _prompt_speaches_openship_domain(data_dir)
+    with ui.Spinner(t("sp_openship_creating")):
+        info = create_speaches_openship_bundle(data_dir, domain, user=user)
+    ui.ok(t("sp_openship_ready", path=info["dir"]))
+    ui.note_box(t("sp_openship_card_title"), [
+        t("sp_openship_step1", path=info["dir"]),
+        t("sp_openship_step2", domain=info["domain"]),
+        t("sp_openship_step3", domain=info["domain"], user=info["ui_user"], password=info["ui_password"]),
+        t("sp_openship_step4"),
+        f"  URL:   https://{info['domain']}/v1",
+        f"  Model: {info['model']}",
+        f"  Key:   {info['api_key']}",
+        "",
+        t("sp_openship_saved", path=info["creds_file"]),
+    ])
+    return info
+
+
 def apply_ai_setup(
     repo_root: Path,
     data_dir: Path,
@@ -354,7 +575,8 @@ def apply_ai_setup(
     tailscale_cb=None,
 ) -> tuple[list[str], list[str]]:
     """Install agent foundation (including uv), RAM guardrails, selected tools & optional Workspace.
-    When interactive=True, offers immediate guided sign-in and live pairing for T3 Code, Paseo & Orca.
+    When interactive=True, offers Openship template vs automatic local install for Speaches (if Openship active),
+    and immediate guided sign-in and live pairing for T3 Code, Paseo & Orca.
     Returns (installed_ids, failed_ids). Never aborts whole run if one external installer fails.
     """
     projects_dir = str(get_security_settings(data_dir)["projects_dir"])
@@ -368,11 +590,26 @@ def apply_ai_setup(
 
     installed: list[str] = []
     failed: list[str] = []
+    speaches_openship_info: dict[str, str] | None = None
+    has_openship = get_deploy_engine(data_dir) == "openship"
+
     for tool_id in selected_tools:
         tool = get_tool(tool_id)
         if not tool:
             continue
         title = tool.title_ru if get_lang() == "ru" else tool.title_en
+        if tool_id == "speaches" and has_openship and interactive:
+            mode = ui.select(t("sp_mode_prompt"), [
+                ("local", t("sp_mode_local"), t("sp_mode_local_hint")),
+                ("openship", t("sp_mode_openship"), t("sp_mode_openship_hint")),
+            ], default=0) or "local"
+            if mode == "openship":
+                try:
+                    speaches_openship_info = _setup_speaches_for_openship(data_dir, user)
+                except Exception as exc:
+                    failed.append(tool_id)
+                    ui.warn(t("ai_tool_failed", name=title, err=str(exc).splitlines()[-1] if str(exc) else "error"))
+                continue
         try:
             _run_agents_sh(repo_root, ["install", user, tool_id], progress=t("ai_installing_tool", name=title))
             installed.append(tool_id)
@@ -397,6 +634,12 @@ def apply_ai_setup(
     st["web_enabled"] = has_web
     st["agents_enabled"] = True
     st["user"] = user
+    if speaches_openship_info:
+        st["speaches_mode"] = "openship"
+        st["speaches_domain"] = speaches_openship_info["domain"]
+    elif "speaches" in installed:
+        st["speaches_mode"] = "local"
+        st.pop("speaches_domain", None)
     if workspace_repo:
         st["workspace_repo"] = workspace_repo
     st["role"] = compute_effective_role(has_web=has_web, has_agents=True)
@@ -488,6 +731,13 @@ def agent_connect_lines(data_dir: Path, user: str = "") -> list[str]:
         lines.append(f"  ◆ {title.split(' (', 1)[0]}")
         for step in guide:
             lines.append(f"    {step}")
+    if st.get("speaches_mode") == "openship" and st.get("speaches_domain") and "speaches" not in found:
+        sp_dom = str(st["speaches_domain"])
+        if lines:
+            lines.append("")
+        lines.append("  ◆ Speaches (Openship)")
+        lines.append(f"    {t('sp_openship_connect_url', domain=sp_dom)}")
+        lines.append(f"    {t('sp_openship_saved', path=str(data_dir / 'speaches' / 'credentials.txt'))}")
     return lines
 
 
@@ -516,6 +766,8 @@ def agent_usage_lines(data_dir: Path, user: str = "", *, with_status: bool = Fal
             lines.append("  " + base + suffix)
         else:
             lines.append("  " + base)
+    if st.get("speaches_mode") == "openship" and st.get("speaches_domain") and "speaches" not in found:
+        lines.append(f"  Speaches (Openship) -> https://{st['speaches_domain']}  (API: https://{st['speaches_domain']}/v1)")
     if st.get("workspace_repo"):
         lines.append("  " + t("card_workspace_line", repo=st["workspace_repo"]))
     return lines

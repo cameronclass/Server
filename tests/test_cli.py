@@ -183,6 +183,34 @@ class CliUnitV5Tests(unittest.TestCase):
             self.assertEqual([k for k, _ in full_opts], ["ips", "proj", "email", "skillshare", "ws", "ts", "motd", "back"])
             self.assertEqual(full_tags, ["CrowdSec", "папка", "email", "SkillShare", "Workspace", "Tailscale", "MOTD"])
 
+            # Speaches Openship bundle generates password-protected Caddy proxy + free voice.<IP>.sslip.io suggestion
+            (d / ".env").write_text("DEPLOY_ENGINE=openship\nSERVER_DOMAIN=185-34-101-65.sslip.io\n", encoding="utf-8")
+            free_d, custom_d = agents._suggest_speaches_domains(d, pub_ip="185.34.101.65")
+            self.assertEqual((free_d, custom_d), ("voice.185-34-101-65.sslip.io", ""))
+            (d / ".env").write_text("DEPLOY_ENGINE=openship\nSERVER_DOMAIN=server.example.org\n", encoding="utf-8")
+            free_d2, custom_d2 = agents._suggest_speaches_domains(d, pub_ip="185.34.101.65")
+            self.assertEqual((free_d2, custom_d2), ("voice.185-34-101-65.sslip.io", "voice.example.org"))
+
+            bundle = agents.create_speaches_openship_bundle(
+                d, "voice.185-34-101-65.sslip.io", password_hash_fn=lambda _p: "$2a$14$fakehashvalue",
+            )
+            self.assertTrue(bundle["api_key"].startswith("sk-speaches-"))
+            caddy = (d / "speaches/Caddyfile").read_text(encoding="utf-8")
+            self.assertIn("basic_auth", caddy)
+            self.assertIn("$2a$14$fakehashvalue", caddy)
+            self.assertIn("Bearer {$SPEACHES_API_KEY}", caddy)
+            compose = (d / "speaches/docker-compose.yml").read_text(encoding="utf-8")
+            self.assertIn("ghcr.io/speaches-ai/speaches:latest-cpu", compose)
+            self.assertIn("PRELOAD_MODELS", compose)
+            self.assertEqual((d / "speaches/.env").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((d / "speaches/credentials.txt").stat().st_mode & 0o777, 0o600)
+
+            state.save_server_state(d, {"role": "full", "deploy_engine": "openship", "speaches_mode": "openship", "speaches_domain": "voice.185-34-101-65.sslip.io"})
+            with patch.object(agents, "detect_installed_tools", return_value=[]):
+                conn = "\n".join(agents.agent_connect_lines(d))
+            self.assertIn("https://voice.185-34-101-65.sslip.io", conn)
+            self.assertNotIn(bundle["ui_password"], conn)
+
     def test_ram_guardrails_math_and_data_dir_fail_closed(self):
         g2 = state.compute_ram_guardrails(1968, 2048, cpu_count=2)
         self.assertEqual(g2["reserve_mb"], 512)
