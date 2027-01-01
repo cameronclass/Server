@@ -21,8 +21,10 @@ from cli.catalog import is_valid_port, is_valid_repo_spec, is_valid_ssh_pubkey
 from cli.engines import detect_public_ipv4
 from cli.github import (
     _get_gh_account,
+    _read_git_identity,
     _resolve_actor,
     _run_as_user,
+    _sync_git_identity_from_gh,
     ensure_server_ssh_key,
     setup_github_full,
 )
@@ -416,47 +418,59 @@ def disable_fleet_sync_timer() -> bool:
 
 
 def _ensure_local_clone(user: str, user_home: Path, repo_spec: str, fleet_dir: Path) -> bool:
-    """Clone existing private fleet repo, or create it on GitHub if missing (owner/repo format)."""
+    """Clone existing private fleet repo (or create it on GitHub if missing). Never prompts inside spinners."""
     if fleet_dir.is_symlink():
         raise RuntimeError(f"Refusing symlinked fleet path: {fleet_dir}")
     if (fleet_dir / ".git").is_dir():
-        _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "pull", "--ff-only"], capture=True, timeout=30)
+        with ui.Spinner(t("fl_cloning", repo=repo_spec)):
+            _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "pull", "--ff-only"], capture=True, timeout=30)
         return True
 
     fleet_dir.parent.mkdir(parents=True, exist_ok=True)
     _chown_user(fleet_dir.parent, user)
     if repo_spec.startswith(("https://", "git@")):
-        res = _run_as_user(user, user_home, ["git", "clone", "--", repo_spec, str(fleet_dir)], capture=True, timeout=45)
+        with ui.Spinner(t("fl_cloning", repo=repo_spec)):
+            res = _run_as_user(user, user_home, ["git", "clone", "--", repo_spec, str(fleet_dir)], capture=True, timeout=45)
         if res.returncode != 0:
             raise RuntimeError((res.stderr or res.stdout or "git clone failed").strip())
         return True
 
-    res = _run_as_user(user, user_home, ["gh", "repo", "clone", "--", repo_spec, str(fleet_dir)], capture=True, timeout=45)
+    with ui.Spinner(t("fl_cloning", repo=repo_spec)):
+        res = _run_as_user(user, user_home, ["gh", "repo", "clone", repo_spec, str(fleet_dir)], capture=True, timeout=45)
     if res.returncode == 0:
         return True
 
-    # Repo may not exist yet — offer to create a clean private repository via gh
+    # Repo may not exist yet — ask outside Spinner to create a private repository via gh
     chk = _run_as_user(user, user_home, ["gh", "repo", "view", repo_spec], capture=True, timeout=15)
     if chk.returncode != 0:
         if ui.confirm(t("fl_create_repo_confirm", repo=repo_spec), default=True):
-            cr = _run_as_user(
-                user, user_home,
-                ["gh", "repo", "create", repo_spec, "--private", "--description", "Private SSH server inventory (host names, IPs and public keys only)"],
-                capture=True, timeout=30,
-            )
-            if cr.returncode != 0:
-                raise RuntimeError((cr.stderr or cr.stdout or "gh repo create failed").strip())
-            fleet_dir.mkdir(parents=True, exist_ok=True)
-            _chown_user(fleet_dir, user)
-            _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "init", "-b", "main"], capture=True, timeout=10)
-            remote_url = f"git@github.com:{repo_spec}.git"
-            _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "remote", "add", "origin", remote_url], capture=True, timeout=10)
+            with ui.Spinner(t("fl_cloning", repo=repo_spec)):
+                cr = _run_as_user(
+                    user, user_home,
+                    ["gh", "repo", "create", repo_spec, "--private", "--description", "Private SSH server inventory (host names, IPs and public keys only)"],
+                    capture=True, timeout=30,
+                )
+                if cr.returncode != 0:
+                    raise RuntimeError((cr.stderr or cr.stdout or "gh repo create failed").strip())
+                fleet_dir.mkdir(parents=True, exist_ok=True)
+                _chown_user(fleet_dir, user)
+                _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "init", "-b", "main"], capture=True, timeout=10)
+                remote_url = f"git@github.com:{repo_spec}.git"
+                _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "remote", "add", "origin", remote_url], capture=True, timeout=10)
             return True
     raise RuntimeError((res.stderr or res.stdout or "Could not clone fleet repository").strip())
 
 
 def _commit_and_push_fleet(user: str, user_home: Path, fleet_dir: Path, paths: list[str], message: str) -> None:
     """Commit only explicit safe files and push to origin (with 1 rebase retry on concurrent push)."""
+    gname, gmail = _read_git_identity(user, user_home)
+    if not (gname and gmail):
+        gname, gmail = _sync_git_identity_from_gh(user, user_home)
+    if not gname:
+        _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "config", "user.name", user], capture=True, timeout=5)
+    if not gmail:
+        _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "config", "user.email", f"{user}@{socket.gethostname()}"], capture=True, timeout=5)
+
     _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "add", "-A", "--", *paths], capture=True, timeout=15)
     st = _run_as_user(user, user_home, ["git", "-C", str(fleet_dir), "status", "--porcelain", "--", *paths], capture=True, timeout=10)
     if not (st.stdout or "").strip():
@@ -514,7 +528,7 @@ def get_fleet_badge(data_dir: Path = REPO_ROOT) -> str:
     return ""
 
 
-def register_this_server(repo_root: Path, data_dir: Path) -> bool:
+def register_this_server(repo_root: Path, data_dir: Path, *, force_rename: bool = False) -> bool:
     """Interactive 1-click registration of this server into the private SSH fleet repo."""
     actor = _resolve_actor(data_dir)
     if not actor:
@@ -527,20 +541,21 @@ def register_this_server(repo_root: Path, data_dir: Path) -> bool:
         ui.info(t("fl_need_gh"))
         if not setup_github_full(data_dir, force_login=True):
             return False
-        gh_acct = _get_gh_account(user, user_home)
 
     st = load_server_state(data_dir)
     default_repo = str(st.get("fleet_repo") or "").strip()
 
-    repo_spec = ui.prompt_text(
-        t("fl_repo_prompt"),
-        default=default_repo,
-        validator=lambda v: None if is_valid_repo_spec(v) else t("ai_repo_err"),
-    )
+    if force_rename and default_repo:
+        repo_spec = default_repo
+    else:
+        repo_spec = ui.prompt_text(
+            t("fl_repo_prompt"),
+            default=default_repo,
+            validator=lambda v: None if is_valid_repo_spec(v) else t("ai_repo_err"),
+        )
     fleet_dir = _resolve_fleet_dir(data_dir, user_home, repo_spec)
 
-    with ui.Spinner(t("fl_cloning", repo=repo_spec)):
-        _ensure_local_clone(user, user_home, repo_spec, fleet_dir)
+    _ensure_local_clone(user, user_home, repo_spec, fleet_dir)
 
     pub_key = ensure_server_ssh_key(user, user_home)
     pub_ip = detect_public_ipv4()
@@ -551,20 +566,22 @@ def register_this_server(repo_root: Path, data_dir: Path) -> bool:
     existing_entries = parse_servers_conf(cur_text)
     same_ip = next((e["alias"] for e in existing_entries if pub_ip and e.get("hostname") == pub_ip), "")
 
-    default_alias = str(st.get("fleet_alias") or same_ip or socket.gethostname().split(".")[0]).strip()
-    if not is_valid_fleet_alias(default_alias):
-        default_alias = "vps-1"
-
-    alias = ui.prompt_text(
-        t("fl_alias_prompt"),
-        default=default_alias,
-        validator=lambda v: None if is_valid_fleet_alias(v) else t("fl_alias_err"),
-    )
-
     rename_from = ""
-    if same_ip and same_ip != alias:
-        if ui.confirm(t("fl_rename_confirm", old=same_ip, new=alias), default=True):
-            rename_from = same_ip
+    if same_ip and not force_rename:
+        alias = same_ip
+        ui.ok(t("fl_found_existing", alias=alias))
+    else:
+        default_alias = str(st.get("fleet_alias") or same_ip or socket.gethostname().split(".")[0]).strip()
+        if not is_valid_fleet_alias(default_alias):
+            default_alias = "vps-1"
+        alias = ui.prompt_text(
+            t("fl_alias_prompt"),
+            default=default_alias,
+            validator=lambda v: None if is_valid_fleet_alias(v) else t("fl_alias_err"),
+        )
+        if same_ip and same_ip != alias:
+            if force_rename or ui.confirm(t("fl_rename_confirm", old=same_ip, new=alias), default=True):
+                rename_from = same_ip
 
     host_addr = pub_ip or ui.prompt_text(t("fl_ip_prompt"), default=socket.gethostname())
     if not is_valid_port(str(ssh_port)):
@@ -721,6 +738,8 @@ def action_fleet_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None)
             ("register", f"{'●' if alias else '○'} {ui.ico('server', t('fl_act_register'))}" + (f" · {alias}" if alias else "")),
         ]
         if repo:
+            if alias:
+                opts.append(("rename", ui.ico("tune", t("fl_act_rename"))))
             opts.append(("sync", ui.ico("sync", t("fl_act_sync"))))
             opts.append(("list", ui.ico("status", t("fl_act_list", count=srv_cnt))))
             opts.append(("timer", f"{'●' if timer_on else '○'} {ui.ico('update', t('fl_act_timer', state=t('sec_on') if timer_on else t('sec_off')))}"))
@@ -732,7 +751,10 @@ def action_fleet_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None)
             return False
         try:
             if choice == "register":
-                register_this_server(repo_root, d_dir)
+                register_this_server(repo_root, d_dir, force_rename=False)
+                ui.pause()
+            elif choice == "rename":
+                register_this_server(repo_root, d_dir, force_rename=True)
                 ui.pause()
             elif choice == "sync":
                 with ui.Spinner(t("fl_syncing")):
