@@ -377,6 +377,7 @@ def action_self_update(
     old_ssh = _file_sha256(repo_root / "system/ssh.sh")
     old_shell = _file_sha256(repo_root / "system/shell.sh")
     old_agents = _file_sha256(repo_root / "system/agents.sh")
+    old_webproxy = _file_sha256(repo_root / "cli/webproxy.py")
     code_items = (
         "cli", "system", "stack", "compose.yml", ".env.example", "install.sh",
         "README.md", "README.ru.md", "ADR.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE",
@@ -452,6 +453,7 @@ def action_self_update(
         run_ssh = force_system or (old_ssh != _file_sha256(repo_root / "system/ssh.sh"))
         run_motd = force_system or (old_shell != _file_sha256(repo_root / "system/shell.sh"))
         run_agents = force_system or (old_agents != _file_sha256(repo_root / "system/agents.sh"))
+        run_webproxy = force_system or (old_webproxy != _file_sha256(repo_root / "cli/webproxy.py"))
         if is_server_configured(data_dir):
             did_hard = _apply_post_update_hardening(
                 repo_root,
@@ -464,7 +466,14 @@ def action_self_update(
             if run_agents:
                 with ui.Spinner(t("set_update_reconcile_svc")):
                     did_svc = _reconcile_active_agent_services(repo_root, data_dir)
-            if did_hard or did_svc:
+            did_proxy = 0
+            if run_webproxy:
+                try:
+                    from cli.webproxy import rebind_all_web_services_after_engine_switch
+                    did_proxy = rebind_all_web_services_after_engine_switch(repo_root, data_dir)
+                except Exception as exc:
+                    ui.warn(t("ss_ui_rebind_warn", err=str(exc).splitlines()[-1] if str(exc) else "error"))
+            if did_hard or did_svc or did_proxy:
                 ui.ok(t("set_update_full_done"))
                 if Path("/var/run/reboot-required").is_file():
                     ui.warn(t("reboot_needed"))

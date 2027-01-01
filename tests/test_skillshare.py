@@ -171,7 +171,7 @@ class TestSkillshareHub(unittest.TestCase):
     def test_universal_webproxy_speaches_bearer_and_paseo_model_switch(self) -> None:
         from cli import main, state, voice, webproxy
 
-        # Speaches OpenResty vhost enforces Basic Auth on /, Bearer token on /v1/, open /health, 100m body
+        # Speaches OpenResty vhost allows Bearer OR Basic Auth on /v1/ so browser Web UI + external API both work
         sp_vhost = webproxy.build_openship_service_vhost(
             "voice.93-184-216-34.sslip.io",
             "/usr/local/openresty/nginx/conf/sites-enabled/_serverup-speaches.htpasswd",
@@ -180,7 +180,9 @@ class TestSkillshareHub(unittest.TestCase):
             api_bearer_token="sk-speaches-demo123",
         )
         self.assertIn("client_max_body_size 100m;", sp_vhost)
-        self.assertIn('if ($http_authorization != "Bearer sk-speaches-demo123")', sp_vhost)
+        self.assertIn("error_page 418 = @v1_bearer_ok;", sp_vhost)
+        self.assertIn('if ($http_authorization = "Bearer sk-speaches-demo123")', sp_vhost)
+        self.assertIn("location @v1_bearer_ok {", sp_vhost)
         self.assertIn('auth_basic "Speaches";', sp_vhost)
         self.assertIn("location = /health {", sp_vhost)
 
@@ -196,20 +198,21 @@ class TestSkillshareHub(unittest.TestCase):
         )
         self.assertIn('header Authorization "Bearer sk-speaches-demo123"', sp_cad)
 
-        # E2E verifier checks 401 -> 200 Basic Auth AND Bearer /v1/models via stdin only
+        # E2E verifier checks ALL 5 points: / unauth=401, / basic=200, /v1 unauth=401, /v1 basic=200, /v1 bearer=200
         calls: list[tuple[list[str], str | None]] = []
 
         def fake_curl_api(cmd, **kw):
             calls.append((cmd, kw.get("input")))
-            return subprocess.CompletedProcess(cmd, 0, "401" if len(calls) == 1 else "200", "")
+            codes = ["401", "200", "401", "200", "200"]
+            return subprocess.CompletedProcess(cmd, 0, codes[len(calls) - 1], "")
 
         ok, _ = webproxy.verify_service_e2e(
             "voice.example.org", "admin", "pw1", api_key="sk-speaches-tok", attempts=1, delay_sec=0, run_fn=fake_curl_api,
         )
         self.assertTrue(ok)
-        self.assertEqual(len(calls), 3)
-        self.assertNotIn("sk-speaches-tok", " ".join(calls[2][0]))
-        self.assertIn("Bearer sk-speaches-tok", calls[2][1] or "")
+        self.assertEqual(len(calls), 5)
+        self.assertNotIn("sk-speaches-tok", " ".join(calls[4][0]))
+        self.assertIn("Bearer sk-speaches-tok", calls[4][1] or "")
 
         # Multi-service Access Card displays all configured subdomains
         webproxy.save_service_credentials(

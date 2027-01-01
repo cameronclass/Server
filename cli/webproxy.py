@@ -267,13 +267,13 @@ def service_access_lines(data_dir: Path, service_id: str) -> list[str]:
         return []
     lines = [
         heading,
-        f"  https://{domain}",
+        f"  {t('card_web_url')}:  https://{domain}" if spec.api_bearer else f"  https://{domain}",
     ]
     if username and password:
         lines.append(f"  {t('card_login')}:   {username}")
         lines.append(f"  {t('card_password')}:  {password}")
     if spec.api_bearer and api_key:
-        lines.append(f"  API:     https://{domain}/v1")
+        lines.append(f"  {t('card_api_url')}:  https://{domain}/v1")
         lines.append(f"  API Key: {api_key}")
     return lines
 
@@ -591,9 +591,16 @@ def build_openship_service_vhost(
             "    }\n"
             "\n"
             "    location ^~ /v1/ {\n"
-            f'        if ($http_authorization != "Bearer {api_bearer_token}") {{\n'
-            "            return 401;\n"
+            "        error_page 418 = @v1_bearer_ok;\n"
+            f'        if ($http_authorization = "Bearer {api_bearer_token}") {{\n'
+            "            return 418;\n"
             "        }\n"
+            f'        auth_basic "{auth_realm}";\n'
+            f"        auth_basic_user_file {htpasswd_container_path};\n"
+            f"{proxy_common}"
+            "    }\n"
+            "\n"
+            "    location @v1_bearer_ok {\n"
             f"{proxy_common}"
             "    }\n"
             "\n"
@@ -1059,19 +1066,35 @@ def verify_service_e2e(
             if r_auth.returncode == 0 and code_auth in ("200", "301", "302", "304"):
                 if not api_key:
                     return True, f"HTTPS 401 -> {code_auth}"
+                api_url = f"https://{domain}/v1/models"
+                # 3a) Unauthenticated /v1/models MUST be rejected (401)
+                r_api_unauth = run_fn(
+                    ["curl", "-sS", "--connect-timeout", "4", "--max-time", "8", "-o", "/dev/null", "-w", "%{http_code}", api_url],
+                    capture_output=True, text=True, timeout=12, check=False,
+                )
+                code_api_unauth = (r_api_unauth.stdout or "").strip()
+                # 3b) Browser Basic Auth on /v1/models MUST succeed (200) so Web UI works
+                r_api_basic = run_fn(
+                    ["curl", "-sS", "--connect-timeout", "4", "--max-time", "8", "-K", "-", "-o", "/dev/null", "-w", "%{http_code}", api_url],
+                    input=f'user = "{safe_u}:{safe_p}"\n',
+                    capture_output=True, text=True, timeout=12, check=False,
+                )
+                code_api_basic = (r_api_basic.stdout or "").strip()
+                # 3c) External Bearer API key on /v1/models MUST succeed (200)
                 safe_k = api_key.replace("\\", "\\\\").replace('"', '\\"')
                 r_api = run_fn(
-                    [
-                        "curl", "-sS", "--connect-timeout", "4", "--max-time", "8",
-                        "-K", "-", "-o", "/dev/null", "-w", "%{http_code}", f"https://{domain}/v1/models",
-                    ],
+                    ["curl", "-sS", "--connect-timeout", "4", "--max-time", "8", "-K", "-", "-o", "/dev/null", "-w", "%{http_code}", api_url],
                     input=f'header = "Authorization: Bearer {safe_k}"\n',
                     capture_output=True, text=True, timeout=12, check=False,
                 )
                 code_api = (r_api.stdout or "").strip()
-                if r_api.returncode == 0 and code_api == "200":
-                    return True, f"HTTPS 401 -> {code_auth} · API 200"
-                last_detail = f"API HTTP {code_api or 'error'}"
+                if (
+                    r_api_unauth.returncode == 0 and code_api_unauth == "401"
+                    and r_api_basic.returncode == 0 and code_api_basic == "200"
+                    and r_api.returncode == 0 and code_api == "200"
+                ):
+                    return True, f"HTTPS 401 -> {code_auth} · API Basic+Bearer 200"
+                last_detail = f"API unauth={code_api_unauth or 'err'} basic={code_api_basic or 'err'} bearer={code_api or 'err'}"
             else:
                 last_detail = f"auth HTTP {code_auth or 'error'}"
         else:
@@ -1301,12 +1324,12 @@ def enable_web_service(
 
     ui.ok(t("wp_ready", name=title))
     card = [
-        f"  https://{certified_domain}",
+        f"  {t('card_web_url')}:  https://{certified_domain}" if api_key else f"  https://{certified_domain}",
         f"  {t('card_login')}:   {username}",
         f"  {t('card_password')}:  {password}",
     ]
     if api_key:
-        card.append(f"  API:     https://{certified_domain}/v1")
+        card.append(f"  {t('card_api_url')}:  https://{certified_domain}/v1")
         card.append(f"  API Key: {api_key}")
     card.extend([
         f"  {t('ss_ui_proxy_label')}:  {proxy_label(target_mode)}",
