@@ -235,6 +235,62 @@ EOF
   echo "OK RAM guardrails configured (user-${USER_UID}.slice: ${mem_high}M/${mem_max}M, CPU ${cpu_quota}%)"
 }
 
+configure_paseo_base() {
+  # Ensure valid Paseo config.json (hostnames=true for Tailscale/proxy, webUi enabled, optional relay)
+  local enable_relay="${1:-keep}"
+  local cfg_file="${USER_HOME}/.paseo/config.json"
+  [[ ! -L "${USER_HOME}/.paseo" && ! -L "$cfg_file" ]] || return 0
+  runuser -u "$TARGET_USER" -- env -i HOME="$USER_HOME" USER="$TARGET_USER" PATH="/usr/local/bin:/usr/bin:/bin" \
+    python3 - "$cfg_file" "$enable_relay" <<'PY'
+import json, os, pathlib, sys, tempfile
+cfg_path = pathlib.Path(sys.argv[1])
+relay_mode = sys.argv[2]
+if cfg_path.is_symlink() or cfg_path.parent.is_symlink():
+    raise SystemExit(0)
+cfg_path.parent.mkdir(parents=True, exist_ok=True)
+data = {}
+if cfg_path.is_file():
+    try:
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+data.setdefault("version", 1)
+daemon = data.setdefault("daemon", {})
+if not isinstance(daemon, dict):
+    daemon = {}
+    data["daemon"] = daemon
+daemon.setdefault("listen", "127.0.0.1:6767")
+daemon["hostnames"] = True
+if relay_mode == "on":
+    relay = daemon.setdefault("relay", {})
+    if not isinstance(relay, dict):
+        relay = {}
+        daemon["relay"] = relay
+    relay["enabled"] = True
+features = data.setdefault("features", {})
+if not isinstance(features, dict):
+    features = {}
+    data["features"] = features
+webui = features.setdefault("webUi", {})
+if not isinstance(webui, dict):
+    webui = {}
+    features["webUi"] = webui
+webui.setdefault("enabled", True)
+fd, tmp = tempfile.mkstemp(prefix=".config.", dir=str(cfg_path.parent))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, cfg_path)
+except Exception:
+    pathlib.Path(tmp).unlink(missing_ok=True)
+    raise
+PY
+}
+
 configure_paseo_voice() {
   # Auto-wire Paseo dictation to local Speaches (127.0.0.1:8766) or TinyASR (127.0.0.1:8765)
   # without overwriting custom user settings.
@@ -325,12 +381,20 @@ cmd_install() {
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 240 https://github.com/stablyai/orca/releases/latest/download/install-orca-server.sh | sh'
       ;;
     paseo)
+      echo "[1/3] Installing Paseo CLI..."
       run_as_user 'npm install -g @getpaseo/cli'
+      if [ -x "${USER_HOME}/.npm-global/bin/paseo" ] && [ ! -e /usr/local/bin/paseo ]; then
+        ln -s "${USER_HOME}/.npm-global/bin/paseo" /usr/local/bin/paseo
+      fi
+      echo "[2/3] Configuring Paseo daemon & voice..."
+      configure_paseo_base keep
       if [ -x "${USER_HOME}/.local/bin/speaches-server" ]; then
         configure_paseo_voice speaches
       elif [ -x "${USER_HOME}/.local/bin/tinyasr-server" ]; then
         configure_paseo_voice tinyasr
       fi
+      echo "[3/3] Starting 24/7 Paseo daemon..."
+      cmd_service paseo enable
       ;;
     t3code)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://t3.codes/install.sh | sh'
@@ -572,11 +636,15 @@ cmd_service() {
         echo "Cannot enable 24/7 service: ${tool_id} (${bin_name}) is not installed for ${TARGET_USER}." >&2
         exit 1
       fi
+      if [ "$tool_id" = "paseo" ]; then
+        configure_paseo_base "${PASEO_ENABLE_RELAY:-keep}"
+      fi
       build_agent_service_unit "$tool_id" "$bin_path" > "$unit_path"
       chmod 644 "$unit_path"
       if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
         systemctl enable --now "$unit_name"
+        systemctl restart "$unit_name"
       fi
       echo "OK enabled 24/7 loopback service ${unit_name}"
       return 0
@@ -610,7 +678,12 @@ cmd_uninstall() {
     codex)        run_as_user 'npm uninstall -g @openai/codex >/dev/null 2>&1 || true' ;;
     opencode)     run_as_user 'npm uninstall -g opencode-ai >/dev/null 2>&1 || true' ;;
     command-code) run_as_user 'npm uninstall -g command-code >/dev/null 2>&1 || true' ;;
-    paseo)        run_as_user 'npm uninstall -g @getpaseo/cli >/dev/null 2>&1 || true' ;;
+    paseo)
+      run_as_user 'npm uninstall -g @getpaseo/cli >/dev/null 2>&1 || true'
+      if [ -L /usr/local/bin/paseo ]; then
+        rm -f /usr/local/bin/paseo
+      fi
+      ;;
     claude)       run_as_user 'rm -f "$HOME/.local/bin/claude"' ;;
     agy)          run_as_user 'rm -f "$HOME/.local/bin/agy"' ;;
     omp)          run_as_user 'rm -f "$HOME/.local/bin/omp"' ;;

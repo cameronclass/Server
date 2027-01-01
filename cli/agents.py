@@ -289,23 +289,27 @@ def configure_installed_shells(
             elif sid == "paseo":
                 ui.step_header("Paseo")
                 pick = ui.select(t("ai_pair_paseo_prompt"), [
-                    ("relay", t("ai_pair_paseo_relay"), t("ai_pair_paseo_relay_hint")),
-                    ("local", t("ai_pair_paseo_local"), t("ai_pair_paseo_local_hint")),
-                    ("skip", t("ai_pair_skip")),
+                    ("relay", ui.ico("pair", t("ai_pair_paseo_relay")), t("ai_pair_paseo_relay_hint")),
+                    ("local", ui.ico("service", t("ai_pair_paseo_local")), t("ai_pair_paseo_local_hint")),
+                    ("skip", ui.ico("back", t("ai_pair_skip")), ""),
                 ], default=0, allow_cancel=True)
                 if pick in ("relay", "local"):
+                    paseo_env = dict(os.environ, PASEO_ENABLE_RELAY="on" if pick == "relay" else "keep")
                     with ui.Spinner(t("ai_svc_enabling", name="Paseo")):
-                        _run_agents_sh(repo_root, ["service", user, "paseo", "enable"], capture=True)
-                    _wait_for_port(6767, timeout_sec=6.0)
+                        _run_agents_sh(repo_root, ["service", user, "paseo", "enable"], capture=True, env=paseo_env)
+                    ready = _wait_for_port(6767, timeout_sec=15.0)
                     rc = 0
-                    if pick == "relay":
+                    if not ready:
+                        ui.warn(t("ai_pair_paseo_not_ready"))
+                    elif pick == "relay":
                         ui.info(t("ai_pair_paseo_qr"))
                         rc = _run_as_user_interactive(user, ["paseo", "daemon", "pair", "--relay"])
+                        ui.dim(t("ai_pair_paseo_timeout_tip"))
                     if voice == "speaches":
                         ui.ok(t("ai_pair_speaches_auto", name="Paseo"))
                     elif voice == "tinyasr":
                         ui.ok(t("ai_pair_tinyasr_auto", name="Paseo"))
-                    if rc == 0:
+                    if rc == 0 and ready:
                         ui.ok(t("ai_pair_done", name="Paseo"))
 
             elif sid == "orca":
