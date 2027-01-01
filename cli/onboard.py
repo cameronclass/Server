@@ -655,12 +655,15 @@ def run_onboard(
                     run_cmd(["bash", str(repo_root / "system/engines.sh"), "coolify-ssh-sync", active_ssh_port], cwd=repo_root, capture=True, env=run_env)
                     run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, capture=True, env=run_env)
 
-        if has_agents and target_user:
-            apply_ai_setup(repo_root, data_dir, target_user, ai_tools, workspace_repo, interactive=(not non_interactive))
-
         if want_tailscale and not ssh_tailscale_only:
             ui.step_header(t("ob_step_tailscale"))
             install_tailscale()
+
+        if has_agents and target_user:
+            apply_ai_setup(
+                repo_root, data_dir, target_user, ai_tools, workspace_repo,
+                interactive=(not non_interactive), tailscale_cb=install_tailscale,
+            )
     except Exception as exc:
         ui.error_box(t("err_title"), str(exc))
         return 1

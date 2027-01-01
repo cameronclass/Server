@@ -308,7 +308,7 @@ $(if [ -n "$extra_csv" ]; then
     ep=$((10#$ep))
     (( ep >= 1 && ep <= 65535 )) || continue
     case "${ep}:${eproto}" in
-      8080:tcp|2377:*|7946:*|4789:*|3080:*|3773:*|4096:*|6767:*|6768:*|8765:*|18789:*) continue ;;
+      8080:tcp|2377:*|7946:*|4789:*|3773:*|4096:*|6767:*|6768:*|8765:*|18789:*) continue ;;
     esac
     if [ -n "$bind_ip" ]; then
       printf '%s\n' "-A DOCKER-USER -p ${eproto} -m conntrack --ctstate DNAT --ctorigdst ${bind_ip} --ctorigdstport ${ep} -j RETURN"

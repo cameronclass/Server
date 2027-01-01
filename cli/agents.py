@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
+import socket
 import subprocess
+import time
 
 from cli import ui
 from cli.catalog import (
@@ -16,6 +19,7 @@ from cli.catalog import (
     resolve_tool_binary,
     tools_by_layer,
 )
+from cli.engines import detect_public_ipv4
 from cli.i18n import get_lang, t
 from cli.state import (
     REPO_ROOT,
@@ -152,6 +156,168 @@ def link_workspace_two_phase(
     return True
 
 
+def _detect_tailscale_ipv4() -> str:
+    try:
+        out = subprocess.check_output(["ip", "-4", "addr", "show", "dev", "tailscale0"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+        m = re.search(r"inet\s+(100\.[0-9]+\.[0-9]+\.[0-9]+)/", out)
+        return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
+def _wait_for_port(port: int, host: str = "127.0.0.1", timeout_sec: float = 6.0) -> bool:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=0.35):
+                return True
+        except OSError:
+            time.sleep(0.3)
+    return False
+
+
+def _run_as_user_interactive(user: str, cmd_args: list[str]) -> int:
+    """Run a CLI command as <user> with inherited TTY so QR codes, URLs & logins work live."""
+    user_home = get_user_home(user)
+    if not user_home:
+        return 1
+    try:
+        res = subprocess.run([*_user_env_prefix(user, user_home), *cmd_args], check=False)
+        return res.returncode
+    except KeyboardInterrupt:
+        print()
+        return 130
+
+
+_AGENT_LOGIN_CMDS: dict[str, list[str]] = {
+    "claude": ["claude", "auth", "login"],
+    "codex": ["codex", "login"],
+    "command-code": ["cmd", "login"],
+    "agy": ["agy"],
+    "opencode": ["opencode"],
+    "omp": ["omp"],
+}
+
+
+def configure_agent_logins(user: str, installed_cli_ids: list[str]) -> None:
+    """Optionally sign in to installed coding agents interactively before pairing remote shells."""
+    eligible = [tid for tid in installed_cli_ids if tid in _AGENT_LOGIN_CMDS]
+    if not eligible:
+        return
+    if not ui.confirm(t("ai_login_offer"), default=False):
+        return
+    lang = get_lang()
+    opts: list[tuple[str, str, str]] = []
+    for tid in eligible:
+        tool = get_tool(tid)
+        title = (tool.title_ru if lang == "ru" else tool.title_en) if tool else tid
+        cmd_str = " ".join(_AGENT_LOGIN_CMDS[tid])
+        opts.append((tid, title, cmd_str))
+    chosen = ui.multiselect(t("ai_login_pick"), opts, selected=eligible)
+    for tid in chosen:
+        cmd = _AGENT_LOGIN_CMDS[tid]
+        ui.step_header(t("ai_login_running", cmd=" ".join(cmd)))
+        _run_as_user_interactive(user, cmd)
+
+
+def configure_installed_shells(
+    repo_root: Path,
+    data_dir: Path,
+    user: str,
+    shell_ids: list[str],
+    *,
+    has_tinyasr: bool = False,
+    ask_first: bool = True,
+    tailscale_cb=None,
+) -> None:
+    """Interactive guided setup & live pairing for selected remote shells (T3 Code, Paseo, Orca)."""
+    shells = [sid for sid in ("t3code", "paseo", "orca") if sid in shell_ids]
+    if not shells:
+        return
+    names = ", ".join({"t3code": "T3 Code", "paseo": "Paseo", "orca": "Orca"}[s] for s in shells)
+    if ask_first and not ui.confirm(t("ai_pair_offer", names=names), default=True):
+        return
+
+    for sid in shells:
+        try:
+            if sid == "t3code":
+                ui.step_header("T3 Code")
+                pick = ui.select(t("ai_pair_t3_prompt"), [
+                    ("connect", t("ai_pair_t3_connect"), t("ai_pair_t3_connect_hint")),
+                    ("local", t("ai_pair_t3_local"), t("ai_pair_t3_local_hint")),
+                    ("skip", t("ai_pair_skip")),
+                ], default=0, allow_cancel=True)
+                if pick == "connect":
+                    if get_service_state("t3code") != "off":
+                        _run_agents_sh(repo_root, ["service", user, "t3code", "disable"], capture=True)
+                    ui.info(t("ai_pair_t3_running"))
+                    if _run_as_user_interactive(user, ["t3", "up"]) == 0:
+                        ui.ok(t("ai_pair_done", name="T3 Code"))
+                elif pick == "local":
+                    with ui.Spinner(t("ai_svc_enabling", name="T3 Code")):
+                        _run_agents_sh(repo_root, ["service", user, "t3code", "enable"], capture=True)
+                    ui.ok(t("ai_svc_enabled", name="T3 Code"))
+
+            elif sid == "paseo":
+                ui.step_header("Paseo")
+                pick = ui.select(t("ai_pair_paseo_prompt"), [
+                    ("relay", t("ai_pair_paseo_relay"), t("ai_pair_paseo_relay_hint")),
+                    ("local", t("ai_pair_paseo_local"), t("ai_pair_paseo_local_hint")),
+                    ("skip", t("ai_pair_skip")),
+                ], default=0, allow_cancel=True)
+                if pick in ("relay", "local"):
+                    with ui.Spinner(t("ai_svc_enabling", name="Paseo")):
+                        _run_agents_sh(repo_root, ["service", user, "paseo", "enable"], capture=True)
+                    _wait_for_port(6767, timeout_sec=6.0)
+                    rc = 0
+                    if pick == "relay":
+                        ui.info(t("ai_pair_paseo_qr"))
+                        rc = _run_as_user_interactive(user, ["paseo", "daemon", "pair", "--relay"])
+                    if has_tinyasr:
+                        ui.ok(t("ai_pair_tinyasr_auto", name="Paseo"))
+                    if rc == 0:
+                        ui.ok(t("ai_pair_done", name="Paseo"))
+
+            elif sid == "orca":
+                ui.step_header("Orca")
+                pick = ui.select(t("ai_pair_orca_prompt"), [
+                    ("server", t("ai_pair_orca_server"), t("ai_pair_orca_server_hint")),
+                    ("ssh", t("ai_pair_orca_ssh"), t("ai_pair_orca_ssh_hint")),
+                    ("skip", t("ai_pair_skip")),
+                ], default=0, allow_cancel=True)
+                if pick == "server":
+                    ts_ip = _detect_tailscale_ipv4()
+                    if not ts_ip and tailscale_cb is not None:
+                        if ui.confirm(t("ai_pair_orca_need_ts"), default=True):
+                            tailscale_cb()
+                            ts_ip = _detect_tailscale_ipv4()
+                    bind_ip = ts_ip or "127.0.0.1"
+                    orca_env = dict(os.environ, ORCA_BIND_IP=bind_ip)
+                    with ui.Spinner(t("ai_svc_enabling", name="Orca")):
+                        _run_agents_sh(repo_root, ["service", user, "orca", "enable"], capture=True, env=orca_env)
+                    _wait_for_port(6768, host=bind_ip, timeout_sec=6.0)
+                    ui.info(t("ai_pair_orca_link", addr=bind_ip))
+                    rc = _run_as_user_interactive(user, ["orca-ide", "pair", "--address", bind_ip])
+                    if has_tinyasr:
+                        ui.note_box("Orca + TinyASR", [
+                            t("ai_pair_orca_tinyasr_1"),
+                            "  URL:   http://127.0.0.1:8765/v1",
+                            "  Model: tinyasr-en-ru-uk",
+                            "  Token: local",
+                        ])
+                    if rc == 0:
+                        ui.ok(t("ai_pair_done", name="Orca"))
+                elif pick == "ssh":
+                    pub_ip = detect_public_ipv4() or "<VPS_IP>"
+                    ui.note_box("Orca · SSH", [
+                        t("ai_pair_orca_ssh_box1"),
+                        f"  Host: {user}@{pub_ip}",
+                        t("ai_pair_orca_ssh_box2"),
+                    ])
+        except Exception as exc:
+            ui.warn(f"{sid}: {str(exc).splitlines()[-1] if str(exc) else 'error'}")
+
+
 def apply_ai_setup(
     repo_root: Path,
     data_dir: Path,
@@ -160,8 +326,10 @@ def apply_ai_setup(
     workspace_repo: str = "",
     *,
     interactive: bool = True,
+    tailscale_cb=None,
 ) -> tuple[list[str], list[str]]:
     """Install agent foundation (including uv), RAM guardrails, selected tools & optional Workspace.
+    When interactive=True, offers immediate guided sign-in and live pairing for T3 Code, Paseo & Orca.
     Returns (installed_ids, failed_ids). Never aborts whole run if one external installer fails.
     """
     projects_dir = str(get_security_settings(data_dir)["projects_dir"])
@@ -211,6 +379,25 @@ def apply_ai_setup(
         st["workspace_repo"] = workspace_repo
     st["role"] = compute_effective_role(has_web=has_web, has_agents=True)
     save_server_state(data_dir, st, user=user)
+
+    if interactive:
+        cli_ids = {tool.id for tool in tools_by_layer("cli")}
+        ui_ids = {tool.id for tool in tools_by_layer("ui")}
+        ready_shells = [tid for tid in installed if tid in ui_ids]
+        ready_cli = [tid for tid in installed if tid in cli_ids]
+        if ready_shells:
+            if ready_cli:
+                configure_agent_logins(user, ready_cli)
+            configure_installed_shells(
+                repo_root,
+                data_dir,
+                user,
+                ready_shells,
+                has_tinyasr=("tinyasr" in prev_tools),
+                ask_first=True,
+                tailscale_cb=tailscale_cb,
+            )
+
     return installed, failed
 
 
@@ -387,9 +574,12 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
         ui.err(t("ai_no_user"))
         return
 
+    from cli.menus import install_tailscale
+
     while True:
         choice = ui.select(t("ai_menu_title"), [
             ("install", t("ai_menu_install"), t("ai_menu_install_hint")),
+            ("pair", t("ai_menu_pair"), t("ai_menu_pair_hint")),
             ("services", t("ai_menu_services"), t("ai_menu_services_hint")),
             ("sync", t("ai_menu_sync"), t("ai_menu_sync_hint")),
             ("workspace", t("ai_menu_ws"), t("ai_menu_ws_hint")),
@@ -403,11 +593,31 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             st = load_server_state(data_dir)
             picked, ws_repo, _ = prompt_ai_selection(preselected=st.get("ai_tools", []), quick=False)
             if picked or ws_repo:
-                apply_ai_setup(repo_root, data_dir, user, picked, ws_repo, interactive=True)
+                apply_ai_setup(
+                    repo_root, data_dir, user, picked, ws_repo,
+                    interactive=True, tailscale_cb=install_tailscale,
+                )
                 ui.ok(t("ai_updated"))
                 connect_lines = agent_connect_lines(data_dir, user)
                 if connect_lines:
                     ui.note_box(t("ai_connect_title"), connect_lines)
+        elif choice == "pair":
+            st = load_server_state(data_dir)
+            user_home = get_user_home(user)
+            found = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
+            ui_ids = [tid for tid in ("t3code", "paseo", "orca") if tid in found]
+            cli_ids = [tool.id for tool in tools_by_layer("cli") if tool.id in found]
+            if not ui_ids:
+                ui.info(t("ai_pair_none"))
+            else:
+                if cli_ids:
+                    configure_agent_logins(user, cli_ids)
+                configure_installed_shells(
+                    repo_root, data_dir, user, ui_ids,
+                    has_tinyasr=("tinyasr" in found),
+                    ask_first=False,
+                    tailscale_cb=install_tailscale,
+                )
         elif choice == "services":
             action_manage_services(repo_root, data_dir, user)
         elif choice == "sync":

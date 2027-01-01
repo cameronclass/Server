@@ -2,6 +2,17 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.2.0] - 2027-01-01
+
+### Changed & Added (Focused 3-Shell Lineup + Immediate Interactive Setup & Pairing)
+- **Focused remote shells (`cli/catalog.py`, `system/agents.sh`):** kept ONLY **T3 Code**, **Paseo**, and **Orca** (removed CloudCLI & Happy to keep the choice clean).
+- **Immediate post-install setup & live pairing (`cli/agents.py`, `cli/onboard.py`):** right after installing one or multiple shells (`T3 Code`, `Paseo`, `Orca`), `serverup` now offers optional agent sign-in (`claude auth login`, `codex login`, `cmd login`, etc.) and immediately runs guided interactive setup for every selected shell:
+  - **T3 Code:** live `t3 up` (T3 Connect pairing) or local 24/7 loopback service (`:3773`).
+  - **Paseo:** starts 24/7 loopback daemon (`PASEO_HOME=~/.paseo`, `:6767`), auto-wires TinyASR if installed, and runs `paseo daemon pair --relay` live so you can scan the QR code immediately.
+  - **Orca:** starts headless Orca server bound safely to your Tailscale IP (or `127.0.0.1`, strictly blocking `0.0.0.0`) and runs `orca-ide pair` live, or displays ready SSH host details for Orca Desktop.
+- **Day-2 re-pairing (`AI agents & apps -> Connect & pair apps`):** re-run QR codes, pairing links, or agent logins anytime after onboarding.
+- **Tailscale ordering fix (`cli/onboard.py`):** installs Tailscale before interactive AI setup when selected, so Orca detects the live Tailscale IP on the first pass.
+
 ## [5.1.1] - 2026-12-30
 
 ### Changed (100% Free & Open-Source Remote Shells)

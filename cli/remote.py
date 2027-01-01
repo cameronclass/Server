@@ -363,7 +363,6 @@ def _open_ssh_tunnel(user: str, host: str, ssh_port: int) -> None:
         ("8000", "Coolify (127.0.0.1:8000)"),
         ("6768", "Orca Server (127.0.0.1:6768)"),
         ("6767", "Paseo Web / Daemon (127.0.0.1:6767)"),
-        ("3080", "CloudCLI Web IDE (127.0.0.1:3080)"),
         ("3773", "T3 Code (127.0.0.1:3773)"),
         ("4096", "OpenCode (127.0.0.1:4096)"),
         ("18789", "OpenClaw (127.0.0.1:18789)"),

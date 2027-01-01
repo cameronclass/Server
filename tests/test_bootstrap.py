@@ -309,20 +309,21 @@ class BootstrapV5Tests(unittest.TestCase):
         self.assertIn('runuser -u "$TARGET_USER" -- env -i', agents_sh)
         self.assertIn("https://astral.sh/uv/install.sh", agents_sh)
         self.assertIn("--guardrails-json", agents_sh)
-        for token in ("omp.sh/install", "command-code@latest", "install-orca-server.sh", "@getpaseo/cli", "@cloudcli-ai/cloudcli", "npm install -g happy", "tinyasr-openai", "configure_paseo_tinyasr"):
+        for token in ("omp.sh/install", "command-code@latest", "install-orca-server.sh", "@getpaseo/cli", "tinyasr-openai", "configure_paseo_tinyasr"):
             self.assertIn(token, agents_sh)
-        for removed in ("agy-swap)", "hapi)"):
+        for removed in ("agy-swap)", "hapi)", "cloudcli)", "happy)"):
             self.assertNotIn(removed, agents_sh)
 
-        # Behavioral check: build_agent_service_unit binds strictly to loopback for all loopback shells & TinyASR
+        # Behavioral check: build_agent_service_unit binds strictly to loopback (or validated Tailscale 100.x for Orca)
         unit_fn = agents_sh[agents_sh.index("build_agent_service_unit() {"):agents_sh.index("cmd_service() {")]
-        for tid, bpath, expected in (
-            ("orca", "/home/alice/.local/bin/orca-ide", "serve --bind 127.0.0.1 --port 6768 --pairing-address 127.0.0.1"),
-            ("paseo", "/home/alice/.npm-global/bin/paseo", 'PASEO_LISTEN=127.0.0.1:6767'),
-            ("cloudcli", "/home/alice/.npm-global/bin/cloudcli", 'SERVER_PORT=3080'),
-            ("tinyasr", "/home/alice/.local/bin/tinyasr-server", 'PORT=8765'),
+        for tid, bpath, extra_env, expected in (
+            ("orca", "/home/alice/.local/bin/orca-ide", "", "serve --bind 127.0.0.1 --port 6768 --pairing-address 127.0.0.1"),
+            ("orca", "/home/alice/.local/bin/orca-ide", "ORCA_BIND_IP=100.64.1.20", "serve --bind 100.64.1.20 --port 6768 --pairing-address 100.64.1.20"),
+            ("orca", "/home/alice/.local/bin/orca-ide", "ORCA_BIND_IP=0.0.0.0", "serve --bind 127.0.0.1 --port 6768 --pairing-address 127.0.0.1"),
+            ("paseo", "/home/alice/.npm-global/bin/paseo", "", 'PASEO_LISTEN=127.0.0.1:6767'),
+            ("tinyasr", "/home/alice/.local/bin/tinyasr-server", "", 'PORT=8765'),
         ):
-            ures = bash(f'TARGET_USER=alice USER_GROUP=alice USER_HOME=/home/alice USER_PATH=/usr/bin\n{unit_fn}\nbuild_agent_service_unit {tid} {bpath}\n')
+            ures = bash(f'TARGET_USER=alice USER_GROUP=alice USER_HOME=/home/alice USER_PATH=/usr/bin {extra_env}\n{unit_fn}\nbuild_agent_service_unit {tid} {bpath}\n')
             self.assertEqual(ures.returncode, 0, ures.stderr)
             self.assertIn(expected, ures.stdout)
             self.assertNotIn("0.0.0.0", ures.stdout)

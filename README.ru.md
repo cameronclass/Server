@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 Установка конкретной версии:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.1.1/install.sh | sudo bash -s -- --version v5.1.1
+curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/v5.2.0/install.sh | sudo bash -s -- --version v5.2.0
 ```
 
 Управление **несколькими серверами с Mac или Linux-ПК**:
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 ## Как это работает
 
 ```text
-┌  serverup v5.1.1
+┌  serverup v5.2.0
 │
 │  ╭─ Паспорт сервера ────────────────────────────────────────╮
 │  │ ◆ Система  Ubuntu 24.04 · 6.8.0 (x86_64 · kvm)           │
@@ -93,8 +93,8 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 | Слой | Инструменты | Зачем нужны |
 |---|---|---|
 | **Агенты в терминале** | Claude Code, OpenAI Codex, Antigravity CLI (`agy`), OpenCode, [OMP](https://github.com/can1357/oh-my-pi), [Command Code](https://commandcode.ai) | Пишут и правят код прямо на сервере |
-| **Оболочки для ПК и телефона** | [Orca](https://github.com/stablyai/orca), [Paseo](https://github.com/getpaseo/paseo), [CloudCLI](https://github.com/siteboon/claudecodeui), [T3 Code](https://github.com/pingdotgg/t3code), [Happy](https://github.com/slopus/happy) | 100% бесплатные открытые приложения для Mac, Windows, Linux, iOS, Android и веба + инструкции подключения |
-| **Свой голос на сервере** | [Telegram TinyASR](https://github.com/dkaraush/tinyasr) (`127.0.0.1:8765`) | Бесплатная локальная транскрибация (RU/EN/UK, ~100 МБ памяти) — автоподключение в Paseo и CloudCLI, готово для Orca |
+| **Оболочки для ПК и телефона** | [T3 Code](https://github.com/pingdotgg/t3code), [Paseo](https://github.com/getpaseo/paseo), [Orca](https://github.com/stablyai/orca) | 100% бесплатные открытые приложения для Mac, Windows, Linux, iOS, Android и веба с живой привязкой (QR-коды и ссылки) прямо в мастере |
+| **Свой голос на сервере** | [Telegram TinyASR](https://github.com/dkaraush/tinyasr) (`127.0.0.1:8765`) | Бесплатная локальная транскрибация (RU/EN/UK, ~100 МБ памяти) — автоподключение в Paseo, готово для Orca |
 | **Ассистенты 24/7** | [Hermes Agent](https://github.com/NousResearch/hermes-agent), [OpenClaw](https://openclaw.ai) | Круглосуточный помощник в Telegram, WhatsApp, Discord и Slack |
 | **Навыки и экономия** | [skillshare](https://github.com/runkids/skillshare), [RTK](https://github.com/rtk-ai/rtk), `~/Workspace` | Общие скиллы для 45+ агентов и сжатие логов на 60–90% |
 
@@ -108,7 +108,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 
 - **С компьютера (`serverup`):** настройка нового VPS по локальному ключу `~/.ssh/id_ed25519` (GitHub не нужен), ключам GitHub или паролю; добавление уже настроенного сервера; удалённые `status`, `doctor`, `update`, SSH-туннель к локальной панели (`ssh -N -L`), сборка и отправка Docker-образа.
 - **Безопасность после установки (`sudo serverup` -> Настройки -> Безопасность и SSH):** переключение `Fail2Ban` ↔ `CrowdSec`, безопасная смена порта SSH с перепривязкой Openship/Coolify, включение почтовых портов, переключение приветствия MOTD.
-- **Обновление:** `sudo serverup update` (или `serverup update --to v5.1.1`) обновляет код на VPS и ПК, не трогая `~/Server`, ваши проекты и `~/Workspace`.
+- **Обновление:** `sudo serverup update` (или `serverup update --to v5.2.0`) обновляет код на VPS и ПК, не трогая `~/Server`, ваши проекты и `~/Workspace`.
 
 ---
 
