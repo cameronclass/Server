@@ -686,10 +686,9 @@ def run_onboard(
         if has_web:
             run_cmd(["bash", str(repo_root / "system/docker.sh")], cwd=repo_root, env=run_env, progress=t("ob_step_docker"))
             if chosen_engine == "openship":
-                with ui.Spinner(t("ob_step_engine", engine="Openship")):
-                    start_openship_with_fallback(repo_root, data_dir, chosen_domain, acme_email, user=target_user)
+                start_openship_with_fallback(repo_root, data_dir, chosen_domain, acme_email, user=target_user)
                 if merged_state["ssh_tailscale_only"]:
-                    run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, capture=True, env=run_env)
+                    run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, capture=True, env={**run_env, "SERVERUP_SKIP_UPGRADE": "1"})
             elif chosen_engine == "caddy":
                 with ui.Spinner(t("ob_step_engine", engine="Caddy")):
                     compose_up(repo_root, data_dir, wait=True)

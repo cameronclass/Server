@@ -2,6 +2,11 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.7.3] - 2027-01-01
+
+### Improved
+- **Clean hosting platform install & live step progress (`cli/engines.py`, `cli/onboard.py`, `cli/i18n.py`):** never shows raw `none` or `[active]` tags (uses colored `●`/`○` dots and asks «Install Openship now?» on fresh installs), replaces the blind single outer spinner with live per-step progress (`Docker` -> `Firewall` -> `Openship` downloading & starting), skips redundant `apt upgrade` during firewall sync, and immediately displays the Access Card (HTTPS URL, login email, and generated password) right when installation finishes.
+
 ## [5.7.2] - 2027-01-01
 
 ### Added

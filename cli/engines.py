@@ -48,12 +48,27 @@ from cli.state import (
 from cli.tailscale import teardown_serve_for_ids
 
 
-def _run(cmd: list[str], *, cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def _run(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+    progress: str = "",
+) -> subprocess.CompletedProcess:
+    if progress:
+        return ui.run_progress(progress, cmd, cwd=cwd, env=env, check=check)
     res = subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, check=False, env=env)
     if check and res.returncode != 0:
         detail = (res.stderr or "").strip() or (res.stdout or "").strip() or f"Exit code {res.returncode}"
         raise RuntimeError(detail)
     return res
+
+
+def _engine_display_name(engine_id: str, lang: str = "en") -> str:
+    if engine_id == "none":
+        return "не установлена" if lang == "ru" else "not installed"
+    return {"openship": "Openship", "dokploy": "Dokploy", "coolify": "Coolify", "caddy": "Caddy"}.get(engine_id, engine_id)
 
 
 def _data_env(data_dir: Path, user: str = "") -> dict[str, str]:
@@ -290,7 +305,7 @@ def start_openship_with_fallback(
         else:
             run_env.pop("OPENSHIP_BOOTSTRAP", None)
             run_env.pop("OPENSHIP_ADMIN_PASSWORD", None)
-        _run(cmd, cwd=repo_root, env=run_env)
+        _run(cmd, cwd=repo_root, env=run_env, progress=t("eng_step_start", engine="Openship"))
 
     final_dom = norm_dom
     final_email = eff_email
@@ -348,16 +363,17 @@ def start_engine_runtime(repo_root: Path, data_dir: Path, engine: str, user: str
             user=user,
         )
         if get_security_settings(data_dir)["ssh_tailscale_only"]:
-            _run(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, env=run_env)
+            _run(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, env={**run_env, "SERVERUP_SKIP_UPGRADE": "1"})
     elif engine == "caddy":
-        _compose_cmd(repo_root, data_dir, ["--profile", "caddy", "up", "-d", "caddy"])
+        with ui.Spinner(t("eng_step_start", engine="Caddy")):
+            _compose_cmd(repo_root, data_dir, ["--profile", "caddy", "up", "-d", "caddy"])
     elif engine == "dokploy":
-        _run(["bash", str(repo_root / "system/engines.sh"), "dokploy-start"], cwd=repo_root, env=run_env)
+        _run(["bash", str(repo_root / "system/engines.sh"), "dokploy-start"], cwd=repo_root, env=run_env, progress=t("eng_step_start", engine="Dokploy"))
     elif engine == "coolify":
         ssh_port = str(get_security_settings(data_dir)["ssh_port"] or 22)
-        _run(["bash", str(repo_root / "system/engines.sh"), "coolify-start"], cwd=repo_root, env=run_env)
+        _run(["bash", str(repo_root / "system/engines.sh"), "coolify-start"], cwd=repo_root, env=run_env, progress=t("eng_step_start", engine="Coolify"))
         _run(["bash", str(repo_root / "system/engines.sh"), "coolify-ssh-sync", ssh_port], cwd=repo_root, env=run_env)
-        _run(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, env=run_env)
+        _run(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, env={**run_env, "SERVERUP_SKIP_UPGRADE": "1"})
 
 
 def _required_ports_for_engine(engine: str) -> list[int]:
@@ -457,8 +473,8 @@ def switch_engine(
         set_env_vars(env_path, env_updates, user=target_user)
 
         run_env = _data_env(data_dir, target_user)
-        _run(["bash", str(repo_root / "system/docker.sh")], cwd=repo_root, env=run_env)
-        _run(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, env=run_env)
+        _run(["bash", str(repo_root / "system/docker.sh")], cwd=repo_root, env=run_env, progress=t("ob_step_docker"))
+        _run(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, env={**run_env, "SERVERUP_SKIP_UPGRADE": "1"}, progress=t("eng_step_fw"))
         start_engine_runtime(repo_root, data_dir, new_engine, user=target_user)
     except Exception:
         # Stop partially-started new_engine BEFORE restarting old_engine so :80/:443 are free
@@ -666,39 +682,52 @@ def run_engine_doctor(data_dir: Path, check_fn, http_check_fn, *, run_fn=subproc
 
 
 def action_switch_engine_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
-    """Interactive menu to switch the active deploy engine without losing data volumes."""
+    """Interactive menu to install or switch the active deploy engine without losing data volumes."""
     if os.geteuid() != 0:
         ui.err(t("need_root"))
         return
     d_dir = data_dir or repo_root
     user = get_server_user(d_dir)
+    st = load_server_state(d_dir)
     current = get_deploy_engine(d_dir)
+    has_existing = current != "none" or bool(st.get("web_enabled"))
     lang = get_lang()
 
-    ui.info(t("eng_current", engine=current))
+    if has_existing:
+        cur_lbl = _engine_display_name(current, lang) if current != "none" else ("Чистый Docker" if lang == "ru" else "Clean Docker")
+        ui.info(t("eng_current", engine=cur_lbl))
+
     opts: list[tuple[str, str, str]] = []
     for spec in ENGINE_SPECS:
         title = spec.title_ru if lang == "ru" else spec.title_en
         hint = spec.hint_ru if lang == "ru" else spec.hint_en
-        mark = " [active]" if spec.id == current else ""
-        opts.append((f"eng:{spec.id}", f"{title}{mark}", hint))
+        is_active = has_existing and spec.id == current
+        prefix = "● " if is_active else "○ "
+        opts.append((f"eng:{spec.id}", f"{prefix}{title}", hint))
     opts.append(("back", t("back"), ""))
 
     choice = ui.select(t("eng_menu_title"), opts, allow_cancel=True)
     if choice in (None, "back") or not choice.startswith("eng:"):
         return
     target = choice.split(":", 1)[1]
-    if target == current:
-        ui.info(t("eng_already", engine=current))
+    target_lbl = _engine_display_name(target, lang) if target != "none" else ("Чистый Docker" if lang == "ru" else "Clean Docker")
+    if has_existing and target == current:
+        ui.info(t("eng_already", engine=target_lbl))
         return
     spec = get_engine(target)
     ram_mb = detect_ram_mb()
     if spec and ram_mb > 0 and ram_mb < spec.min_ram_mb:
-        ui.warn(t("eng_low_ram", engine=target, ram=ram_mb, min_ram=spec.min_ram_mb))
-        if not ui.confirm(t("eng_low_ram_continue", engine=target), default=False):
+        ui.warn(t("eng_low_ram", engine=target_lbl, ram=ram_mb, min_ram=spec.min_ram_mb))
+        if not ui.confirm(t("eng_low_ram_continue", engine=target_lbl), default=False):
             return
-    if not ui.confirm(t("eng_switch_confirm", old=current, new=target), default=True):
-        return
+
+    if not has_existing:
+        if not ui.confirm(t("eng_install_confirm", engine=target_lbl), default=True):
+            return
+    else:
+        old_lbl = _engine_display_name(current, lang) if current != "none" else ("Чистый Docker" if lang == "ru" else "Clean Docker")
+        if not ui.confirm(t("eng_switch_confirm", old=old_lbl, new=target_lbl), default=True):
+            return
 
     domain, email = "", ""
     if target == "openship":
@@ -715,6 +744,7 @@ def action_switch_engine_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None
                 validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
             )
 
-    with ui.Spinner(t("eng_switching", old=current, new=target)):
-        switch_engine(repo_root, d_dir, target, user=user, interactive=False, domain=domain, email=email)
-    ui.ok(t("eng_switched", engine=target))
+    switch_engine(repo_root, d_dir, target, user=user, interactive=False, domain=domain, email=email)
+    ui.ok(t("eng_switched", engine=target_lbl))
+    from cli.actions import show_access_card
+    show_access_card(repo_root, d_dir)
