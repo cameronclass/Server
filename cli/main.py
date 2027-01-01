@@ -127,12 +127,18 @@ def _dashboard_passport(data_dir: Path) -> tuple[str, list[str]]:
         sec_summary += f" · {t('plan_ts_only')}"
 
     active_labels = ["Защита" if lang == "ru" else "Security"]
-    if st.get("shell"):
+    if st.get("shell") or shutil.which("starship"):
         active_labels.append("Терминал" if lang == "ru" else "Terminal")
     if _has_web_surface(data_dir):
         active_labels.append(engine.title() if engine != "none" else "Docker")
     if role in ("agents", "full") or st.get("agents_enabled"):
         active_labels.append("ИИ-агенты" if lang == "ru" else "AI Agents")
+    try:
+        ts_out = subprocess.check_output(["ip", "-4", "addr", "show", "dev", "tailscale0"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+        if "inet 100." in ts_out:
+            active_labels.append("Tailscale")
+    except Exception:
+        pass
     gh_acct = get_github_badge(data_dir)
     if gh_acct:
         active_labels.append(f"GitHub @{gh_acct}")

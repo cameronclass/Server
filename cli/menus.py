@@ -398,13 +398,44 @@ def action_web_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -
     return True
 
 
+def _detect_tailscale_ip() -> str:
+    try:
+        out = subprocess.check_output(["ip", "-4", "addr", "show", "dev", "tailscale0"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+        m = re.search(r"inet\s+(100\.[0-9]+\.[0-9]+\.[0-9]+)/", out)
+        return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
+def _status_dot(active: bool, label: str, detail: str = "") -> str:
+    dot = "●" if active else "○"
+    return f"{dot} {label} · {detail}" if detail else f"{dot} {label}"
+
+
 def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
+    st = load_server_state(d_dir)
+    engine = get_deploy_engine(d_dir)
+    eng_active = engine != "none" or bool(st.get("web_enabled"))
+    eng_detail = engine.title() if engine != "none" else ("Docker" if st.get("web_enabled") else t("st_off"))
+
+    ai_tools = list(st.get("ai_tools") or [])
+    ai_active = bool(st.get("agents_enabled")) or bool(ai_tools)
+    ai_detail = t("st_count", count=len(ai_tools)) if ai_tools else (t("st_on") if ai_active else t("st_off"))
+
+    shell_active = bool(st.get("shell")) or bool(shutil.which("starship"))
+    sh_style = str(st.get("shell_style") or "nerd")
+    sh_detail = (t("plan_shell_nerd") if sh_style == "nerd" else t("plan_shell_plain")) if shell_active else t("st_off")
+
+    ts_ip = _detect_tailscale_ip()
+    ts_active = bool(ts_ip)
+    ts_detail = ts_ip if ts_active else (t("st_installed_off") if shutil.which("tailscale") else t("st_off"))
+
     choice = ui.select(t("feat_menu_title"), [
-        ("engine", t("feat_engine")),
-        ("ai", t("feat_ai")),
-        ("shell", t("feat_shell")),
-        ("ts", t("feat_tailscale")),
+        ("engine", _status_dot(eng_active, t("feat_engine"), eng_detail)),
+        ("ai", _status_dot(ai_active, t("feat_ai"), ai_detail)),
+        ("shell", _status_dot(shell_active, t("feat_shell"), sh_detail)),
+        ("ts", _status_dot(ts_active, t("feat_tailscale"), ts_detail)),
         ("back", t("back")),
     ], allow_cancel=True)
     if choice in (None, "back"):
@@ -468,13 +499,22 @@ def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
 
 def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
+    sec = get_security_settings(d_dir)
+    ips_lbl = "CrowdSec" if sec.get("ips_engine") == "crowdsec" else "Fail2Ban"
+    ssh_port = int(sec.get("ssh_port") or 22)
+    sec_label = _status_dot(True, t("set_security"), f"{ips_lbl} · {t('plan_port', port=ssh_port)}")
+
     gh_acct = get_github_badge(d_dir)
-    gh_label = t("set_git_connected", account=gh_acct) if gh_acct else t("set_git_key")
+    gh_label = _status_dot(bool(gh_acct), t("set_git_key"), f"@{gh_acct}" if gh_acct else t("st_not_connected"))
+
+    cur_ver = _read_repo_version(repo_root)
+    lang_lbl = "Русский" if get_lang() == "ru" else "English"
+
     choice = ui.select(t("set_menu_title"), [
-        ("security", t("set_security")),
+        ("security", sec_label),
         ("git", gh_label),
-        ("update", t("set_update")),
-        ("lang", t("set_lang")),
+        ("update", f"{t('set_update')} · v{cur_ver}"),
+        ("lang", f"{t('set_lang')} · {lang_lbl}"),
         ("back", t("back")),
     ], allow_cancel=True)
     if choice in (None, "back"):

@@ -278,17 +278,25 @@ def select(
 
     has_hints = any(h for _, _, h in items)
 
+    def _paint_label(text: str, selected: bool) -> str:
+        text_style = (C.BOLD, C.WHITE) if selected else (C.DIM,)
+        if text.startswith("● "):
+            return f"{paint('●', C.GREEN)} {paint(text[2:], *text_style)}"
+        if text.startswith("○ "):
+            return f"{paint('○', C.GRAY)} {paint(text[2:], *text_style)}"
+        return paint(text, *text_style)
+
     def render() -> None:
         nonlocal rendered
         out = [f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}", bar()]
         for i, (_, label, hint) in enumerate(items):
             prefix = f"{paint(f'{i + 1}.', C.GRAY)} " if len(items) <= 9 else ""
             if i == idx:
-                out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {prefix}{paint(label, C.BOLD, C.WHITE)}")
+                out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {prefix}{_paint_label(label, True)}")
                 if hint:
                     out.append(f"{bar()}      {paint(hint, C.DIM)}")
             else:
-                out.append(f"{bar()}    {prefix}{paint(label, C.DIM)}")
+                out.append(f"{bar()}    {prefix}{_paint_label(label, False)}")
                 if hint:
                     out.append(f"{bar()}      {paint(hint, C.GRAY)}")
             if has_hints and i < len(items) - 1:

@@ -2,6 +2,11 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.7.0] - 2027-01-01
+
+### Improved
+- **Live status indicators (`●` green / `○` gray) across all menus (`cli/ui.py`, `cli/menus.py`, `cli/security.py`, `cli/main.py`, `cli/i18n.py`):** every toggleable or installable feature (hosting platform, AI agents count, terminal style, Tailscale + live IP, Security IPS/port, GitHub account, mail ports, SSH login passport) now displays a live colored status dot and concise active state directly in the menu — plus Tailscale appears in the dashboard passport when connected.
+
 ## [5.6.0] - 2027-01-01
 
 ### Improved

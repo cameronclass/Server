@@ -209,11 +209,13 @@ def action_security_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         motd_on = bool(sec["motd_enabled"])
         mail_on = bool(sec["open_mail_ports"])
 
+        ips_lbl = "CrowdSec" if cur_ips == "crowdsec" else "Fail2Ban"
+        other_lbl = "CrowdSec" if other_ips == "crowdsec" else "Fail2Ban"
         choice = ui.select(t("sec_menu_title"), [
-            ("ips", t("sec_switch_ips", current=cur_ips, target=other_ips)),
-            ("port", t("sec_change_port", port=cur_port)),
-            ("mail", t("sec_toggle_mail", state=t("sec_on") if mail_on else t("sec_off"))),
-            ("motd", t("sec_toggle_motd", state=t("sec_on") if motd_on else t("sec_off"))),
+            ("ips", f"● {t('sec_switch_ips', current=ips_lbl, target=other_lbl)}"),
+            ("port", f"● {t('sec_change_port', port=cur_port)}"),
+            ("mail", f"{'●' if mail_on else '○'} {t('sec_toggle_mail', state=t('sec_on') if mail_on else t('sec_off'))}"),
+            ("motd", f"{'●' if motd_on else '○'} {t('sec_toggle_motd', state=t('sec_on') if motd_on else t('sec_off'))}"),
             ("back", t("back")),
         ], allow_cancel=True)
 
