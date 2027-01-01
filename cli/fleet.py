@@ -507,11 +507,10 @@ def enable_fleet_sync_timer(repo_root: Path, data_dir: Path) -> bool:
     )
     tmr = (
         "[Unit]\n"
-        "Description=Sync serverup SSH fleet inventory and public keys every 15 minutes\n\n"
+        "Description=Sync serverup SSH fleet inventory and public keys daily\n\n"
         "[Timer]\n"
-        "OnBootSec=2min\n"
-        "OnUnitActiveSec=15min\n"
-        "RandomizedDelaySec=60\n"
+        "OnCalendar=daily\n"
+        "RandomizedDelaySec=1800\n"
         "Persistent=true\n"
         "Unit=serverup-fleet-sync.service\n\n"
         "[Install]\n"
