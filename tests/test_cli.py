@@ -119,8 +119,10 @@ class CliUnitV5Tests(unittest.TestCase):
         self.assertEqual(catalog.get_tool("skillshare").title_en, "SkillShare")
         self.assertEqual(catalog.get_tool("skillshare").title_ru, "SkillShare")
 
-        # Quick onboarding selection uses 2 multiselects, auto-enables SkillShare, and warns if shell chosen without CLI agent
-        with patch.object(agents.ui, "multiselect", side_effect=[[], ["paseo", "speaches"]]), \
+        # 4-step AI selection separates agents, shells, voice & SkillShare and warns if shell chosen without CLI agent
+        with patch.object(agents.ui, "multiselect", side_effect=[[], ["paseo"]]), \
+             patch.object(agents.ui, "select", return_value="speaches"), \
+             patch.object(agents.ui, "confirm", return_value=True), \
              patch.object(agents.ui, "warn") as m_warn:
             picked, ws, needs_ts = agents.prompt_ai_selection(quick=True)
         self.assertEqual(picked, ["paseo", "speaches", "skillshare"])
@@ -400,8 +402,10 @@ class CliUnitV5Tests(unittest.TestCase):
             self.assertEqual(main.main([]), 0)
             self.assertEqual(main.main(["--run-action", "ai"]), main.EXIT_QUIT)
 
-        # Esc on AI step 2 steps cleanly back to step 1 preserving selection
-        with patch.object(agents.ui, "multiselect", side_effect=[["codex"], ui.GoBack(), ["codex", "agy"], ["paseo"]]):
+        # Esc on step 2 steps cleanly back to step 1 preserving selection across the 4-step wizard
+        with patch.object(agents.ui, "multiselect", side_effect=[["codex"], ui.GoBack(), ["codex", "agy"], ["paseo"]]), \
+             patch.object(agents.ui, "select", return_value="none"), \
+             patch.object(agents.ui, "confirm", return_value=False):
             picked_back, _, _ = agents.prompt_ai_selection(quick=False)
         self.assertEqual(picked_back, ["codex", "agy", "paseo"])
 

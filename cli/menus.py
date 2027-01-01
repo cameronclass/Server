@@ -329,6 +329,14 @@ def _reconcile_active_agent_services(repo_root: Path, data_dir: Path, systemd_di
             m = re.search(r"--bind\s+([0-9.]+)", raw)
             if m:
                 env["ORCA_BIND_IP"] = m.group(1)
+        elif tool_id == "paseo":
+            m_p = re.search(r"PASEO_LISTEN=([0-9.]+):", raw)
+            if m_p:
+                env["PASEO_BIND_HOST"] = m_p.group(1)
+        elif tool_id == "t3code":
+            m_t3 = re.search(r"--host\s+([0-9.]+)", raw)
+            if m_t3:
+                env["T3_BIND_HOST"] = m_t3.group(1)
         elif tool_id == "skillshare-ui":
             m_host = re.search(r"--host\s+([0-9.]+)", raw)
             m_orig = re.search(r"--trusted-origin\s+(https://\S+)", raw)
@@ -562,8 +570,22 @@ def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         eng_detail = engine.title() if engine != "none" else ("Docker" if st.get("web_enabled") else t("st_off"))
 
         ai_tools = list(st.get("ai_tools") or [])
-        ai_active = bool(st.get("agents_enabled")) or bool(ai_tools)
-        ai_detail = t("st_count", count=len(ai_tools)) if ai_tools else (t("st_on") if ai_active else t("st_off"))
+        agent_only = [x for x in ai_tools if x not in ("speaches", "tinyasr", "skillshare")]
+        ai_active = bool(st.get("agents_enabled")) or bool(agent_only)
+        ai_detail = t("st_count", count=len(agent_only)) if agent_only else (t("st_on") if ai_active else t("st_off"))
+
+        from cli.skillshare import action_skillshare_menu, load_skillshare_ui_credentials
+        from cli.voice import action_voice_menu
+        from cli.webproxy import load_service_credentials
+
+        sp_dom = load_service_credentials(d_dir, "speaches").get("domain", "")
+        voice_active = bool(st.get("voice_enabled")) or ("speaches" in ai_tools) or ("tinyasr" in ai_tools) or bool(sp_dom)
+        voice_detail = sp_dom or ("Speaches" if "speaches" in ai_tools else ("TinyASR" if "tinyasr" in ai_tools else t("st_off")))
+
+        ss_dom = load_skillshare_ui_credentials(d_dir).get("SKILLSHARE_UI_DOMAIN", "").strip()
+        ss_repo = str(st.get("skills_repo") or "").strip()
+        ss_active = ("skillshare" in ai_tools) or bool(ss_dom) or bool(ss_repo)
+        ss_detail = ss_dom or ss_repo or (t("st_on") if "skillshare" in ai_tools else t("st_off"))
 
         shell_active = bool(st.get("shell")) or bool(shutil.which("starship"))
         sh_style = str(st.get("shell_style") or "nerd")
@@ -576,6 +598,8 @@ def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         choice = ui.select(t("feat_menu_title"), [
             ("engine", _status_dot(eng_active, t("feat_engine"), eng_detail, "web")),
             ("ai", _status_dot(ai_active, t("feat_ai"), ai_detail, "ai")),
+            ("voice", _status_dot(voice_active, t("feat_voice"), voice_detail, "voice")),
+            ("skills", _status_dot(ss_active, t("feat_skills"), ss_detail, "sync")),
             ("shell", _status_dot(shell_active, t("feat_shell"), sh_detail, "terminal")),
             ("ts", _status_dot(ts_active, t("feat_tailscale"), ts_detail, "network")),
             ("back", ui.ico("back", t("back"))),
@@ -594,12 +618,20 @@ def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
                     ui.err(t("ai_no_user"))
                     return True
                 st = load_server_state(d_dir)
-                picked, ws_repo, needs_ts = prompt_ai_selection(preselected=st.get("ai_tools", []))
+                picked, ws_repo, needs_ts = prompt_ai_selection(
+                    preselected=st.get("ai_tools", []), include_voice_and_skills=False,
+                )
                 apply_ai_setup(repo_root, d_dir, user, picked, ws_repo, interactive=True)
                 if needs_ts and ui.confirm(t("ai_tailscale_offer"), default=False):
                     install_tailscale()
                 show_access_card(repo_root, d_dir)
                 return True
+            elif choice == "voice":
+                action_voice_menu(repo_root, d_dir)
+                continue
+            elif choice == "skills":
+                action_skillshare_menu(repo_root, d_dir)
+                continue
             elif choice == "shell":
                 action_install_shell(repo_root, d_dir)
                 return True

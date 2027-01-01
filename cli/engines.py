@@ -475,8 +475,8 @@ def switch_engine(
 
     stop_engine_runtime(repo_root, data_dir, old_engine)
     if new_engine != "none":
-        from cli.skillshare import teardown_skillshare_proxy
-        teardown_skillshare_proxy(data_dir)
+        from cli.webproxy import teardown_all_web_proxies
+        teardown_all_web_proxies(data_dir)
 
     try:
         busy = check_ports_free(_required_ports_for_engine(new_engine))
@@ -531,10 +531,10 @@ def switch_engine(
     if old_engine != "none":
         teardown_serve_for_ids(data_dir, [old_engine], user=target_user)
 
-    # Seamlessly migrate SkillShare Web UI proxy onto the newly active hosting platform if enabled
+    # Seamlessly migrate all enabled web subdomains onto the newly active hosting platform
     try:
-        from cli.skillshare import rebind_skillshare_after_engine_switch
-        rebind_skillshare_after_engine_switch(repo_root, data_dir, target_user)
+        from cli.webproxy import rebind_all_web_services_after_engine_switch
+        rebind_all_web_services_after_engine_switch(repo_root, data_dir, target_user)
     except Exception as exc:
         ui.warn(t("ss_ui_rebind_warn", err=str(exc).splitlines()[-1] if str(exc) else "error"))
 

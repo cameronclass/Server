@@ -33,6 +33,8 @@ from cli.catalog import (
 from cli.engines import detect_public_ipv4
 from cli.i18n import get_lang, t
 from cli.skillshare import action_skillshare_menu, load_skillshare_ui_credentials
+from cli.voice import action_voice_menu
+from cli.webproxy import action_web_service_submenu, load_service_credentials
 from cli.state import (
     REPO_ROOT,
     active_profiles,
@@ -599,41 +601,12 @@ def apply_ai_setup(
 
     installed: list[str] = []
     failed: list[str] = []
-    speaches_openship_info: dict[str, str] | None = None
-    has_openship = get_deploy_engine(data_dir) == "openship"
 
     for tool_id in selected_tools:
         tool = get_tool(tool_id)
         if not tool:
             continue
         title = tool.title_ru if get_lang() == "ru" else tool.title_en
-        if tool_id == "speaches" and has_openship and interactive:
-            chosen_mode = ""
-            while True:
-                try:
-                    mode = ui.select(t("sp_mode_prompt"), [
-                        ("local", ui.ico("voice", t("sp_mode_local")), t("sp_mode_local_hint")),
-                        ("openship", ui.ico("web", t("sp_mode_openship")), t("sp_mode_openship_hint")),
-                    ], default=0) or "local"
-                except ui.GoBack:
-                    chosen_mode = "skip"
-                    break
-                if mode == "openship":
-                    try:
-                        speaches_openship_info = _setup_speaches_for_openship(data_dir, user)
-                        chosen_mode = "openship"
-                        break
-                    except ui.GoBack:
-                        continue
-                    except Exception as exc:
-                        failed.append(tool_id)
-                        ui.warn(t("ai_tool_failed", name=title, err=str(exc).splitlines()[-1] if str(exc) else "error"))
-                        chosen_mode = "skip"
-                        break
-                chosen_mode = "local"
-                break
-            if chosen_mode in ("openship", "skip"):
-                continue
         try:
             _run_agents_sh(repo_root, ["install", user, tool_id], progress=t("ai_installing_tool", name=title))
             installed.append(tool_id)
@@ -658,12 +631,10 @@ def apply_ai_setup(
     st["web_enabled"] = has_web
     st["agents_enabled"] = True
     st["user"] = user
-    if speaches_openship_info:
-        st["speaches_mode"] = "openship"
-        st["speaches_domain"] = speaches_openship_info["domain"]
-    elif "speaches" in installed:
+    if "speaches" in installed or "tinyasr" in installed:
+        st["voice_enabled"] = True
+    if "speaches" in installed:
         st["speaches_mode"] = "local"
-        st.pop("speaches_domain", None)
     if workspace_repo:
         st["workspace_repo"] = workspace_repo
     st["role"] = compute_effective_role(has_web=has_web, has_agents=True)
@@ -695,9 +666,13 @@ def prompt_ai_selection(
     preselected: list[str] | None = None,
     *,
     quick: bool = False,
+    include_voice_and_skills: bool = True,
 ) -> tuple[list[str], str, bool]:
-    """2 crisp plain-language prompts with step-back support (Esc on step 2 returns to step 1).
-    In onboarding (`quick=True`), auto-enables SkillShare.
+    """4 crisp independent steps with full Esc step-back:
+      Step 1: Terminal coding agents
+      Step 2: Desktop / phone shells (T3 Code, Paseo, Orca)
+      Step 3: Server voice engine (Speaches / TinyASR / None)  [when include_voice_and_skills]
+      Step 4: Shared skills & rules (SkillShare)               [when include_voice_and_skills]
     Returns (selected_tool_ids, workspace_repo, needs_tailscale).
     """
     lang = get_lang()
@@ -707,43 +682,61 @@ def prompt_ai_selection(
         (tool.id, ui.ico("code", tool.title_ru if lang == "ru" else tool.title_en), tool.hint_ru if lang == "ru" else tool.hint_en)
         for tool in tools_by_layer("cli")
     ]
-    app_tools = tools_by_layer("ui") + [t_spec for t_spec in tools_by_layer("skills") if t_spec.id in ("speaches", "tinyasr")]
-    if not quick:
-        app_tools += [t_spec for t_spec in tools_by_layer("skills") if t_spec.id == "skillshare"]
-
-    def _app_icon(tid: str) -> str:
-        if tid in ("speaches", "tinyasr"):
-            return "voice"
-        if tid == "skillshare":
-            return "sync"
-        return "phone"
-
-    app_opts = [
-        (tool.id, ui.ico(_app_icon(tool.id), tool.title_ru if lang == "ru" else tool.title_en), tool.hint_ru if lang == "ru" else tool.hint_en)
-        for tool in app_tools
+    shell_opts = [
+        (tool.id, ui.ico("phone", tool.title_ru if lang == "ru" else tool.title_en), tool.hint_ru if lang == "ru" else tool.hint_en)
+        for tool in tools_by_layer("ui")
     ]
+    sp_spec = get_tool("speaches")
+    ti_spec = get_tool("tinyasr")
+    voice_opts: list[tuple[str, str, str]] = [
+        ("none", ui.ico("cancel", t("ai_voice_none")), ""),
+    ]
+    if sp_spec:
+        voice_opts.insert(0, ("speaches", ui.ico("voice", sp_spec.title_ru if lang == "ru" else sp_spec.title_en), sp_spec.hint_ru if lang == "ru" else sp_spec.hint_en))
+    if ti_spec:
+        voice_opts.insert(1 if sp_spec else 0, ("tinyasr", ui.ico("voice", ti_spec.title_ru if lang == "ru" else ti_spec.title_en), ti_spec.hint_ru if lang == "ru" else ti_spec.hint_en))
 
     picked_cli = [x for x in pre if x in {o[0] for o in cli_opts}]
-    picked_apps = [x for x in pre if x in {o[0] for o in app_opts}]
+    picked_shells = [x for x in pre if x in {o[0] for o in shell_opts}]
+    picked_voice = "speaches" if "speaches" in pre else ("tinyasr" if "tinyasr" in pre else "none")
+    want_skillshare = ("skillshare" in pre) or quick
 
+    total_steps = 4 if include_voice_and_skills else 2
     step = 0
-    while step < 2:
+    while step < total_steps:
         if step == 0:
             picked_cli = ui.multiselect(t("ai_pick_cli"), cli_opts, selected=picked_cli)
             step = 1
-        else:
+        elif step == 1:
             try:
-                picked_apps = ui.multiselect(t("ai_pick_apps"), app_opts, selected=picked_apps)
+                picked_shells = ui.multiselect(t("ai_pick_shells"), shell_opts, selected=picked_shells)
                 step = 2
             except ui.GoBack:
                 step = 0
+        elif step == 2:
+            try:
+                def_idx = next((i for i, o in enumerate(voice_opts) if o[0] == picked_voice), len(voice_opts) - 1)
+                picked_voice = ui.select(t("ai_pick_voice"), voice_opts, default=def_idx, allow_cancel=False) or "none"
+                step = 3
+            except ui.GoBack:
+                step = 1
+        elif step == 3:
+            try:
+                want_skillshare = ui.confirm(t("ai_pick_skillshare_ask"), default=want_skillshare)
+                step = 4
+            except ui.GoBack:
+                step = 2
 
-    ui_ids = {tool.id for tool in tools_by_layer("ui")}
-    if (set(picked_apps) & ui_ids) and not picked_cli:
+    if picked_shells and not picked_cli:
         ui.warn(t("ai_shell_needs_agent_warn"))
 
-    picked_skills: list[str] = ["skillshare"] if quick else []
-    all_picked = list(dict.fromkeys(picked_cli + picked_apps + picked_skills))
+    extras: list[str] = []
+    if include_voice_and_skills:
+        if picked_voice in ("speaches", "tinyasr"):
+            extras.append(picked_voice)
+        if want_skillshare:
+            extras.append("skillshare")
+    all_picked = list(dict.fromkeys(picked_cli + picked_shells + extras))
     needs_private_net = any((get_tool(tid) and get_tool(tid).needs_private_net) for tid in all_picked)
     return all_picked, "", needs_private_net
 
@@ -916,8 +909,18 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
         if ui_found:
             shell_names = ", ".join({"t3code": "T3 Code", "paseo": "Paseo", "orca": "Orca"}[s] for s in ui_found)
             opts.append(("pair", f"● {ui.ico('pair', t('ai_menu_pair'))} · {shell_names}"))
+        if "paseo" in found:
+            p_dom = load_service_credentials(data_dir, "paseo").get("domain", "")
+            opts.append(("web_paseo", f"{'●' if p_dom else '○'} {ui.ico('web', t('ai_menu_web_paseo'))} · {p_dom or t('st_off')}"))
+        if "t3code" in found:
+            t3_dom = load_service_credentials(data_dir, "t3code").get("domain", "")
+            opts.append(("web_t3", f"{'●' if t3_dom else '○'} {ui.ico('web', t('ai_menu_web_t3'))} · {t3_dom or t('st_off')}"))
         if bg_found:
             opts.append(("services", f"{'●' if bg_active else '○'} {ui.ico('service', t('ai_menu_services'))} · {bg_active}/{len(bg_found)}"))
+        sp_dom = load_service_credentials(data_dir, "speaches").get("domain", "")
+        has_voice = "speaches" in found or "tinyasr" in found or bool(sp_dom)
+        voice_badge = sp_dom or ("Speaches" if "speaches" in found else ("TinyASR" if "tinyasr" in found else t("st_off")))
+        opts.append(("voice", f"{'●' if has_voice else '○'} {ui.ico('voice', t('vc_menu_title'))} · {voice_badge}"))
         ss_creds = load_skillshare_ui_credentials(data_dir)
         ss_dom = ss_creds.get("SKILLSHARE_UI_DOMAIN", "").strip()
         ss_repo = str(st.get("skills_repo") or "").strip()
@@ -935,7 +938,7 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
         try:
             if choice == "install":
                 st = load_server_state(data_dir)
-                picked, _, _ = prompt_ai_selection(preselected=st.get("ai_tools", []), quick=False)
+                picked, _, _ = prompt_ai_selection(preselected=st.get("ai_tools", []), quick=False, include_voice_and_skills=False)
                 if picked:
                     apply_ai_setup(
                         repo_root, data_dir, user, picked,
@@ -945,6 +948,12 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
                     connect_lines = agent_connect_lines(data_dir, user)
                     if connect_lines:
                         ui.note_box(t("ai_connect_title"), connect_lines)
+            elif choice == "web_paseo":
+                action_web_service_submenu(repo_root, data_dir, "paseo")
+            elif choice == "web_t3":
+                action_web_service_submenu(repo_root, data_dir, "t3code")
+            elif choice == "voice":
+                action_voice_menu(repo_root, data_dir)
             elif choice == "pair":
                 st = load_server_state(data_dir)
                 user_home = get_user_home(user)

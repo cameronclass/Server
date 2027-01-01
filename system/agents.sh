@@ -499,8 +499,19 @@ build_agent_service_unit() {
         bind_ip="127.0.0.1"
       fi
       exec_args="serve --bind ${bind_ip} --port 6768 --pairing-address ${bind_ip}" ;;
-    paseo)    exec_args="daemon run"; extra_env="Environment=\"PASEO_HOME=${USER_HOME}/.paseo\""$'\n''Environment="PASEO_LISTEN=127.0.0.1:6767"'$'\n''Environment="PASEO_WEB_UI_ENABLED=true"' ;;
-    t3code)   exec_args="serve --host 127.0.0.1 --port 3773" ;;
+    paseo)
+      local paseo_host="${PASEO_BIND_HOST:-127.0.0.1}"
+      if [[ ! "$paseo_host" =~ ^(127\.0\.0\.1|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
+        paseo_host="127.0.0.1"
+      fi
+      exec_args="daemon run"
+      extra_env="Environment=\"PASEO_HOME=${USER_HOME}/.paseo\""$'\n'"Environment=\"PASEO_LISTEN=${paseo_host}:6767\""$'\n''Environment="PASEO_WEB_UI_ENABLED=true"' ;;
+    t3code)
+      local t3_host="${T3_BIND_HOST:-127.0.0.1}"
+      if [[ ! "$t3_host" =~ ^(127\.0\.0\.1|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
+        t3_host="127.0.0.1"
+      fi
+      exec_args="serve --host ${t3_host} --port 3773" ;;
     opencode) exec_args="serve --hostname 127.0.0.1 --port 4096" ;;
     tinyasr)  exec_args=""; extra_env='Environment="PORT=8765"' ;;
     skillshare-ui)
@@ -580,20 +591,24 @@ cmd_service() {
         ;;
       enable)
         command -v docker >/dev/null 2>&1 || { echo "Docker is required to run Speaches." >&2; exit 1; }
+        local sp_host="${SPEACHES_BIND_HOST:-127.0.0.1}"
+        if [[ ! "$sp_host" =~ ^(127\.0\.0\.1|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
+          sp_host="127.0.0.1"
+        fi
         docker rm -f serverup-speaches >/dev/null 2>&1 || true
         docker run -d \
           --name serverup-speaches \
           --restart unless-stopped \
           --label com.serverup.managed=true \
           --label com.serverup.tool=speaches \
-          -p 127.0.0.1:8766:8000 \
+          -p "${sp_host}:8766:8000" \
           -v serverup-speaches-cache:/home/ubuntu/.cache/huggingface/hub \
           -e STT_MODEL_TTL=300 \
           -e TTS_MODEL_TTL=300 \
           -e WHISPER__INFERENCE_DEVICE=cpu \
           -e WHISPER__COMPUTE_TYPE=int8 \
           ghcr.io/speaches-ai/speaches:latest-cpu >/dev/null
-        echo "OK enabled 24/7 loopback service serverup-speaches (127.0.0.1:8766)"
+        echo "OK enabled 24/7 loopback service serverup-speaches (${sp_host}:8766)"
         return 0
         ;;
       *)

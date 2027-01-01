@@ -35,6 +35,8 @@ from cli.menus import (
     action_web_menu,
 )
 from cli.security import action_security_menu
+from cli.skillshare import action_skillshare_menu
+from cli.voice import action_voice_menu
 from cli.onboard import run_onboard
 from cli.remote import run_pc_dashboard
 from cli.state import (
@@ -111,6 +113,18 @@ def _has_web_surface(data_dir: Path) -> bool:
     )
 
 
+def _has_voice_surface(data_dir: Path) -> bool:
+    st = load_server_state(data_dir)
+    tools = set(st.get("ai_tools") or [])
+    return bool(st.get("voice_enabled")) or bool(st.get("speaches_domain")) or ("speaches" in tools) or ("tinyasr" in tools)
+
+
+def _has_skills_surface(data_dir: Path) -> bool:
+    st = load_server_state(data_dir)
+    tools = set(st.get("ai_tools") or [])
+    return bool(st.get("skillshare_ui_enabled")) or bool(st.get("skills_repo")) or ("skillshare" in tools)
+
+
 def _dashboard_passport(data_dir: Path) -> tuple[str, list[str]]:
     lang = get_lang()
     st = load_server_state(data_dir)
@@ -134,6 +148,10 @@ def _dashboard_passport(data_dir: Path) -> tuple[str, list[str]]:
         active_labels.append(engine.title() if engine != "none" else "Docker")
     if role in ("agents", "full") or st.get("agents_enabled"):
         active_labels.append("ИИ-агенты" if lang == "ru" else "AI Agents")
+    if _has_voice_surface(data_dir):
+        active_labels.append("Голос" if lang == "ru" else "Voice")
+    if _has_skills_surface(data_dir):
+        active_labels.append("SkillShare")
     try:
         ts_out = subprocess.check_output(["ip", "-4", "addr", "show", "dev", "tailscale0"], text=True, stderr=subprocess.DEVNULL, timeout=2)
         if "inet 100." in ts_out:
@@ -155,19 +173,26 @@ def _dashboard_passport(data_dir: Path) -> tuple[str, list[str]]:
 
 
 def build_main_menu_options(data_dir: Path) -> list[tuple[str, str, str]]:
-    """Build dynamic 4-to-6 item plain-language main menu based on active server role."""
+    """Build dynamic plain-language main menu showing only active independent sections."""
     st = load_server_state(data_dir)
     role = infer_server_role(data_dir)
     has_web = _has_web_surface(data_dir)
-    has_agents = role in ("agents", "full") or bool(st.get("agents_enabled")) or bool(st.get("ai_tools"))
+    ai_only_tools = set(st.get("ai_tools") or []) - {"speaches", "tinyasr", "skillshare"}
+    has_agents = role in ("agents", "full") or bool(st.get("agents_enabled")) or bool(ai_only_tools)
+    has_voice = _has_voice_surface(data_dir)
+    has_skills = _has_skills_surface(data_dir)
 
     opts: list[tuple[str, str, str]] = []
-    if has_web or has_agents:
+    if has_web or has_agents or has_voice or has_skills:
         opts.append(("card", ui.ico("card", t("srv_act_card")), t("srv_act_card_hint")))
     if has_web:
         opts.append(("web", ui.ico("web", t("srv_act_web")), t("srv_act_web_hint")))
     if has_agents:
         opts.append(("ai", ui.ico("ai", t("srv_act_ai")), t("srv_act_ai_hint")))
+    if has_voice:
+        opts.append(("voice", ui.ico("voice", t("srv_act_voice")), t("srv_act_voice_hint")))
+    if has_skills:
+        opts.append(("skills", ui.ico("sync", t("srv_act_skills")), t("srv_act_skills_hint")))
 
     opts.extend([
         ("features", ui.ico("features", t("srv_act_features")), t("srv_act_features_hint")),
@@ -196,6 +221,10 @@ def _run_elevated_action(repo_root: Path, action_name: str) -> None:
             action_web_menu(repo_root, data_dir)
         elif action_name == "ai":
             action_agents_menu(repo_root, data_dir)
+        elif action_name == "voice":
+            action_voice_menu(repo_root, data_dir)
+        elif action_name == "skills":
+            action_skillshare_menu(repo_root, data_dir)
         elif action_name == "features":
             action_features_menu(repo_root, data_dir)
         elif action_name == "lynis":
@@ -258,6 +287,16 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
                     _run_elevated_action(repo_root, "ai")
                 else:
                     action_agents_menu(repo_root, data_dir)
+            elif choice == "voice":
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    _run_elevated_action(repo_root, "voice")
+                else:
+                    action_voice_menu(repo_root, data_dir)
+            elif choice == "skills":
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    _run_elevated_action(repo_root, "skills")
+                else:
+                    action_skillshare_menu(repo_root, data_dir)
             elif choice == "features":
                 if os.geteuid() != 0 and shutil.which("sudo"):
                     _run_elevated_action(repo_root, "features")
@@ -298,7 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--full", action="store_true", help="Force re-applying OS updates & security hardening during `serverup update`")
     p.add_argument("--non-interactive", action="store_true", help="Apply setup without prompts")
     p.add_argument("--internal", choices=("hygiene", "fleet-sync"), help=argparse.SUPPRESS)
-    p.add_argument("--run-action", choices=("web", "ai", "features", "lynis", "security", "fleet"), help=argparse.SUPPRESS)
+    p.add_argument("--run-action", choices=("web", "ai", "voice", "skills", "features", "lynis", "security", "fleet"), help=argparse.SUPPRESS)
     p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status", "update", "github", "fleet"), help="Direct command")
     return p
 

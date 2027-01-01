@@ -168,6 +168,84 @@ class TestSkillshareHub(unittest.TestCase):
             self.assertIn('VERSION = "5.14.0"', (repo / "cli/__init__.py").read_text(encoding="utf-8"))
             self.assertIn("OK_V1 = True", (repo / "cli/main.py").read_text(encoding="utf-8"))
 
+    def test_universal_webproxy_speaches_bearer_and_paseo_model_switch(self) -> None:
+        from cli import main, state, voice, webproxy
+
+        # Speaches OpenResty vhost enforces Basic Auth on /, Bearer token on /v1/, open /health, 100m body
+        sp_vhost = webproxy.build_openship_service_vhost(
+            "voice.93-184-216-34.sslip.io",
+            "/usr/local/openresty/nginx/conf/sites-enabled/_serverup-speaches.htpasswd",
+            8766,
+            auth_realm="Speaches",
+            api_bearer_token="sk-speaches-demo123",
+        )
+        self.assertIn("client_max_body_size 100m;", sp_vhost)
+        self.assertIn('if ($http_authorization != "Bearer sk-speaches-demo123")', sp_vhost)
+        self.assertIn('auth_basic "Speaches";', sp_vhost)
+        self.assertIn("location = /health {", sp_vhost)
+
+        # Speaches Traefik YAML & Caddy snippet both include Bearer /v1/ auth
+        sp_tr = webproxy.build_traefik_service_yaml(
+            "speaches", "voice.example.org", "admin", "$apr1$s$h", "172.18.0.1", 8766,
+            api_bearer_token="sk-speaches-demo123",
+        )
+        self.assertIn("Header(`Authorization`, `Bearer sk-speaches-demo123`)", sp_tr)
+        sp_cad = webproxy.build_caddy_service_snippet(
+            "voice.example.org", "admin", "$2a$14$h", "127.0.0.1", 8766,
+            api_bearer_token="sk-speaches-demo123",
+        )
+        self.assertIn('header Authorization "Bearer sk-speaches-demo123"', sp_cad)
+
+        # E2E verifier checks 401 -> 200 Basic Auth AND Bearer /v1/models via stdin only
+        calls: list[tuple[list[str], str | None]] = []
+
+        def fake_curl_api(cmd, **kw):
+            calls.append((cmd, kw.get("input")))
+            return subprocess.CompletedProcess(cmd, 0, "401" if len(calls) == 1 else "200", "")
+
+        ok, _ = webproxy.verify_service_e2e(
+            "voice.example.org", "admin", "pw1", api_key="sk-speaches-tok", attempts=1, delay_sec=0, run_fn=fake_curl_api,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(calls), 3)
+        self.assertNotIn("sk-speaches-tok", " ".join(calls[2][0]))
+        self.assertIn("Bearer sk-speaches-tok", calls[2][1] or "")
+
+        # Multi-service Access Card displays all configured subdomains
+        webproxy.save_service_credentials(
+            self.data_dir, "speaches",
+            domain="voice.example.org", username="admin", password="pw2",
+            proxy_mode="openship", api_key="sk-speaches-tok",
+        )
+        webproxy.save_service_credentials(
+            self.data_dir, "paseo",
+            domain="paseo.example.org", username="admin", password="pw3",
+            proxy_mode="openship",
+        )
+        card = "\n".join(webproxy.all_web_service_access_lines(self.data_dir))
+        self.assertIn("https://voice.example.org", card)
+        self.assertIn("sk-speaches-tok", card)
+        self.assertIn("https://paseo.example.org", card)
+
+        # Independent main menu entries for Voice & SkillShare without requiring coding agents
+        state.save_server_state(self.data_dir, {"role": "security", "ai_tools": ["speaches", "skillshare"], "voice_enabled": True})
+        keys = [o[0] for o in main.build_main_menu_options(self.data_dir)]
+        self.assertIn("voice", keys)
+        self.assertIn("skills", keys)
+        self.assertIn("card", keys)
+
+        # Paseo STT model switcher writes valid 0600 JSON cleanly
+        self.assertTrue(voice.is_valid_model_id("deepdml/faster-whisper-large-v3-turbo-ct2"))
+        self.assertFalse(voice.is_valid_model_id("../etc/passwd"))
+        fake_home = self.data_dir / "home_alice"
+        fake_home.mkdir()
+        voice.set_paseo_stt_model(
+            "alice", fake_home, "deepdml/faster-whisper-large-v3-turbo-ct2", restart_service=False,
+        )
+        cfg = voice.get_paseo_stt_config(fake_home)
+        self.assertEqual(cfg["model"], "deepdml/faster-whisper-large-v3-turbo-ct2")
+        self.assertEqual(cfg["baseUrl"], "http://127.0.0.1:8766/v1")
+
 
 if __name__ == "__main__":
     unittest.main()

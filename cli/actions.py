@@ -20,7 +20,7 @@ from cli.engines import (
     run_engine_doctor,
 )
 from cli.i18n import t
-from cli.skillshare import run_skillshare_and_agents_doctor, skillshare_ui_access_lines
+from cli.webproxy import all_web_service_access_lines, run_all_web_services_doctor
 from cli.state import (
     REPO_ROOT,
     active_profiles,
@@ -159,11 +159,11 @@ def show_access_card(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) 
         lines.append("")
         lines.append(t("card_security_only"))
 
-    ss_lines = skillshare_ui_access_lines(d_dir)
-    if ss_lines:
+    wp_lines = all_web_service_access_lines(d_dir)
+    if wp_lines:
         if lines:
             lines.append("")
-        lines.extend(ss_lines)
+        lines.extend(wp_lines)
 
     ts_lines = format_active_serve_urls(d_dir)
     if ts_lines:
@@ -313,7 +313,7 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
     if engine == "caddy":
         check(t("doc_edge_net"), ["docker", "network", "inspect", "edge-proxy"])
     failures += run_engine_doctor(d_dir, check, http_check, run_fn=subprocess.run)
-    failures += run_skillshare_and_agents_doctor(repo_root, d_dir, auto_heal_prompt=True)
+    failures += run_all_web_services_doctor(repo_root, d_dir, auto_heal_prompt=True)
     failures += check_tailscale_serve_doctor(d_dir)
 
     if Path("/var/run/reboot-required").is_file():
