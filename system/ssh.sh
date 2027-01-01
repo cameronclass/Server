@@ -234,9 +234,12 @@ build_hardening_header() {
       ;;
   esac
   echo "PermitEmptyPasswords no"
+  echo "PermitUserEnvironment no"
   echo "HostbasedAuthentication no"
   echo "IgnoreRhosts yes"
   echo "X11Forwarding no"
+  echo "Compression no"
+  echo "UseDNS no"
   echo "LoginGraceTime 20"
   echo "MaxAuthTries 3"
   echo "ClientAliveInterval 300"
@@ -688,7 +691,7 @@ cmd_harden() {
   sshd -t -f "${WORKDIR}/sshd_config"
   local effective expected expected_list=()
   effective=$(sshd -T -f "${WORKDIR}/sshd_config")
-  expected_list=('permitrootlogin no' 'permitemptypasswords no' 'pubkeyauthentication yes' 'x11forwarding no' 'logingracetime 20' 'maxauthtries 3' 'loglevel VERBOSE')
+  expected_list=('permitrootlogin no' 'permitemptypasswords no' 'pubkeyauthentication yes' 'x11forwarding no' 'compression no' 'logingracetime 20' 'maxauthtries 3' 'loglevel VERBOSE')
   if [ "$auth_mode" = "key" ]; then
     expected_list+=('passwordauthentication no' 'kbdinteractiveauthentication no' 'authenticationmethods publickey')
   elif [ "$auth_mode" = "password" ]; then

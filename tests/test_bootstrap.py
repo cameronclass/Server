@@ -75,6 +75,9 @@ class BootstrapV5Tests(unittest.TestCase):
                 "passwordauthentication no",
                 "permitrootlogin no",
                 "permitemptypasswords no",
+                "permituserenvironment no",
+                "compression no",
+                "usedns no",
                 "authenticationmethods publickey",
                 "loglevel VERBOSE",
                 "clientaliveinterval 300",
@@ -152,16 +155,24 @@ class BootstrapV5Tests(unittest.TestCase):
         # Safe Lynis OS/kernel hardening present without breaking Docker forwarding or Tailscale loose rp_filter
         for hardening_token in (
             "libpam-tmpdir",
+            "debsums",
+            "apt-show-versions",
+            "auditd",
+            "SHA_CRYPT_MIN_ROUNDS",
+            "/boot/grub/grub.cfg",
             "NEEDRESTART_MODE=a",
             '--force-confold',
             "kernel.kptr_restrict = 2",
             "kernel.dmesg_restrict = 1",
+            "kernel.randomize_va_space = 2",
+            "net.core.bpf_jit_harden = 2",
             "fs.suid_dumpable = 0",
             "net.ipv4.conf.all.rp_filter = 2",
             "net.ipv4.conf.all.accept_redirects = 0",
             "Storage=none",
             "/etc/issue.net",
             "install dccp /bin/true",
+            "install cramfs /bin/true",
         ):
             self.assertIn(hardening_token, HARDEN)
         self.assertNotIn("net.ipv4.conf.all.rp_filter = 1", HARDEN)

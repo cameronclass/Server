@@ -23,7 +23,7 @@ _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2704\u2708-
 
 class CliUnitV5Tests(unittest.TestCase):
     def test_version_and_i18n_en_ru_parity_placeholders_and_zero_emojis(self):
-        self.assertEqual(VERSION, "5.2.4")
+        self.assertEqual(VERSION, "5.3.0")
         en_keys = set(i18n.STRINGS["en"])
         ru_keys = set(i18n.STRINGS["ru"])
         self.assertEqual(en_keys, ru_keys, f"Key mismatch: en-ru={en_keys - ru_keys}, ru-en={ru_keys - en_keys}")
@@ -334,22 +334,31 @@ class CliUnitV5Tests(unittest.TestCase):
         self.assertEqual(ui._unpack_option(("a", "Title")), ("a", "Title", ""))
         self.assertEqual(ui._visible_len("\033[36mhello\033[0m"), 5)
 
-        # Pressing q in any selection prompt exits serverup cleanly; ESC still cancels back; typing q in prompt_text stays literal
-        with patch.object(ui, "_interactive_tty", return_value=True), \
-             patch.object(ui, "_read_key", return_value="QUIT"):
-            with self.assertRaises(ui.UserExit):
-                ui.select("Pick", [("a", "A")], allow_cancel=False)
-            with self.assertRaises(ui.UserExit):
-                ui.multiselect("Pick", [("a", "A")])
-            with self.assertRaises(ui.UserExit):
-                ui.confirm("Sure?")
-        with patch.object(ui, "_interactive_tty", return_value=True), \
-             patch.object(ui, "_read_key", return_value="ESC"):
-            self.assertIsNone(ui.select("Pick", [("a", "A")], allow_cancel=True))
+        # Pressing q or Esc in any selection prompt exits serverup cleanly; typing q in prompt_text stays literal
+        for exit_key in ("QUIT", "ESC"):
+            with patch.object(ui, "_interactive_tty", return_value=True), \
+                 patch.object(ui, "_read_key", return_value=exit_key):
+                with self.assertRaises(ui.UserExit):
+                    ui.select("Pick", [("a", "A")], allow_cancel=False)
+                with self.assertRaises(ui.UserExit):
+                    ui.select("Pick", [("a", "A")], allow_cancel=True)
+                with self.assertRaises(ui.UserExit):
+                    ui.multiselect("Pick", [("a", "A")])
+                with self.assertRaises(ui.UserExit):
+                    ui.confirm("Sure?")
         with patch("builtins.input", return_value="quit"):
             self.assertEqual(ui.prompt_text("Text"), "quit")
         with patch.object(main, "_main_inner", side_effect=ui.UserExit()):
             self.assertEqual(main.main([]), 0)
+
+        # auto_start=True in _local_ssh_setup skips redundant ob_ssh_check confirmation for security role
+        with patch.object(onboard, "_ssh_is_hardened", return_value=False), \
+             patch.object(onboard, "_detect_ssh_port", return_value="22"), \
+             patch.object(onboard.ui, "confirm") as m_conf, \
+             patch.object(onboard.ui, "prompt_text", side_effect=ui.UserExit()):
+            with self.assertRaises(ui.UserExit):
+                onboard._local_ssh_setup(ROOT, auto_start=True)
+            m_conf.assert_not_called()
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
@@ -407,13 +416,18 @@ class CliUnitV5Tests(unittest.TestCase):
                 self.assertEqual(menus.action_self_update(repo, apply_system=False), 0)
                 m_apply.assert_not_called()
 
-        # Lynis parser prioritizes warnings, filters headless VPS noise, and suppresses DEB-0880 only when CrowdSec is active
+        # Lynis parser prioritizes warnings, filters VPS-inapplicable corporate noise, and suppresses DEB-0880 only when CrowdSec is active
         sample_lynis = "\n".join([
             "  Hardening index : 76 [###############     ]",
             "  * This release is more than 4 months old. [LYNIS]",
             "  * Install apt-listbugs to display critical bugs. [DEB-0810]",
             "  * Install apt-listchanges to display changes. [DEB-0811]",
+            "  * Set a password on GRUB boot loader. [BOOT-5122]",
+            "  * Install pam_cracklib. [AUTH-9262]",
+            "  * Set expire dates for password accounts. [AUTH-9282]",
+            "  * Configure max password age. [AUTH-9286]",
             "  * Install fail2ban to automatically ban hosts. [DEB-0880]",
+            "  * Reboot of system is most likely needed [KRNL-5830]",
             "  * Configure password hashing rounds. [AUTH-9230]",
             "  ! Found one or more vulnerable packages. [PKGS-7392]",
         ])
@@ -421,6 +435,7 @@ class CliUnitV5Tests(unittest.TestCase):
         self.assertEqual(score_cs, "76")
         self.assertEqual(items_cs, [
             "Found one or more vulnerable packages. [PKGS-7392]",
+            "Reboot of system is most likely needed [KRNL-5830]",
             "Configure password hashing rounds. [AUTH-9230]",
         ])
         _, items_f2b = menus.parse_lynis_summary(sample_lynis, crowdsec_active=False)

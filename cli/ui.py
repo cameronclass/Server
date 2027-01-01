@@ -5,6 +5,7 @@ from __future__ import annotations
 import getpass
 import os
 import re
+import select as _select
 import shutil
 import sys
 import textwrap
@@ -25,7 +26,7 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 class UserExit(BaseException):
-    """Raised when the user presses q during an interactive selection prompt to exit serverup."""
+    """Raised when the user presses q or Esc during a selection prompt to exit serverup."""
 
 
 def _use_color() -> bool:
@@ -172,18 +173,39 @@ def _read_key() -> str:
     old = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        ch = sys.stdin.read(1)
-        if ch == "\x03":
-            raise KeyboardInterrupt
-        if ch in ("\r", "\n"):
+        first = os.read(fd, 1)
+        if not first:
             return "ENTER"
-        if ch == " ":
+        if first == b"\x03":
+            raise KeyboardInterrupt
+        if first in (b"\r", b"\n"):
+            return "ENTER"
+        if first == b" ":
             return "SPACE"
+        if first == b"\x1b":
+            if not _select.select([fd], [], [], 0.05)[0]:
+                return "ESC"
+            seq = b""
+            for _ in range(2):
+                if _select.select([fd], [], [], 0.03)[0]:
+                    seq += os.read(fd, 1)
+                else:
+                    break
+            return {
+                b"[A": "UP", b"OA": "UP",
+                b"[B": "DOWN", b"OB": "DOWN",
+                b"[C": "RIGHT", b"OC": "RIGHT",
+                b"[D": "LEFT", b"OD": "LEFT",
+            }.get(seq, "ESC")
+        buf = first
+        b0 = first[0]
+        extra = 3 if b0 >= 0xF0 else (2 if b0 >= 0xE0 else (1 if b0 >= 0xC0 else 0))
+        for _ in range(extra):
+            if _select.select([fd], [], [], 0.05)[0]:
+                buf += os.read(fd, 1)
+        ch = buf.decode("utf-8", errors="ignore")
         if ch in ("q", "Q", "й", "Й"):
             return "QUIT"
-        if ch == "\x1b":
-            seq = sys.stdin.read(2)
-            return {"[A": "UP", "[B": "DOWN", "[C": "RIGHT", "[D": "LEFT"}.get(seq, "ESC")
         return {"k": "UP", "j": "DOWN", "h": "LEFT", "l": "RIGHT"}.get(ch, ch)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
@@ -294,14 +316,10 @@ def select(
                 sys.stdout.write(f"{bar()}\n")
                 sys.stdout.flush()
                 return items[idx][0]
-            elif key == "QUIT":
+            elif key in ("QUIT", "ESC"):
                 _clear_block(rendered)
                 sys.stdout.flush()
                 raise UserExit()
-            elif key == "ESC" and allow_cancel:
-                _clear_block(rendered)
-                sys.stdout.flush()
-                return None
     finally:
         sys.stdout.write("\033[?25h")
         sys.stdout.flush()
@@ -372,7 +390,7 @@ def multiselect(
                 val = items[idx][0]
                 chosen.remove(val) if val in chosen else chosen.add(val)
                 render()
-            elif key == "QUIT":
+            elif key in ("QUIT", "ESC"):
                 _clear_block(rendered)
                 sys.stdout.flush()
                 raise UserExit()
@@ -427,7 +445,7 @@ def confirm(title: str, default: bool = True) -> bool:
             elif key in ("n", "N", "н", "Н"):
                 val = False
                 render()
-            elif key == "QUIT":
+            elif key in ("QUIT", "ESC"):
                 _clear_block(rendered)
                 sys.stdout.flush()
                 raise UserExit()

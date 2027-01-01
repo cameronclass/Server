@@ -73,7 +73,15 @@ def install_tailscale(*, ssh: bool = False) -> bool:
     return res.returncode == 0
 
 
-_LYNIS_NOISE_CODES = ("[LYNIS]", "[DEB-0810]", "[DEB-0811]")
+_LYNIS_NOISE_CODES = (
+    "[LYNIS]",
+    "[DEB-0810]",
+    "[DEB-0811]",
+    "[BOOT-5122]",
+    "[AUTH-9262]",
+    "[AUTH-9282]",
+    "[AUTH-9286]",
+)
 
 
 def _is_crowdsec_active() -> bool:
@@ -317,6 +325,8 @@ def action_self_update(
         data_dir = resolve_data_dir(repo_root)
         if is_server_configured(data_dir) and _apply_post_update_hardening(repo_root, data_dir):
             ui.ok(t("set_update_full_done"))
+            if Path("/var/run/reboot-required").is_file():
+                ui.warn(t("reboot_needed"))
     return 0
 
 

@@ -130,7 +130,7 @@ def _run_provision_with_stdin(repo_root: Path, args: list[str], password: str = 
         raise RuntimeError((res.stderr or "").strip() or (res.stdout or "").strip() or f"Exit code {res.returncode}")
 
 
-def _local_ssh_setup(repo_root: Path, default_user: str = "") -> dict[str, object]:
+def _local_ssh_setup(repo_root: Path, default_user: str = "", *, auto_start: bool = False) -> dict[str, object]:
     """Configure flexible SSH (4 modes + custom port + sudo choice) with strict anti-lockout."""
     cur_port = int(_detect_ssh_port())
     result: dict[str, object] = {"changed": False, "user": "", "auth_mode": "key", "ssh_port": cur_port, "sudo_mode": "nopasswd", "tailscale_only": False}
@@ -142,7 +142,7 @@ def _local_ssh_setup(repo_root: Path, default_user: str = "") -> dict[str, objec
         except Exception:
             pass
         return result
-    if not ui.confirm(t("ob_ssh_check"), default=True):
+    if not auto_start and not ui.confirm(t("ob_ssh_check"), default=True):
         return result
 
     user = ui.prompt_text(t("rem_user_prompt"), default=default_user or "admin", validator=lambda v: None if is_valid_linux_user(v) else t("ob_user_err"))
@@ -439,11 +439,15 @@ def run_onboard(
 
         has_web, has_agents = chosen_role in ("web", "full"), chosen_role in ("agents", "full")
 
-        # SSH setup ONLY when SSH is not already hardened (silent on already-hardened hosts)
+        # SSH setup ONLY when SSH is not already hardened (auto-starts directly for security-only role)
         ssh_res = (
             {"changed": False, "user": "", "auth_mode": "key", "ssh_port": ssh_port, "sudo_mode": "nopasswd", "tailscale_only": False}
             if pf_decisions.get("keep_ssh_config")
-            else _local_ssh_setup(repo_root, default_user=user or get_server_user() or "admin")
+            else _local_ssh_setup(
+                repo_root,
+                default_user=user or get_server_user() or "admin",
+                auto_start=(chosen_role == "security"),
+            )
         )
         ssh_changed, ssh_auth_mode, ssh_port = bool(ssh_res["changed"]), str(ssh_res["auth_mode"]), int(ssh_res["ssh_port"])
         sudo_mode, ssh_tailscale_only = str(ssh_res["sudo_mode"]), bool(ssh_res["tailscale_only"])
@@ -481,26 +485,29 @@ def run_onboard(
         while True:
             folders = _folders_for_role(chosen_role, bool(workspace_repo), projects_dir)
             ips_lbl = "CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban"
-            ssh_lbl = f"{ssh_auth_mode} (port {ssh_port})" + (" · Tailscale-only" if ssh_tailscale_only else "")
+            auth_lbl = t(f"plan_auth_{ssh_auth_mode}") if ssh_auth_mode in ("key", "password", "tailscale") else ssh_auth_mode
+            ssh_lbl = f"{auth_lbl} ({t('plan_port', port=ssh_port)})" + (f" · {t('plan_ts_only')}" if ssh_tailscale_only else "")
             plan_lines = [
                 f"{t('plan_role')}:    {t(f'role_{chosen_role}_title')}",
-                f"{t('plan_user')}:    {target_user or 'root (fallback)'}",
+                f"{t('plan_user')}:    {target_user or t('plan_user_root')}",
                 f"{t('plan_security')}: {ssh_lbl} · {ips_lbl}",
                 f"{t('plan_folders')}: {', '.join('~/' + f for f in folders) if target_user else str(repo_root)}",
             ]
             if want_shell:
-                plan_lines.append(f"{t('plan_shell')}:  zsh + Starship ({shell_style}{' + MOTD' if want_motd else ''})")
+                sh_style_lbl = t("plan_shell_nerd") if shell_style == "nerd" else t("plan_shell_plain")
+                motd_suffix = f" + {t('plan_shell_motd')}" if want_motd else ""
+                plan_lines.append(f"{t('plan_shell')}:  zsh + Starship ({sh_style_lbl}{motd_suffix})")
             if has_web:
                 plan_lines.append(f"{t('plan_web')}:    {chosen_engine}")
                 if chosen_engine == "openship" and chosen_domain:
                     plan_lines.append(f"{t('plan_domain')}:   https://{chosen_domain}")
                     plan_lines.append(f"Email:      {acme_email}")
             if has_agents:
-                plan_lines.append(f"{t('plan_ai')}:      {', '.join(ai_tools) if ai_tools else 'foundation + RAM guard'}")
+                plan_lines.append(f"{t('plan_ai')}:      {', '.join(ai_tools) if ai_tools else t('plan_ai_base')}")
                 if workspace_repo:
                     plan_lines.append(f"{t('plan_ws')}:     {workspace_repo}")
             if want_tailscale and not ssh_tailscale_only:
-                plan_lines.append("+ Tailscale (opt-in)")
+                plan_lines.append(t("plan_ts_extra"))
             ui.note_box(t("plan_title"), plan_lines)
 
             tune_opts, tune_tags = _build_tune_options(

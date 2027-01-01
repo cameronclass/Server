@@ -163,7 +163,10 @@ EOF
 cp /etc/issue /etc/issue.net
 chmod 644 /etc/issue /etc/issue.net
 
-# Restrict system cron definitions to root only
+# Restrict system cron definitions & bootloader config to root only
+if [ -f /boot/grub/grub.cfg ]; then
+  chmod 600 /boot/grub/grub.cfg 2>/dev/null || true
+fi
 if [ -f /etc/crontab ]; then
   chmod 600 /etc/crontab 2>/dev/null || true
 fi
@@ -172,6 +175,40 @@ for cron_dir in /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /e
     chmod 700 "$cron_dir" 2>/dev/null || true
   fi
 done
+
+# Stronger SHA-512 password hashing rounds without imposing password length limits (Lynis AUTH-9230)
+if [ -f /etc/login.defs ]; then
+  python3 - /etc/login.defs <<'PY'
+import os, pathlib, re, sys, tempfile
+
+path = pathlib.Path(sys.argv[1])
+if not path.is_file() or path.is_symlink():
+    raise SystemExit(0)
+text = path.read_text(encoding="utf-8", errors="replace")
+targets = {
+    "SHA_CRYPT_MIN_ROUNDS": "50000",
+    "SHA_CRYPT_MAX_ROUNDS": "100000",
+}
+for key, val in targets.items():
+    active = re.compile(rf"^\s*{key}\b.*$", re.MULTILINE)
+    commented = re.compile(rf"^#\s*{key}\b.*$", re.MULTILINE)
+    if active.search(text):
+        text = active.sub(f"{key} {val}", text, count=1)
+    elif commented.search(text):
+        text = commented.sub(f"{key} {val}", text, count=1)
+    else:
+        text = text.rstrip("\n") + f"\n{key} {val}\n"
+fd, tmp = tempfile.mkstemp(prefix=".login.defs.", dir=str(path.parent))
+try:
+    os.fchmod(fd, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+except Exception:
+    pathlib.Path(tmp).unlink(missing_ok=True)
+    raise
+PY
+fi
 
 echo "[2/5] Kernel hardening (sysctl + BBR) & Btrfs/LXC-safe swap..."
 BBR_LINES=""
@@ -185,6 +222,12 @@ install dccp /bin/true
 install sctp /bin/true
 install rds /bin/true
 install tipc /bin/true
+install cramfs /bin/true
+install freevxfs /bin/true
+install jffs2 /bin/true
+install hfs /bin/true
+install hfsplus /bin/true
+install udf /bin/true
 EOF
 
 cat > /etc/sysctl.d/99-serverup-hardening.conf <<EOF
@@ -195,6 +238,8 @@ net.ipv4.conf.all.rp_filter = 2
 net.ipv4.conf.default.rp_filter = 2
 net.ipv4.conf.all.accept_redirects = 0
 net.ipv4.conf.default.accept_redirects = 0
+net.ipv4.conf.all.secure_redirects = 0
+net.ipv4.conf.default.secure_redirects = 0
 net.ipv6.conf.all.accept_redirects = 0
 net.ipv6.conf.default.accept_redirects = 0
 net.ipv4.conf.all.send_redirects = 0
@@ -203,10 +248,13 @@ net.ipv4.conf.all.accept_source_route = 0
 net.ipv4.conf.default.accept_source_route = 0
 net.ipv6.conf.all.accept_source_route = 0
 net.ipv6.conf.default.accept_source_route = 0
+net.ipv4.conf.all.bootp_relay = 0
 net.ipv4.conf.all.log_martians = 1
 net.ipv4.conf.default.log_martians = 1
 net.ipv4.icmp_echo_ignore_broadcasts = 1
 net.ipv4.icmp_ignore_bogus_error_responses = 1
+net.core.bpf_jit_harden = 2
+kernel.randomize_va_space = 2
 kernel.kptr_restrict = 2
 kernel.dmesg_restrict = 1
 kernel.yama.ptrace_scope = 1
@@ -264,13 +312,23 @@ echo "[3/5] Installing security packages, updates, zram & unattended-upgrades...
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
-BASE_PKGS=(sudo ufw nano curl wget git ca-certificates gnupg lsb-release python3 unattended-upgrades libpam-tmpdir)
+BASE_PKGS=(sudo ufw nano curl wget git ca-certificates gnupg lsb-release python3 unattended-upgrades libpam-tmpdir debsums apt-show-versions)
 apt-get -o DPkg::Lock::Timeout=120 install -y "${BASE_PKGS[@]}" >/dev/null
 if [ "${SERVERUP_SKIP_UPGRADE:-0}" != "1" ]; then
   apt-get -o DPkg::Lock::Timeout=120 \
     -o Dpkg::Options::="--force-confdef" \
     -o Dpkg::Options::="--force-confold" \
     upgrade -y >/dev/null 2>&1 || true
+fi
+
+if [ -z "$CONTAINER_VIRT" ]; then
+  if apt-get -o DPkg::Lock::Timeout=120 install -y auditd >/dev/null 2>&1; then
+    if [ -f /etc/audit/auditd.conf ]; then
+      sed -i -E 's/^[#[:space:]]*max_log_file[[:space:]]*=.*/max_log_file = 8/' /etc/audit/auditd.conf 2>/dev/null || true
+      sed -i -E 's/^[#[:space:]]*num_logs[[:space:]]*=.*/num_logs = 4/' /etc/audit/auditd.conf 2>/dev/null || true
+    fi
+    systemctl enable --now auditd >/dev/null 2>&1 || true
+  fi
 fi
 
 if [ -z "$CONTAINER_VIRT" ] && [ ! -f /etc/default/zramswap ]; then

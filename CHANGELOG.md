@@ -2,6 +2,14 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.3.0] - 2027-01-01
+
+### Improved
+- **Deeper VPS hardening (`system/harden.sh`, `system/ssh.sh`):** configures stronger SHA-512 password hashing rounds in `/etc/login.defs` (`AUTH-9230`, zero password-length restrictions), restricts `/boot/grub/grub.cfg` to `600`, disables unused legacy filesystems (`cramfs`/`freevxfs`/`jffs2`/`hfs`/`hfsplus`/`udf`), adds extra safe `sysctl` hardening (`bpf_jit_harden`, `randomize_va_space`, `secure_redirects`, `bootp_relay`), installs `debsums`, `apt-show-versions`, and bounded `auditd` (skipped safely inside containers), tightens SSH (`Compression no`, `PermitUserEnvironment no`, `UseDNS no`), and notifies clearly when `/var/run/reboot-required` is present after updates.
+- **Clean Lynis audit summary (`cli/menus.py`):** filters cloud-VPS inapplicable corporate prompts (`BOOT-5122` GRUB password, `AUTH-9262` password-strength PAM, `AUTH-9282`/`AUTH-9286` forced password expiry) while keeping actionable security items (`KRNL-5830` reboot needed, vulnerable packages, real warnings) upfront.
+- **Instant `Esc` + `q` exit (`cli/ui.py`, `cli/i18n.py`):** rewrote `_read_key()` with non-blocking `select()` so standalone `Esc` exits `serverup` cleanly on the first press alongside `q`/`й` across all menus, multiselects, and Yes/No prompts (without interfering with arrow keys or text inputs).
+- **Streamlined Russian & English Security UX (`cli/i18n.py`, `cli/onboard.py`, `cli/actions.py`):** rewrote onboarding copy in plain human language, removed the redundant "Set up SSH?" confirmation when choosing **Basic security only**, localized the Plan Card and `doctor` health checks completely (adding live SSH root/key/port and auto-update status checks), and added a clear root-session exit reminder on the final Access Card.
+
 ## [5.2.4] - 2027-01-01
 
 ### Improved

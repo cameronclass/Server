@@ -140,6 +140,8 @@ def show_access_card(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) 
     lines.append(f"  {ssh_cmd}")
     if sec.get("ssh_auth_mode") == "key":
         lines.append(f"  {t('card_ssh_key_hint')}")
+    if os.geteuid() == 0 and not os.environ.get("SUDO_USER") and user != "root":
+        lines.append(f"  {t('card_ssh_root_tip')}")
 
     eng_lines = engine_access_lines(repo_root, d_dir, user)
     if eng_lines:
@@ -224,18 +226,42 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
         failures += 1
 
     if sec["firewall_mode"] == "external":
-        ui.ok("External firewall mode (UFW & DOCKER-USER managed outside serverup)")
+        ui.ok(t("doc_fw_external"))
     else:
         try:
             ufw_out = subprocess.run(["ufw", "status"], capture_output=True, text=True, timeout=10)
             ufw_ok = ufw_out.returncode == 0 and "Status: active" in ufw_out.stdout
         except OSError:
             ufw_ok = False
-        ui.ok("UFW active") if ufw_ok else (ui.err("UFW inactive"), (failures := failures + 1))
-        check("UFW boot service enabled", ["systemctl", "is-enabled", "--quiet", "ufw"])
+        ui.ok(t("doc_ufw_ok")) if ufw_ok else (ui.err(t("doc_ufw_fail")), (failures := failures + 1))
+        check(t("doc_ufw_boot"), ["systemctl", "is-enabled", "--quiet", "ufw"])
         if shutil.which("iptables"):
             ipt = subprocess.run(["iptables", "-S", "DOCKER-USER"], capture_output=True, text=True, timeout=10)
-            ui.ok("Kernel DOCKER-USER chain active") if (ipt.returncode == 0 and "-A DOCKER-USER -j DROP" in ipt.stdout.splitlines()) else (ui.err("Kernel DOCKER-USER default DROP missing"), (failures := failures + 1))
+            ui.ok(t("doc_docker_user_ok")) if (ipt.returncode == 0 and "-A DOCKER-USER -j DROP" in ipt.stdout.splitlines()) else (ui.err(t("doc_docker_user_fail")), (failures := failures + 1))
+
+    if shutil.which("sshd"):
+        try:
+            sshd_res = subprocess.run(["sshd", "-T"], capture_output=True, text=True, timeout=8)
+            if sshd_res.returncode == 0:
+                ssh_lines = sshd_res.stdout.splitlines()
+                ssh_set = set(ssh_lines)
+                if "permitrootlogin no" in ssh_set:
+                    ui.ok(t("doc_ssh_root_closed"))
+                elif any(line.startswith("permitrootlogin ") for line in ssh_lines):
+                    ui.warn(t("doc_ssh_root_open"))
+                ssh_port = next(
+                    (line.split()[1] for line in ssh_lines if line.startswith("port ") and len(line.split()) == 2),
+                    "22",
+                )
+                if "passwordauthentication no" in ssh_set:
+                    ui.ok(t("doc_ssh_key_only", port=ssh_port))
+                elif "passwordauthentication yes" in ssh_set:
+                    ui.ok(t("doc_ssh_pw_mode", port=ssh_port))
+        except OSError:
+            pass
+
+    if Path("/etc/apt/apt.conf.d/20auto-upgrades").is_file():
+        ui.ok(t("doc_updates_ok"))
 
     ips_ok = False
     try:
@@ -243,44 +269,49 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
             subprocess.run(["systemctl", "is-active", "--quiet", "crowdsec"], capture_output=True, timeout=10).returncode == 0
             and subprocess.run(["systemctl", "is-active", "--quiet", "crowdsec-firewall-bouncer"], capture_output=True, timeout=10).returncode == 0
         ):
-            ui.ok("CrowdSec IPS + firewall bouncer active")
+            ui.ok(t("doc_ips_crowdsec"))
             ips_ok = True
     except OSError:
         pass
     if not ips_ok:
         try:
             if shutil.which("fail2ban-client") and subprocess.run(["fail2ban-client", "status", "sshd"], capture_output=True, timeout=10).returncode == 0:
-                ui.ok("Fail2Ban sshd jail active")
+                ui.ok(t("doc_ips_fail2ban"))
                 ips_ok = True
         except OSError:
             pass
     if not ips_ok:
         try:
             if subprocess.run(["systemctl", "is-active", "--quiet", "reaction"], capture_output=True, timeout=10).returncode == 0:
-                ui.ok("Reaction IPS active (legacy)")
+                ui.ok(t("doc_ips_reaction"))
                 ips_ok = True
         except OSError:
             pass
     if not ips_ok:
-        ui.err("Intrusion prevention inactive")
+        ui.err(t("doc_ips_fail"))
         failures += 1
 
     if st.get("shell"):
-        check("Terminal shell (zsh)", ["which", "zsh"])
-        check("Prompt (Starship)", ["which", "starship"])
+        check(t("doc_shell_zsh"), ["which", "zsh"])
+        check(t("doc_shell_starship"), ["which", "starship"])
     if st.get("agents_enabled"):
-        check("RAM guard (earlyoom)", ["systemctl", "is-active", "--quiet", "earlyoom"])
-        check("Node.js runtime", ["which", "node"])
-        check("GitHub CLI (gh)", ["which", "gh"])
+        check(t("doc_ram_guard"), ["systemctl", "is-active", "--quiet", "earlyoom"])
+        check(t("doc_node"), ["which", "node"])
+        check(t("doc_gh"), ["which", "gh"])
     if st.get("web_enabled") or engine != "none":
-        check("Docker daemon", ["docker", "info"])
+        check(t("doc_docker"), ["docker", "info"])
     if engine == "caddy":
-        check("Network: edge-proxy", ["docker", "network", "inspect", "edge-proxy"])
+        check(t("doc_edge_net"), ["docker", "network", "inspect", "edge-proxy"])
     failures += run_engine_doctor(d_dir, check, http_check, run_fn=subprocess.run)
     failures += check_tailscale_serve_doctor(d_dir)
 
-    summary = f"Diagnostics finished: {failures} failed check(s)."
-    ui.ok(summary) if failures == 0 else ui.err(summary)
+    if Path("/var/run/reboot-required").is_file():
+        ui.warn(t("reboot_needed"))
+
+    if failures == 0:
+        ui.ok(t("doc_summary_ok"))
+    else:
+        ui.err(t("doc_summary_fail", count=failures))
     return 0 if failures == 0 else 1
 
 

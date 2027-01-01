@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from cli import actions, agents, engines, state
+from cli import actions, agents, engines, i18n, state
 
 
 class ServiceActionsV5Tests(unittest.TestCase):
@@ -147,6 +147,28 @@ class ServiceActionsV5Tests(unittest.TestCase):
             self.assertEqual(rc, 0, buf.getvalue())
             self.assertNotIn("Docker daemon", buf.getvalue())
             self.assertIn("Fail2Ban sshd jail active", buf.getvalue())
+
+            # Russian doctor output is fully localized and reports live SSH hardening status
+            def fake_ru_doc(cmd, **kwargs):
+                if cmd[:2] == ["sshd", "-T"]:
+                    return subprocess.CompletedProcess(cmd, 0, "port 2222\npermitrootlogin no\npasswordauthentication no\n", "")
+                return fake_f2b(cmd, **kwargs)
+
+            buf_ru = io.StringIO()
+            i18n.set_lang("ru")
+            try:
+                with patch.object(actions.os, "geteuid", return_value=0), \
+                     patch.object(actions.shutil, "which", return_value="/usr/sbin/sshd"), \
+                     patch.object(actions.subprocess, "run", side_effect=fake_ru_doc), \
+                     contextlib.redirect_stdout(buf_ru):
+                    rc_ru = actions.run_doctor(root, root)
+            finally:
+                i18n.set_lang("en")
+            self.assertEqual(rc_ru, 0, buf_ru.getvalue())
+            self.assertIn("Фаервол (UFW) включён", buf_ru.getvalue())
+            self.assertIn("Вход по SSH для root закрыт", buf_ru.getvalue())
+            self.assertIn("Вход по SSH только по ключу (порт 2222)", buf_ru.getvalue())
+            self.assertIn("Проверка завершена: всё работает без ошибок.", buf_ru.getvalue())
 
             # Caddy + external firewall checks edge-proxy & server-caddy, skips UFW
             state.save_server_state(root, {"role": "web", "deploy_engine": "caddy", "firewall_mode": "external", "web_enabled": True})
