@@ -595,7 +595,9 @@ cmd_service() {
         if [[ ! "$sp_host" =~ ^(127\.0\.0\.1|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
           sp_host="127.0.0.1"
         fi
-        if [ "${SERVERUP_NO_RESTART_ACTIVE:-0}" = "1" ] && [ "$(docker inspect -f '{{.State.Running}}' serverup-speaches 2>/dev/null || true)" = "true" ]; then
+        if [ "${SERVERUP_NO_RESTART_ACTIVE:-0}" = "1" ] \
+          && [ "$(docker inspect -f '{{.State.Running}}' serverup-speaches 2>/dev/null || true)" = "true" ] \
+          && docker inspect -f '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' serverup-speaches 2>/dev/null | grep -qx 'LOOPBACK_HOST_URL=http://127.0.0.1:8000'; then
           echo "OK kept active serverup-speaches running (zero disruption)"
           return 0
         fi
@@ -607,6 +609,7 @@ cmd_service() {
           --label com.serverup.tool=speaches \
           -p "${sp_host}:8766:8000" \
           -v serverup-speaches-cache:/home/ubuntu/.cache/huggingface/hub \
+          -e LOOPBACK_HOST_URL=http://127.0.0.1:8000 \
           -e STT_MODEL_TTL=300 \
           -e TTS_MODEL_TTL=300 \
           -e WHISPER__INFERENCE_DEVICE=cpu \

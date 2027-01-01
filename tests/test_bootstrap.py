@@ -354,7 +354,7 @@ class BootstrapV5Tests(unittest.TestCase):
         self.assertIn('runuser -u "$TARGET_USER" -- env -i', agents_sh)
         self.assertIn("https://astral.sh/uv/install.sh", agents_sh)
         self.assertIn("--guardrails-json", agents_sh)
-        for token in ("omp.sh/install", "command-code@latest", "install-orca-server.sh", "@getpaseo/cli", "tinyasr-openai", "speaches:latest-cpu", "${sp_host}:8766:8000", "configure_paseo_voice"):
+        for token in ("omp.sh/install", "command-code@latest", "install-orca-server.sh", "@getpaseo/cli", "tinyasr-openai", "speaches:latest-cpu", "${sp_host}:8766:8000", "LOOPBACK_HOST_URL=http://127.0.0.1:8000", "configure_paseo_voice"):
             self.assertIn(token, agents_sh)
         for removed in ("agy-swap)", "hapi)", "cloudcli)", "happy)", "rtk)", "hermes)", "openclaw)"):
             self.assertNotIn(removed, agents_sh)

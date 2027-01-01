@@ -1375,6 +1375,20 @@ def disable_web_service(repo_root: Path, data_dir: Path, service_id: str, *, sto
     ui.ok(t("wp_disabled", name=title))
 
 
+def _speaches_has_loopback_env() -> bool:
+    """Verify serverup-speaches sets LOOPBACK_HOST_URL so Gradio never hairpins through Basic Auth."""
+    if not shutil.which("docker"):
+        return True
+    try:
+        r = subprocess.run(
+            ["docker", "inspect", "-f", "{{range .Config.Env}}{{.}}\n{{end}}", "serverup-speaches"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        return r.returncode == 0 and "LOOPBACK_HOST_URL=http://127.0.0.1:8000" in (r.stdout or "").splitlines()
+    except Exception:
+        return True
+
+
 def rebind_all_web_services_after_engine_switch(repo_root: Path, data_dir: Path, user: str = "") -> int:
     """Migrate ALL enabled public web subdomains onto the newly active hosting platform."""
     target_user = user or get_server_user(data_dir)
@@ -1402,11 +1416,12 @@ def rebind_all_web_services_after_engine_switch(repo_root: Path, data_dir: Path,
         certified_domain, bind_host = _deploy_proxy_for_service(
             spec, edge_mode, data_dir, domain, username, password, email, target_user, api_key=api_key,
         )
-        # Zero-disruption: skip restarting an already-running backend if its bind host & origin did not change
+        # Zero-disruption: skip restarting an already-running backend if bind/origin/env are already valid
         needs_backend_restart = (
             not is_web_service_running(sid)
             or bind_host != prev_bind
             or (bool(spec.origin_env_var) and certified_domain != domain)
+            or (sid == "speaches" and not _speaches_has_loopback_env())
         )
         if needs_backend_restart:
             _ensure_backend_running(

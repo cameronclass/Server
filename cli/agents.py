@@ -449,6 +449,7 @@ def create_speaches_openship_bundle(
         "    volumes:\n"
         "      - speaches-cache:/home/ubuntu/.cache/huggingface/hub\n"
         "    environment:\n"
+        "      - LOOPBACK_HOST_URL=http://127.0.0.1:8000\n"
         "      - STT_MODEL_TTL=300\n"
         "      - TTS_MODEL_TTL=300\n"
         "      - WHISPER__INFERENCE_DEVICE=cpu\n"

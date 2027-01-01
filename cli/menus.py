@@ -353,6 +353,22 @@ def _reconcile_active_agent_services(repo_root: Path, data_dir: Path, systemd_di
         )
         if r.returncode == 0:
             refreshed += 1
+    # Also reconcile Speaches container env (e.g., LOOPBACK_HOST_URL) without disrupting up-to-date instances
+    if shutil.which("docker"):
+        sp_chk = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", "serverup-speaches"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if sp_chk.returncode == 0 and sp_chk.stdout.strip() == "true":
+            from cli.webproxy import load_service_credentials
+            sp_bind = load_service_credentials(data_dir, "speaches").get("bind_host", "127.0.0.1")
+            sp_env = dict(os.environ, SPEACHES_BIND_HOST=sp_bind, SERVERUP_NO_RESTART_ACTIVE="1")
+            r_sp = subprocess.run(
+                ["bash", str(agents_sh), "service", user, "speaches", "enable"],
+                cwd=str(repo_root), stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, env=sp_env,
+            )
+            if r_sp.returncode == 0:
+                refreshed += 1
     return refreshed
 
 

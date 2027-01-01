@@ -140,6 +140,7 @@ class TestSkillshareHub(unittest.TestCase):
         self.assertIn("StartLimitIntervalSec=60", agents_src)
         self.assertIn("StartLimitBurst=5", agents_src)
         self.assertIn("SERVERUP_NO_RESTART_ACTIVE", agents_src)
+        self.assertIn("LOOPBACK_HOST_URL=http://127.0.0.1:8000", agents_src)
 
         install_src = (ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertIn('if [ "\\${1:-}" = "repair" ]', install_src)
