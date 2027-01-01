@@ -503,6 +503,15 @@ build_agent_service_unit() {
     t3code)   exec_args="serve --host 127.0.0.1 --port 3773" ;;
     opencode) exec_args="serve --hostname 127.0.0.1 --port 4096" ;;
     tinyasr)  exec_args=""; extra_env='Environment="PORT=8765"' ;;
+    skillshare-ui)
+      local ss_host="${SKILLSHARE_UI_HOST:-127.0.0.1}"
+      if [[ ! "$ss_host" =~ ^(127\.0\.0\.1|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
+        ss_host="127.0.0.1"
+      fi
+      exec_args="ui --host ${ss_host} --port 19420 --no-open"
+      if [ -n "${SKILLSHARE_UI_ORIGIN:-}" ] && [[ "${SKILLSHARE_UI_ORIGIN}" =~ ^https://[A-Za-z0-9._-]+$ ]]; then
+        exec_args="${exec_args} --trusted-origin ${SKILLSHARE_UI_ORIGIN}"
+      fi ;;
     *) echo "Tool does not support 24/7 background service: ${tool_id}" >&2; return 1 ;;
   esac
 
@@ -596,8 +605,9 @@ cmd_service() {
     orca)     bin_name="orca-ide" ;;
     paseo)    bin_name="paseo" ;;
     t3code)   bin_name="t3" ;;
-    opencode) bin_name="opencode" ;;
-    tinyasr)  bin_name="tinyasr-server" ;;
+    opencode)      bin_name="opencode" ;;
+    tinyasr)       bin_name="tinyasr-server" ;;
+    skillshare-ui) bin_name="skillshare" ;;
     *)
       echo "Tool does not support 24/7 service: ${tool_id}" >&2
       exit 1

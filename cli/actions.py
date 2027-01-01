@@ -20,6 +20,7 @@ from cli.engines import (
     run_engine_doctor,
 )
 from cli.i18n import t
+from cli.skillshare import skillshare_ui_access_lines
 from cli.state import (
     REPO_ROOT,
     active_profiles,
@@ -157,6 +158,12 @@ def show_access_card(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) 
     elif role == "security":
         lines.append("")
         lines.append(t("card_security_only"))
+
+    ss_lines = skillshare_ui_access_lines(d_dir)
+    if ss_lines:
+        if lines:
+            lines.append("")
+        lines.extend(ss_lines)
 
     ts_lines = format_active_serve_urls(d_dir)
     if ts_lines:

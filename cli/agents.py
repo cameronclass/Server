@@ -32,6 +32,7 @@ from cli.catalog import (
 )
 from cli.engines import detect_public_ipv4
 from cli.i18n import get_lang, t
+from cli.skillshare import action_skillshare_menu, load_skillshare_ui_credentials
 from cli.state import (
     REPO_ROOT,
     active_profiles,
@@ -917,8 +918,12 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             opts.append(("pair", f"● {ui.ico('pair', t('ai_menu_pair'))} · {shell_names}"))
         if bg_found:
             opts.append(("services", f"{'●' if bg_active else '○'} {ui.ico('service', t('ai_menu_services'))} · {bg_active}/{len(bg_found)}"))
-        if "skillshare" in found:
-            opts.append(("sync", f"● {ui.ico('sync', t('ai_menu_sync'))}"))
+        ss_creds = load_skillshare_ui_credentials(data_dir)
+        ss_dom = ss_creds.get("SKILLSHARE_UI_DOMAIN", "").strip()
+        ss_repo = str(st.get("skills_repo") or "").strip()
+        ss_on = "skillshare" in found or bool(ss_dom) or bool(ss_repo)
+        ss_badge = ss_dom or ss_repo or (t("st_on") if "skillshare" in found else t("st_off"))
+        opts.append(("skillshare", f"{'●' if ss_on else '○'} {ui.ico('sync', t('ai_menu_skillshare'))} · {ss_badge}"))
         if found:
             opts.append(("status", ui.ico("status", t("ai_menu_status"))))
             opts.append(("remove", ui.ico("remove", t("ai_menu_remove"))))
@@ -960,10 +965,8 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
                     )
             elif choice == "services":
                 action_manage_services(repo_root, data_dir, user)
-            elif choice == "sync":
-                with ui.Spinner(t("ai_skillshare_syncing")):
-                    _run_agents_sh(repo_root, ["skillshare-sync", user], capture=True)
-                ui.ok(t("ai_skillshare_synced"))
+            elif choice == "skillshare":
+                action_skillshare_menu(repo_root, data_dir)
             elif choice == "remove":
                 action_uninstall_tool(repo_root, data_dir, user)
             elif choice == "status":

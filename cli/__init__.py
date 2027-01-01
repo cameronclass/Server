@@ -1,4 +1,4 @@
 """serverup — Minimalist bilingual CLI for bootstrapping and managing hardened Linux VPS hosts."""
 
 APP_NAME = "serverup"
-VERSION = "5.13.2"
+VERSION = "5.14.0"

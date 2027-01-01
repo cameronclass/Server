@@ -75,7 +75,7 @@ def is_valid_folder_name(value: str, *, allow_reserved: bool = False) -> bool:
     return True
 
 
-_DENYLISTED_EXTRA_PORTS = frozenset({2377, 7946, 4789, 3773, 4096, 6767, 6768, 8765, 8766, 18789})
+_DENYLISTED_EXTRA_PORTS = frozenset({2377, 7946, 4789, 3773, 4096, 6767, 6768, 8765, 8766, 18789, 19420})
 
 
 def is_valid_extra_port_rule(value: str) -> bool:
