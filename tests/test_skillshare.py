@@ -258,6 +258,9 @@ class TestSkillshareHub(unittest.TestCase):
         self.assertIn("istupakov/tinyasr-onnx", vs_src)
         self.assertIn("silero-vad", vs_src)
         self.assertIn("/v1/audio/transcriptions", vs_src)
+        self.assertIn("_process_ram_mb", vs_src)
+        self.assertIn("if engine.loaded_slug() and engine.loaded_slug() != slug:\n        engine.unload()", vs_src)
+        self.assertNotIn('style="', vs_src)
         v_spec = webproxy.get_web_service("voice")
         self.assertEqual((v_spec.port, v_spec.subdomain_prefix, v_spec.api_bearer), (8765, "voice", True))
 
