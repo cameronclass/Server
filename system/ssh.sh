@@ -688,7 +688,7 @@ cmd_harden() {
   sshd -t -f "${WORKDIR}/sshd_config"
   local effective expected expected_list=()
   effective=$(sshd -T -f "${WORKDIR}/sshd_config")
-  expected_list=('permitrootlogin no' 'permitemptypasswords no' 'pubkeyauthentication yes' 'x11forwarding no' 'logingracetime 20' 'maxauthtries 3' 'loglevel verbose')
+  expected_list=('permitrootlogin no' 'permitemptypasswords no' 'pubkeyauthentication yes' 'x11forwarding no' 'logingracetime 20' 'maxauthtries 3' 'loglevel VERBOSE')
   if [ "$auth_mode" = "key" ]; then
     expected_list+=('passwordauthentication no' 'kbdinteractiveauthentication no' 'authenticationmethods publickey')
   elif [ "$auth_mode" = "password" ]; then

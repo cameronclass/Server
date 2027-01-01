@@ -76,7 +76,7 @@ class BootstrapV5Tests(unittest.TestCase):
                 "permitrootlogin no",
                 "permitemptypasswords no",
                 "authenticationmethods publickey",
-                "loglevel verbose",
+                "loglevel VERBOSE",
                 "clientaliveinterval 300",
                 "banner /etc/issue.net",
                 "port 2222",
