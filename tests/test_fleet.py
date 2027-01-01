@@ -20,7 +20,7 @@ SAMPLE_PUB_EXISTING = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyDataCCCCCCCCC
 
 class FleetTests(unittest.TestCase):
     def test_alias_validation(self):
-        for good in ("Turkey", "My_Server", "Gamebis_Timeweb", "prod-01.eu"):
+        for good in ("vps-1", "prod_eu", "app_server", "node-01.eu"):
             self.assertTrue(fleet.is_valid_fleet_alias(good), good)
         for bad in ("", "*", "all", "localhost", "-flag", "a b", "../etc", "a*b"):
             self.assertFalse(fleet.is_valid_fleet_alias(bad), bad)
@@ -28,27 +28,27 @@ class FleetTests(unittest.TestCase):
     def test_servers_conf_upsert_rename_and_remove(self):
         base = (
             "# Header\n\n"
-            "Host New_Server\n"
-            "  HostName 185.34.101.65\n"
-            "  User cameronclass\n"
+            "Host old-node\n"
+            "  HostName 93.184.216.34\n"
+            "  User alice\n"
             "  Port 22\n"
             "  ServerAliveInterval 30\n"
         )
         renamed = fleet.upsert_server_in_conf(
-            base, alias="Turkey", hostname="185.34.101.65", user="cameronclass", port=2222, rename_from="New_Server",
+            base, alias="prod-eu", hostname="93.184.216.34", user="alice", port=2222, rename_from="old-node",
         )
         entries = fleet.parse_servers_conf(renamed)
         self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]["alias"], "Turkey")
+        self.assertEqual(entries[0]["alias"], "prod-eu")
         self.assertEqual(entries[0]["port"], "2222")
 
         added = fleet.upsert_server_in_conf(
-            renamed, alias="My_Server", hostname="185.216.202.167", user="cameronclass", port=22,
+            renamed, alias="app-us", hostname="93.184.216.35", user="alice", port=22,
         )
-        self.assertEqual([e["alias"] for e in fleet.parse_servers_conf(added)], ["Turkey", "My_Server"])
+        self.assertEqual([e["alias"] for e in fleet.parse_servers_conf(added)], ["prod-eu", "app-us"])
 
-        removed = fleet.remove_server_from_conf(added, "Turkey")
-        self.assertEqual([e["alias"] for e in fleet.parse_servers_conf(removed)], ["My_Server"])
+        removed = fleet.remove_server_from_conf(added, "prod-eu")
+        self.assertEqual([e["alias"] for e in fleet.parse_servers_conf(removed)], ["app-us"])
 
     def test_sync_authorized_keys_preserves_existing_and_rejects_injection(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -60,13 +60,13 @@ class FleetTests(unittest.TestCase):
 
             keys_dir = Path(tmp) / "keys"
             keys_dir.mkdir()
-            (keys_dir / "Turkey.pub").write_text(f"{SAMPLE_PUB_A}\n", encoding="utf-8")
-            (keys_dir / "Mac.pub").write_text(f"{SAMPLE_PUB_EXISTING}\n", encoding="utf-8")
+            (keys_dir / "prod-eu.pub").write_text(f"{SAMPLE_PUB_A}\n", encoding="utf-8")
+            (keys_dir / "laptop.pub").write_text(f"{SAMPLE_PUB_EXISTING}\n", encoding="utf-8")
             # Attempt option injection & invalid key — must be rejected
-            (keys_dir / "Evil.pub").write_text(f'command="/bin/sh" {SAMPLE_PUB_B}\nnot-a-key\n', encoding="utf-8")
+            (keys_dir / "evil.pub").write_text(f'command="/bin/sh" {SAMPLE_PUB_B}\nnot-a-key\n', encoding="utf-8")
 
             count = fleet.sync_fleet_authorized_keys(home, keys_dir)
-            self.assertEqual(count, 1)  # Turkey only (Mac deduplicated against outside key, Evil rejected)
+            self.assertEqual(count, 1)  # prod-eu only (laptop deduplicated against outside key, evil rejected)
             body = auth.read_text(encoding="utf-8")
             self.assertIn(SAMPLE_PUB_EXISTING, body)
             self.assertIn(fleet.FLEET_KEYS_BEGIN, body)
@@ -74,8 +74,8 @@ class FleetTests(unittest.TestCase):
             self.assertNotIn('command="/bin/sh"', body)
             self.assertEqual(auth.stat().st_mode & 0o777, 0o600)
 
-            # Removing Turkey.pub revokes it cleanly while keeping outside Mac key intact
-            (keys_dir / "Turkey.pub").unlink()
+            # Removing prod-eu.pub revokes it cleanly while keeping outside laptop key intact
+            (keys_dir / "prod-eu.pub").unlink()
             count2 = fleet.sync_fleet_authorized_keys(home, keys_dir)
             self.assertEqual(count2, 0)
             body2 = auth.read_text(encoding="utf-8")
@@ -90,7 +90,7 @@ class FleetTests(unittest.TestCase):
             (ssh_dir / "config").write_text("Host localbox\n  HostName 10.0.0.5\n", encoding="utf-8")
 
             src = Path(tmp) / "servers.conf"
-            src.write_text("Host Turkey\n  HostName 185.34.101.65\n  User alice\n  Port 22\n", encoding="utf-8")
+            src.write_text("Host prod-eu\n  HostName 93.184.216.34\n  User alice\n  Port 22\n", encoding="utf-8")
 
             entries = fleet.sync_ssh_config_and_servers(home, src)
             self.assertEqual(len(entries), 1)

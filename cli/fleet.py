@@ -333,7 +333,7 @@ def _resolve_fleet_dir(data_dir: Path, user_home: Path, repo_spec: str = "") -> 
     if saved and Path(saved).is_absolute():
         return Path(saved)
     proj_dir = str(get_security_settings(data_dir).get("projects_dir") or "Github")
-    repo_name = "ssh-servers"
+    repo_name = "ssh-fleet"
     if repo_spec:
         tail = repo_spec.rstrip("/").rsplit("/", 1)[-1]
         if tail.endswith(".git"):
@@ -553,7 +553,7 @@ def register_this_server(repo_root: Path, data_dir: Path) -> bool:
 
     default_alias = str(st.get("fleet_alias") or same_ip or socket.gethostname().split(".")[0]).strip()
     if not is_valid_fleet_alias(default_alias):
-        default_alias = "My_Server"
+        default_alias = "vps-1"
 
     alias = ui.prompt_text(
         t("fl_alias_prompt"),

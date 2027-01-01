@@ -205,11 +205,11 @@ class ServiceActionsV5Tests(unittest.TestCase):
 
             captured = {}
             with patch.object(actions.ui, "note_box", side_effect=lambda title, lines: captured.update(title=title, lines=lines)), \
-                 patch.object(actions, "detect_public_ipv4", return_value="185.216.202.167"), \
+                 patch.object(actions, "detect_public_ipv4", return_value="93.184.216.34"), \
                  patch.object(agents, "detect_installed_tools", return_value=[]):
                 actions.show_access_card(root, root)
             body = "\n".join(captured["lines"])
-            self.assertIn("ssh -p 2222 alice@185.216.202.167", body)
+            self.assertIn("ssh -p 2222 alice@93.184.216.34", body)
             self.assertIn("https://server.demo.example", body)
             self.assertIn("admin@demo.example", body)
             self.assertIn("ABCDE-12345-FGHIJ-67890", body)

@@ -458,9 +458,9 @@ class PreflightEngineSecurityV5Tests(unittest.TestCase):
 
     def test_public_ipv4_prefers_local_global_and_streamlined_preflight_and_terminal_prompt(self):
         # 1) Global host IPv4 from local routing table wins over outbound HTTP proxy IP
-        with patch.object(engines.subprocess, "check_output", return_value="1.1.1.1 via 185.216.202.1 dev eth0 src 185.216.202.167 uid 0\n"), \
+        with patch.object(engines.subprocess, "check_output", return_value="1.1.1.1 via 93.184.216.1 dev eth0 src 93.184.216.34 uid 0\n"), \
              patch.object(engines.urllib.request, "urlopen") as m_http:
-            self.assertEqual(engines.detect_public_ipv4(), "185.216.202.167")
+            self.assertEqual(engines.detect_public_ipv4(), "93.184.216.34")
             m_http.assert_not_called()
 
         # 2) Private RFC1918 route IP falls back to external echo service (NAT VPS support)
