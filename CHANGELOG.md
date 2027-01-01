@@ -2,6 +2,13 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.6.0] - 2027-01-01
+
+### Improved
+- **Detailed live Server Passport in `serverup` dashboard & SSH MOTD (`cli/sysinfo.py`, `cli/main.py`):** shows user, OS/virt, public IPv4, CPU + live load, RAM used/total + %, Disk used/total + free, uptime, SSH mode/port, IPS guard, active modules, and connected GitHub account inside one pixel-aligned box (fixed 1-char top-right border alignment in MOTD).
+- **Truly clean SSH login (`system/shell.sh`, `cli/menus.py`):** disables ALL default Ubuntu MOTD noise scripts (`00-header`, `50-landscape-sysinfo`, `88-esm-announce`, `90-updates-available`, `91-release-upgrade`, etc.) leaving only the clean `serverup` passport, and automatically refreshes MOTD during `serverup update`.
+- **Zero parenthetical clutter across all menus (`cli/i18n.py`):** stripped remaining noisy parenthetical hints from PC, remote, AI, and settings menus.
+
 ## [5.5.0] - 2027-01-01
 
 ### Improved

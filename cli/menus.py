@@ -207,6 +207,11 @@ def _apply_post_update_hardening(
 
     run_cmd(["bash", str(harden_sh)], cwd=repo_root, env=run_env, progress=t("set_update_apply_os"))
 
+    # Refresh SSH MOTD cleanly (silences default Ubuntu MOTD spam if MOTD is enabled)
+    shell_sh = repo_root / "system/shell.sh"
+    if user and shell_sh.is_file() and load_server_state(data_dir).get("motd_enabled"):
+        run_cmd(["bash", str(shell_sh), user, "--motd", "--motd-only"], cwd=repo_root, check=False, capture=True)
+
     ssh_sh = repo_root / "system/ssh.sh"
     if user and ssh_sh.is_file() and sshd_config_path.is_file():
         cfg_text = sshd_config_path.read_text(encoding="utf-8", errors="ignore")

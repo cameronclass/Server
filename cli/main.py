@@ -23,7 +23,7 @@ from cli.actions import (
 )
 from cli.agents import action_agents_menu
 from cli.catalog import DEPLOY_ENGINES
-from cli.github import action_github_menu
+from cli.github import action_github_menu, get_github_badge
 from cli.i18n import get_lang, set_lang, t
 from cli.menus import (
     action_features_menu,
@@ -41,6 +41,8 @@ from cli.state import (
     active_profiles,
     detect_ram_mb,
     get_deploy_engine,
+    get_security_settings,
+    get_server_user,
     infer_server_role,
     is_server_configured,
     load_server_state,
@@ -48,7 +50,7 @@ from cli.state import (
     resolve_data_dir,
     save_user_config,
 )
-from cli.sysinfo import collect_server_passport, format_passport_lines
+from cli.sysinfo import collect_server_passport, format_dashboard_passport, format_passport_lines
 
 
 def _ensure_language(cli_lang: str | None) -> None:
@@ -108,35 +110,41 @@ def _has_web_surface(data_dir: Path) -> bool:
     )
 
 
-def _server_status_banner(data_dir: Path) -> str:
-    ram_gb = round(detect_ram_mb() / 1024, 1)
+def _dashboard_passport(data_dir: Path) -> tuple[str, list[str]]:
     lang = get_lang()
-    parts = [f"{ram_gb:g} {'ГБ памяти' if lang == 'ru' else 'GB RAM'}"] if ram_gb > 0 else []
-    try:
-        st_fs = os.statvfs("/")
-        if st_fs.f_blocks > 0:
-            pct = int((st_fs.f_blocks - st_fs.f_bfree) * 100 / st_fs.f_blocks)
-            parts.append(f"{'диск занят на' if lang == 'ru' else 'disk'} {pct}%")
-    except Exception:
-        pass
-
     st = load_server_state(data_dir)
+    sec = get_security_settings(data_dir)
     role = infer_server_role(data_dir)
     engine = get_deploy_engine(data_dir)
+    user = get_server_user(data_dir)
+
+    ips = "CrowdSec" if sec.get("ips_engine") == "crowdsec" else "Fail2Ban"
+    port = int(sec.get("ssh_port") or 22)
+    mode = str(sec.get("ssh_auth_mode") or "key")
+    mode_lbl = t(f"plan_auth_{mode}") if mode in ("key", "password", "tailscale") else mode
+    sec_summary = f"{mode_lbl} ({t('plan_port', port=port)}) · {ips}"
+    if sec.get("ssh_tailscale_only"):
+        sec_summary += f" · {t('plan_ts_only')}"
+
     active_labels = ["Защита" if lang == "ru" else "Security"]
     if st.get("shell"):
         active_labels.append("Терминал" if lang == "ru" else "Terminal")
     if _has_web_surface(data_dir):
-        if engine != "none":
-            active_labels.append(engine.title())
-        else:
-            active_labels.append("Docker")
+        active_labels.append(engine.title() if engine != "none" else "Docker")
     if role in ("agents", "full") or st.get("agents_enabled"):
         active_labels.append("ИИ-агенты" if lang == "ru" else "AI Agents")
+    gh_acct = get_github_badge(data_dir)
+    if gh_acct:
+        active_labels.append(f"GitHub @{gh_acct}")
 
-    line1 = " · ".join(parts)
-    line2 = t("srv_status_active", items=" · ".join(active_labels))
-    return f"{line1}\n{line2}" if line1 else line2
+    return format_dashboard_passport(
+        collect_server_passport(),
+        lang=lang,
+        user=user,
+        security_summary=sec_summary,
+        active_summary=" · ".join(active_labels),
+        reboot_required=Path("/var/run/reboot-required").is_file(),
+    )
 
 
 def build_main_menu_options(data_dir: Path) -> list[tuple[str, str, str]]:
@@ -203,14 +211,15 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
 
     while True:
         try:
-            subtitle = _server_status_banner(data_dir)
+            box_title, box_lines = _dashboard_passport(data_dir)
             opts = build_main_menu_options(data_dir)
         except PermissionError:
             _elevate_exec_if_needed()
             ui.warn(t("perm_hint"))
             return 1
 
-        ui.intro(f"{APP_NAME} v{VERSION}", subtitle, clear=True)
+        ui.intro(f"{APP_NAME} v{VERSION}", clear=True)
+        ui.note_box(box_title, box_lines)
         choice = ui.select(t("srv_menu_prompt"), opts, allow_cancel=True)
         if choice in (None, "exit"):
             return 0
@@ -324,8 +333,9 @@ def _main_inner(argv: list[str] | None = None) -> int:
             return 1
         return run_docker_hygiene(data_dir)
     if args.command == "status":
-        ui.intro(f"{APP_NAME} v{VERSION}", _server_status_banner(data_dir))
-        ui.note_box(t("passport_title"), format_passport_lines(collect_server_passport(), get_lang(), include_hint=False))
+        box_title, box_lines = _dashboard_passport(data_dir)
+        ui.intro(f"{APP_NAME} v{VERSION}")
+        ui.note_box(box_title, box_lines)
         show_access_card(REPO_ROOT, data_dir)
         return 0
 

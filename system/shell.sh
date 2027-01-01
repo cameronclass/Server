@@ -98,8 +98,11 @@ fi
 apply_motd_state() {
   local motd_script="/etc/update-motd.d/99-serverup"
   if [ "$INSTALL_MOTD" -eq 1 ]; then
-    for spam in /etc/update-motd.d/50-motd-news /etc/update-motd.d/10-help-text; do
-      [ -e "$spam" ] && chmod -x "$spam" 2>/dev/null || true
+    # Silence ALL default Ubuntu/Debian MOTD noise scripts so only the clean serverup passport shows on SSH login
+    for spam in /etc/update-motd.d/*; do
+      [ -e "$spam" ] || continue
+      [ "$(basename "$spam")" = "99-serverup" ] && continue
+      chmod -x "$spam" 2>/dev/null || true
     done
     if [ -f /etc/motd ] && [ ! -L /etc/motd ]; then
       : > /etc/motd

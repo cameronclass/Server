@@ -242,14 +242,170 @@ def run_benchmark(mode: str) -> int:
         tmp_path.unlink(missing_ok=True)
 
 
-def render_motd_text(lang: str = "en") -> str:
-    """Return a clean, zero-emoji SSH welcome banner for /etc/update-motd.d/99-serverup."""
-    info = collect_server_passport()
-    rows = format_passport_lines(info, lang=lang, include_hint=False)
+def _read_load_and_uptime() -> tuple[str, int]:
+    load_1m = ""
+    try:
+        parts = Path("/proc/loadavg").read_text(encoding="utf-8", errors="ignore").split()
+        if parts:
+            load_1m = parts[0]
+    except OSError:
+        pass
+    uptime_sec = 0
+    try:
+        raw = Path("/proc/uptime").read_text(encoding="utf-8", errors="ignore").split()
+        if raw:
+            uptime_sec = int(float(raw[0]))
+    except (OSError, ValueError):
+        pass
+    return load_1m, uptime_sec
+
+
+def _fmt_uptime(sec: int, lang: str = "en") -> str:
+    ru = lang == "ru"
+    if sec <= 0:
+        return "—"
+    days, rem = divmod(sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    parts: list[str] = []
+    if days:
+        parts.append(f"{days} {'д' if ru else 'd'}")
+    if hours:
+        parts.append(f"{hours} {'ч' if ru else 'h'}")
+    if not days and (mins or not parts):
+        parts.append(f"{mins} {'м' if ru else 'm'}")
+    return " ".join(parts)
+
+
+def _short_cpu(model: str) -> str:
+    s = re.sub(r"\((R|TM|r|tm)\)", "", model)
+    s = re.sub(r"\s+CPU\s+@.*$", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:38] + "…" if len(s) > 39 else s
+
+
+def format_dashboard_passport(
+    info: dict[str, object],
+    lang: str = "en",
+    *,
+    user: str = "",
+    security_summary: str = "",
+    active_summary: str = "",
+    reboot_required: bool = False,
+) -> tuple[str, list[str]]:
+    """Return (box_title, aligned_lines) for the main serverup dashboard and SSH MOTD."""
+    ru = lang == "ru"
+    os_str = str(info.get("os") or "Linux")
+    arch = str(info.get("arch") or "")
+    virt = str(info.get("virt") or "")
+    meta_parts = [p for p in (arch, virt) if p and p != "unknown"]
+    os_meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
+
+    cores = int(info.get("cpu_cores") or 1)
+    cpu_model = _short_cpu(str(info.get("cpu_model") or "unknown"))
+    load_1m, uptime_sec = _read_load_and_uptime()
+    load_str = f" · {'нагрузка' if ru else 'load'} {load_1m}" if load_1m else ""
+
+    ram_tot = int(info.get("ram_total_mb") or 0)
+    ram_av = int(info.get("ram_avail_mb") or 0)
+    ram_used = max(0, ram_tot - ram_av)
+    ram_pct = int(round(ram_used * 100 / ram_tot)) if ram_tot > 0 else 0
+    swap_tot = int(info.get("swap_total_mb") or 0)
+    if ram_tot > 0:
+        gb = "ГБ" if ru else "GB"
+        ram_row = f"{ram_used / 1024:.1f} / {ram_tot / 1024:.1f} {gb} ({ram_pct}%)"
+        if swap_tot > 0:
+            ram_row += f" · Swap {swap_tot / 1024:.1f} {gb}"
+    else:
+        ram_row = "—"
+
+    d_tot = float(info.get("disk_total_gb") or 0.0)
+    d_free = float(info.get("disk_free_gb") or 0.0)
+    d_used = max(0.0, d_tot - d_free)
+    d_pct = int(info.get("disk_used_pct") or 0)
+    gb_u = "ГБ" if ru else "GB"
+    if d_tot > 0:
+        disk_row = f"{d_used:.1f} / {d_tot:g} {gb_u} ({d_pct}%) · {'свободно' if ru else 'free'} {d_free:g} {gb_u}"
+    else:
+        disk_row = "—"
+
+    ipv4 = str(info.get("ipv4") or "")
     host = platform.node() or "vps"
-    header = f"serverup · {host}"
-    width = max(len(header) + 4, *(len(r) for r in rows), 46)
-    top = "╭─ " + header + " " + "─" * max(1, width - len(header) - 2) + "╮"
+    title_host = ipv4 or host
+    title = f"{'Сервер' if ru else 'Server'} · {title_host}"
+
+    actor = user or os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
+    sys_val = f"{actor} · {os_str}{os_meta}" if actor else f"{os_str}{os_meta}"
+
+    up_str = _fmt_uptime(uptime_sec, lang)
+    net_parts = []
+    if ipv4:
+        net_parts.append(f"IPv4 {ipv4}")
+    if info.get("ipv6"):
+        net_parts.append("IPv6")
+    if up_str != "—":
+        net_parts.append(f"{'аптайм' if ru else 'uptime'} {up_str}")
+
+    if ru:
+        rows = [
+            f"◆ Система     {sys_val}",
+            f"◆ Процессор   {cores} vCPU · {cpu_model}{load_str}",
+            f"◆ Память      {ram_row}",
+            f"◆ Диск        {disk_row}",
+            f"◆ Сеть        {' · '.join(net_parts) if net_parts else host}",
+        ]
+        if security_summary:
+            rows.append(f"◆ Защита      {security_summary}")
+        if active_summary:
+            rows.append(f"◆ Активно     {active_summary}")
+        if reboot_required:
+            rows.extend(["", "▲ Нужна перезагрузка для нового ядра: sudo reboot"])
+    else:
+        rows = [
+            f"◆ System      {sys_val}",
+            f"◆ CPU         {cores} vCPU · {cpu_model}{load_str}",
+            f"◆ RAM         {ram_row}",
+            f"◆ Disk        {disk_row}",
+            f"◆ Network     {' · '.join(net_parts) if net_parts else host}",
+        ]
+        if security_summary:
+            rows.append(f"◆ Security    {security_summary}")
+        if active_summary:
+            rows.append(f"◆ Active      {active_summary}")
+        if reboot_required:
+            rows.extend(["", "▲ Reboot required for updated kernel: sudo reboot"])
+    return title, rows
+
+
+def render_motd_text(lang: str = "en") -> str:
+    """Return a clean, pixel-aligned, zero-emoji SSH welcome banner for /etc/update-motd.d/99-serverup."""
+    info = collect_server_passport()
+    user = ""
+    sec_str = ""
+    active_str = ""
+    try:
+        from cli.state import REPO_ROOT, get_security_settings, get_server_user, resolve_data_dir
+        d_dir = resolve_data_dir(REPO_ROOT)
+        user = get_server_user(d_dir)
+        sec = get_security_settings(d_dir)
+        ips = "CrowdSec" if sec.get("ips_engine") == "crowdsec" else "Fail2Ban"
+        port = int(sec.get("ssh_port") or 22)
+        mode = sec.get("ssh_auth_mode") or "key"
+        mode_lbl = ({"key": "SSH-ключ", "password": "пароль", "tailscale": "Tailscale"}.get(str(mode), str(mode))
+                    if lang == "ru" else {"key": "SSH key", "password": "password", "tailscale": "Tailscale"}.get(str(mode), str(mode)))
+        sec_str = f"{mode_lbl} ({'порт' if lang == 'ru' else 'port'} {port}) · {ips}"
+    except Exception:
+        pass
+    header, rows = format_dashboard_passport(
+        info,
+        lang=lang,
+        user=user,
+        security_summary=sec_str,
+        active_summary=active_str,
+        reboot_required=Path("/var/run/reboot-required").is_file(),
+    )
+    width = max(len(header) + 3, *(len(r) for r in rows), 46)
+    top = "╭─ " + header + " " + "─" * max(1, width - len(header) - 1) + "╮"
     bot = "╰" + "─" * (width + 2) + "╯"
     body = [f"│ {r}{' ' * max(0, width - len(r))} │" for r in rows]
     return "\n".join(["", top, *body, bot, ""]) + "\n"
