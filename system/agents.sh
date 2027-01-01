@@ -118,10 +118,12 @@ cmd_foundation() {
   esac
 
   export DEBIAN_FRONTEND=noninteractive
+  echo "[1/5] Updating package lists & base tools..."
   apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
   apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates gnupg jq ripgrep git >/dev/null
 
   # Node.js 22 LTS (official NodeSource apt repository) if missing or < v20
+  echo "[2/5] Checking Node.js 22 LTS..."
   local node_major=0
   if command -v node >/dev/null 2>&1; then
     node_major=$(node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/' || echo 0)
@@ -139,6 +141,7 @@ EOF
   fi
 
   # GitHub CLI (official apt repository)
+  echo "[3/5] Checking GitHub CLI (gh)..."
   if ! command -v gh >/dev/null 2>&1; then
     install -m 0755 -d /etc/apt/keyrings
     curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 \
@@ -150,6 +153,7 @@ EOF
     apt-get -o DPkg::Lock::Timeout=120 install -y gh >/dev/null
   fi
 
+  echo "[4/5] Preparing project folders & npm..."
   for dir in "${USER_HOME}/${projects_dir}" "${USER_HOME}/.local" "${USER_HOME}/.local/bin" "${USER_HOME}/.npm-global" "${USER_HOME}/.npm-global/bin"; do
     [[ ! -L "$dir" ]] || { echo "Refusing symlink: ${dir}" >&2; exit 1; }
     mkdir -p "$dir"
@@ -159,6 +163,7 @@ EOF
   run_as_user 'npm config set prefix "$HOME/.npm-global" >/dev/null 2>&1 || true'
 
   # uv — fast Python package & MCP server runtime installed strictly as TARGET_USER
+  echo "[5/5] Installing uv (Python runtime) & shell PATH..."
   run_as_user 'if ! command -v uv >/dev/null 2>&1; then curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 120 https://astral.sh/uv/install.sh | sh >/dev/null; fi'
 
   # Wire PATH for bash, login shells, and non-interactive zsh
@@ -196,6 +201,7 @@ cmd_guardrails() {
   earlyoom_args=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["earlyoom_args"])' "$guard_json")
 
   local slice_dir="/etc/systemd/system/user-${USER_UID}.slice.d"
+  echo "[1/3] Writing systemd memory & CPU limits..."
   mkdir -p "$slice_dir"
   {
     echo "# Managed by serverup — keeps ~500 MiB RAM free for OS, sshd & earlyoom"
@@ -209,6 +215,7 @@ cmd_guardrails() {
     echo "TasksMax=${tasks_max}"
   } > "${slice_dir}/50-serverup-limits.conf"
 
+  echo "[2/3] Installing earlyoom..."
   export DEBIAN_FRONTEND=noninteractive
   apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
   apt-get -o DPkg::Lock::Timeout=120 install -y earlyoom >/dev/null
@@ -218,6 +225,7 @@ cmd_guardrails() {
 EARLYOOM_ARGS="${earlyoom_args}"
 EOF
 
+  echo "[3/3] Activating memory guardrails..."
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     systemctl enable --now earlyoom >/dev/null 2>&1 || true
@@ -328,8 +336,8 @@ cmd_install() {
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://t3.codes/install.sh | sh'
       ;;
     speaches)
+      echo "[1/5] Checking Docker..."
       if ! command -v docker >/dev/null 2>&1; then
-        echo "Installing Docker for Speaches..."
         bash "${ROOT_DIR}/system/docker.sh"
       elif [ -d /run/systemd/system ] && ! systemctl is-active --quiet docker 2>/dev/null; then
         systemctl enable --now docker >/dev/null
@@ -339,7 +347,7 @@ cmd_install() {
         echo "Refusing symlinked Speaches path: ${sp_bin}" >&2
         exit 1
       }
-      echo "Pulling Speaches CPU image..."
+      echo "[2/5] Pulling Speaches CPU image..."
       docker pull ghcr.io/speaches-ai/speaches:latest-cpu
       run_as_user '
         mkdir -p "$HOME/.local/bin"
@@ -352,8 +360,9 @@ echo "Model:  Systran/faster-whisper-small"
 EOF
         chmod 755 "$HOME/.local/bin/speaches-server"
       '
+      echo "[3/5] Starting local Speaches container..."
       cmd_service speaches enable
-      echo "Waiting for Speaches API on 127.0.0.1:8766..."
+      echo "[4/5] Waiting for Speaches API on 127.0.0.1:8766..."
       local sp_ready=0
       for _ in $(seq 1 45); do
         if curl -fsS --max-time 2 http://127.0.0.1:8766/health >/dev/null 2>&1; then
@@ -363,7 +372,7 @@ EOF
         sleep 1
       done
       if [ "$sp_ready" -eq 1 ]; then
-        echo "Downloading default Russian/English voice model (Systran/faster-whisper-small)..."
+        echo "[5/5] Downloading default Russian/English voice model (Systran/faster-whisper-small)..."
         curl -fsSL --connect-timeout 10 --max-time 600 \
           -X POST "http://127.0.0.1:8766/v1/models/Systran/faster-whisper-small" >/dev/null || true
       fi
@@ -372,6 +381,7 @@ EOF
       fi
       ;;
     tinyasr)
+      echo "[1/3] Checking ffmpeg..."
       if ! command -v ffmpeg >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
@@ -383,6 +393,7 @@ EOF
         echo "Refusing symlinked TinyASR path: ${tasr_dir}" >&2
         exit 1
       }
+      echo "[2/3] Downloading TinyASR & voice model..."
       run_as_user '
         dir="$HOME/.local/share/tinyasr-openai"
         mkdir -p "$HOME/.local/share" "$HOME/.local/bin"
@@ -397,6 +408,7 @@ EOF
         printf "%s\n" "#!/usr/bin/env bash" "set -euo pipefail" "exec node \"\$HOME/.local/share/tinyasr-openai/server.mjs\" \"\$@\"" > "$HOME/.local/bin/tinyasr-server"
         chmod 755 "$HOME/.local/bin/tinyasr-server"
       '
+      echo "[3/3] Starting local TinyASR service..."
       cmd_service tinyasr enable
       if [ ! -x "${USER_HOME}/.local/bin/speaches-server" ] && { run_as_user 'command -v paseo >/dev/null 2>&1' || [ -d "${USER_HOME}/.paseo" ]; }; then
         configure_paseo_voice tinyasr

@@ -416,7 +416,8 @@ def multiselect(
                 raise UserExit()
             elif key == "ENTER":
                 ordered = [v for v, _, _ in items if v in chosen]
-                summary = ", ".join(ordered) if ordered else "—"
+                labels = [lbl for v, lbl, _ in items if v in chosen]
+                summary = ", ".join(labels) if labels else "—"
                 _clear_block(rendered)
                 sys.stdout.write(f"{paint('◆', C.GREEN)}  {paint(title, C.BOLD)}\n")
                 sys.stdout.write(f"{bar()}  {paint(summary, C.DIM)}\n")
@@ -532,15 +533,19 @@ def _parse_progress_pct(line: str, current_pct: int | None) -> int | None:
     if m_step:
         cur, tot = int(m_step.group(1)), int(m_step.group(2))
         if 0 < cur <= tot:
-            return min(99, max(5, int((cur - 1) * 100 / tot) + 5))
+            return min(95, max(10, int((cur - 1) * 90 / tot) + 10))
     m_pct = re.search(r"\b(\d{1,3})%", line)
     if m_pct:
         val = int(m_pct.group(1))
-        if 0 <= val <= 100:
+        if 0 <= val <= 100 and (val > 0 or current_pct is None):
             return val
-    if line.lstrip().startswith("[+] "):
-        base = 5 if current_pct is None else current_pct
-        return min(95, base + 5)
+    stripped = line.lstrip()
+    if stripped.startswith(("[+] ", "Get:", "Unpacking ", "Setting up ", "Pulling ", "Downloading", "Extracting", "added ")):
+        base = 10 if current_pct is None else current_pct
+        return min(95, base + 4)
+    if "Pull complete" in stripped or "Already exists" in stripped or "Download complete" in stripped:
+        base = 15 if current_pct is None else current_pct
+        return min(95, base + 6)
     return current_pct
 
 
@@ -644,13 +649,12 @@ def run_progress(
 ) -> subprocess.CompletedProcess:
     """Run a command with stdin closed, live 0-100% progress, hang watchdog, and error log persistence."""
     lines_buf: list[str] = []
-    pct: int | None = 0
+    pct: int | None = None
     started = time.monotonic()
     last_out = started
     timed_out_msg = ""
 
     with Spinner(label) as sp:
-        sp.update(pct=0)
         proc = subprocess.Popen(
             cmd,
             cwd=str(cwd) if cwd else None,

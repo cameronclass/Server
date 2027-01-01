@@ -52,6 +52,7 @@ compose_version_ok() {
 }
 
 export DEBIAN_FRONTEND=noninteractive
+echo "[1/3] Checking Docker Engine & Compose..."
 if ! command -v docker >/dev/null 2>&1; then
   ensure_docker_apt_repo
   apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
@@ -115,6 +116,7 @@ PY
   fi
 fi
 
+echo "[2/3] Configuring Docker daemon & edge-proxy network..."
 systemctl enable --now docker >/dev/null
 docker info >/dev/null
 
@@ -194,6 +196,7 @@ if [ ! -f "${ROOT_DIR}/stack/backup/run-backup.sh" ]; then
         /etc/systemd/system/data-backup-failure.service
 fi
 
+echo "[3/3] Preparing data directories & hygiene timer..."
 # Weekly rollback-safe Docker hygiene timer
 cat > /etc/systemd/system/server-hygiene.service <<EOF
 [Unit]

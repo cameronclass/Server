@@ -789,17 +789,19 @@ def action_manage_services(repo_root: Path, data_dir: Path, user: str) -> None:
         picked = ui.select(t("ai_svc_title"), opts, allow_cancel=True)
         if picked in (None, "back"):
             return
+        tool_spec = get_tool(picked)
+        tool_title = (tool_spec.title_ru if lang == "ru" else tool_spec.title_en) if tool_spec else picked
         cur = get_service_state(picked)
         if cur == "active":
-            if ui.confirm(t("ai_svc_confirm_stop", name=picked), default=True):
-                with ui.Spinner(t("ai_svc_disabling", name=picked)):
+            if ui.confirm(t("ai_svc_confirm_stop", name=tool_title), default=True):
+                with ui.Spinner(t("ai_svc_disabling", name=tool_title)):
                     _run_agents_sh(repo_root, ["service", user, picked, "disable"], capture=True)
                 teardown_serve_for_ids(data_dir, [picked], user=user)
-                ui.ok(t("ai_svc_disabled", name=picked))
+                ui.ok(t("ai_svc_disabled", name=tool_title))
         else:
-            with ui.Spinner(t("ai_svc_enabling", name=picked)):
+            with ui.Spinner(t("ai_svc_enabling", name=tool_title)):
                 _run_agents_sh(repo_root, ["service", user, picked, "enable"], capture=True)
-            ui.ok(t("ai_svc_enabled", name=picked))
+            ui.ok(t("ai_svc_enabled", name=tool_title))
 
 
 def action_uninstall_tool(repo_root: Path, data_dir: Path, user: str) -> None:
@@ -820,16 +822,18 @@ def action_uninstall_tool(repo_root: Path, data_dir: Path, user: str) -> None:
     picked = ui.select(t("ai_remove_prompt"), opts, allow_cancel=True)
     if picked in (None, "back"):
         return
+    tool_spec = get_tool(picked)
+    tool_title = (tool_spec.title_ru if lang == "ru" else tool_spec.title_en) if tool_spec else picked
     proj_dir = str(get_security_settings(data_dir)["projects_dir"])
-    if not ui.confirm(t("ai_remove_confirm", name=picked, projects_dir=proj_dir), default=False):
+    if not ui.confirm(t("ai_remove_confirm", name=tool_title, projects_dir=proj_dir), default=False):
         return
-    with ui.Spinner(t("ai_removing_tool", name=picked)):
+    with ui.Spinner(t("ai_removing_tool", name=tool_title)):
         _run_agents_sh(repo_root, ["uninstall", user, picked], capture=True)
     teardown_serve_for_ids(data_dir, [picked], user=user)
     st = load_server_state(data_dir)
     st["ai_tools"] = [x for x in st.get("ai_tools", []) if x != picked]
     save_server_state(data_dir, st, user=user)
-    ui.ok(t("ai_removed_ok", name=picked))
+    ui.ok(t("ai_removed_ok", name=tool_title))
 
 
 def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:

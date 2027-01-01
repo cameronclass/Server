@@ -128,9 +128,11 @@ if [ "$MOTD_ONLY" -eq 1 ]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
+echo "[1/3] Installing zsh & plugins..."
 apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
 apt-get -o DPkg::Lock::Timeout=120 install -y zsh zsh-autosuggestions zsh-syntax-highlighting curl ca-certificates >/dev/null
 
+echo "[2/3] Installing Starship prompt..."
 if ! command -v starship >/dev/null 2>&1; then
   tmp_installer=$(mktemp)
   trap 'rm -f "$tmp_installer"' EXIT
@@ -147,6 +149,7 @@ ensure_user_dir "${USER_HOME}/.cache/zsh"
 ensure_user_dir "${USER_HOME}/.local"
 ensure_user_dir "${USER_HOME}/.local/bin"
 
+echo "[3/3] Writing Starship & zsh configuration..."
 STARSHIP_CONF="${USER_HOME}/.config/starship.toml"
 [[ ! -L "$STARSHIP_CONF" ]] || { echo "Refusing symlink: ${STARSHIP_CONF}" >&2; exit 1; }
 

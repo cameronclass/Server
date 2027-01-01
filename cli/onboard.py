@@ -29,6 +29,7 @@ from cli.catalog import (
     DEPLOY_ENGINES,
     ENGINE_SPECS,
     get_engine,
+    get_tool,
     ip_to_sslip,
     is_opsh_cloud_domain,
     is_temp_domain,
@@ -499,12 +500,18 @@ def run_onboard(
                 motd_suffix = f" + {t('plan_shell_motd')}" if want_motd else ""
                 plan_lines.append(f"{t('plan_shell')}:  zsh + Starship ({sh_style_lbl}{motd_suffix})")
             if has_web:
-                plan_lines.append(f"{t('plan_web')}:    {chosen_engine}")
+                eng_spec = get_engine(chosen_engine)
+                eng_lbl = (eng_spec.title_ru if get_lang() == "ru" else eng_spec.title_en) if eng_spec else chosen_engine
+                plan_lines.append(f"{t('plan_web')}:    {eng_lbl}")
                 if chosen_engine == "openship" and chosen_domain:
                     plan_lines.append(f"{t('plan_domain')}:   https://{chosen_domain}")
                     plan_lines.append(f"Email:      {acme_email}")
             if has_agents:
-                plan_lines.append(f"{t('plan_ai')}:      {', '.join(ai_tools) if ai_tools else t('plan_ai_base')}")
+                ai_labels = [
+                    (sp.title_ru if get_lang() == "ru" else sp.title_en) if (sp := get_tool(tid)) else tid
+                    for tid in ai_tools
+                ]
+                plan_lines.append(f"{t('plan_ai')}:      {', '.join(ai_labels) if ai_labels else t('plan_ai_base')}")
                 if workspace_repo:
                     plan_lines.append(f"{t('plan_ws')}:     {workspace_repo}")
             if want_tailscale and not ssh_tailscale_only:
