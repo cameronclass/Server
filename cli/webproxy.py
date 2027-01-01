@@ -1481,6 +1481,10 @@ def run_all_web_services_doctor(
         password = creds.get("password", "")
         api_key = creds.get("api_key", "")
         if domain and username and password:
+            if sid == "speaches" and not _speaches_has_loopback_env():
+                ui.err(t("doc_wp_e2e_fail", name=_service_title(spec), domain=domain, detail="missing LOOPBACK_HOST_URL"))
+                failures += 1
+                continue
             ok, detail = verify_service_e2e(domain, username, password, api_key=api_key, attempts=2, delay_sec=1.5)
             if ok:
                 ui.ok(t("doc_wp_e2e_ok", name=_service_title(spec), domain=domain))

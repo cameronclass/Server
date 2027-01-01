@@ -336,7 +336,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--code-only", action="store_true", help="Update serverup code only (skip re-applying host security updates)")
     p.add_argument("--full", action="store_true", help="Force re-applying OS updates & security hardening during `serverup update`")
     p.add_argument("--non-interactive", action="store_true", help="Apply setup without prompts")
-    p.add_argument("--internal", choices=("hygiene", "fleet-sync"), help=argparse.SUPPRESS)
+    p.add_argument("--internal", choices=("hygiene", "fleet-sync", "post-update"), help=argparse.SUPPRESS)
     p.add_argument("--run-action", choices=("web", "ai", "voice", "skills", "features", "lynis", "security", "fleet"), help=argparse.SUPPRESS)
     p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status", "update", "github", "fleet"), help="Direct command")
     return p
@@ -365,6 +365,17 @@ def _main_inner(argv: list[str] | None = None) -> int:
     if args.internal == "fleet-sync":
         ok, _, _ = run_fleet_sync(resolve_data_dir(REPO_ROOT), pull=True, quiet=True)
         return 0 if ok else 1
+    if args.internal == "post-update":
+        from cli.menus import run_post_update_hooks
+        _ensure_language(args.lang)
+        return run_post_update_hooks(
+            REPO_ROOT,
+            run_harden=os.environ.get("SERVERUP_UPD_HARDEN") == "1",
+            run_ssh=os.environ.get("SERVERUP_UPD_SSH") == "1",
+            run_motd=os.environ.get("SERVERUP_UPD_MOTD") == "1",
+            run_agents=os.environ.get("SERVERUP_UPD_AGENTS") == "1",
+            run_webproxy=os.environ.get("SERVERUP_UPD_WEBPROXY") == "1",
+        )
 
     _ensure_language(args.lang)
 

@@ -595,6 +595,7 @@ cmd_service() {
         if [[ ! "$sp_host" =~ ^(127\.0\.0\.1|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
           sp_host="127.0.0.1"
         fi
+        # Recreate Speaches automatically if LOOPBACK_HOST_URL is missing (prevents Gradio 401 behind auth proxy)
         if [ "${SERVERUP_NO_RESTART_ACTIVE:-0}" = "1" ] \
           && [ "$(docker inspect -f '{{.State.Running}}' serverup-speaches 2>/dev/null || true)" = "true" ] \
           && docker inspect -f '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' serverup-speaches 2>/dev/null | grep -qx 'LOOPBACK_HOST_URL=http://127.0.0.1:8000'; then
