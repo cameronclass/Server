@@ -879,6 +879,7 @@ def action_fleet_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None)
                 if not shutil.which("lazyssh") and os.geteuid() == 0:
                     with ui.Spinner(t("fl_installing_lazyssh")):
                         install_lazyssh()
+                run_fleet_sync(d_dir, pull=False, quiet=True)
                 if actor and shutil.which("lazyssh"):
                     _run_as_user(actor[0], actor[1], ["lazyssh"], capture=False)
                 else:
