@@ -491,7 +491,7 @@ EOF
 
 build_agent_service_unit() {
   local tool_id="$1" bin_path="$2"
-  local exec_args="" extra_env="" restart_policy="on-failure" restart_sec="5"
+  local exec_args="" extra_env="" restart_policy="always" restart_sec="3"
   case "$tool_id" in
     orca)
       local bind_ip="${ORCA_BIND_IP:-127.0.0.1}"
@@ -512,8 +512,6 @@ build_agent_service_unit() {
       if [ -n "${SKILLSHARE_UI_ORIGIN:-}" ] && [[ "${SKILLSHARE_UI_ORIGIN}" =~ ^https://[A-Za-z0-9._-]+$ ]]; then
         exec_args="${exec_args} --trusted-origin ${SKILLSHARE_UI_ORIGIN}"
       fi
-      # SkillShare Web UI exits cleanly (code 0) after in-browser self-upgrade expecting restart
-      restart_policy="always"
       restart_sec="2" ;;
     *) echo "Tool does not support 24/7 background service: ${tool_id}" >&2; return 1 ;;
   esac
@@ -529,6 +527,8 @@ build_agent_service_unit() {
 Description=serverup 24/7 AI service (${tool_id})
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple

@@ -20,7 +20,7 @@ from cli.engines import (
     run_engine_doctor,
 )
 from cli.i18n import t
-from cli.skillshare import skillshare_ui_access_lines
+from cli.skillshare import run_skillshare_and_agents_doctor, skillshare_ui_access_lines
 from cli.state import (
     REPO_ROOT,
     active_profiles,
@@ -313,6 +313,7 @@ def run_doctor(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> int
     if engine == "caddy":
         check(t("doc_edge_net"), ["docker", "network", "inspect", "edge-proxy"])
     failures += run_engine_doctor(d_dir, check, http_check, run_fn=subprocess.run)
+    failures += run_skillshare_and_agents_doctor(repo_root, d_dir, auto_heal_prompt=True)
     failures += check_tailscale_serve_doctor(d_dir)
 
     if Path("/var/run/reboot-required").is_file():

@@ -265,6 +265,86 @@ def _apply_post_update_hardening(
     return applied
 
 
+def _verify_cli_imports(repo_root: Path) -> tuple[bool, str]:
+    """Run an isolated import smoke test on the updated repo tree before accepting an update."""
+    probe = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import cli.main", str(repo_root)],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    if probe.returncode == 0:
+        return True, ""
+    detail = (probe.stderr or probe.stdout or f"exit {probe.returncode}").strip().splitlines()[-1]
+    return False, detail
+
+
+def _refresh_launcher_wrapper(repo_root: Path) -> None:
+    """Keep /usr/local/bin/serverup (or ~/.local/bin/serverup) synced with independent bash `repair`."""
+    candidates: list[Path] = []
+    if str(repo_root) == "/opt/serverup" and os.geteuid() == 0:
+        candidates.append(Path("/usr/local/bin/serverup"))
+    elif repo_root == (Path.home() / ".serverup"):
+        candidates.append(Path.home() / ".local/bin/serverup")
+    for target in candidates:
+        if not target.is_file() or target.is_symlink():
+            continue
+        cur = target.read_text(encoding="utf-8", errors="ignore")
+        if 'if [ "${1:-}" = "repair" ]' in cur:
+            continue
+        wrapper = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f'export SERVERUP_HOME="{repo_root}"\n'
+            f'if [ "${{1:-}}" = "repair" ] && [ -d "{repo_root}/.git" ]; then\n'
+            '  ref="${SERVERUP_BRANCH:-main}"\n'
+            f'  git -C "{repo_root}" -c core.fileMode=false fetch --depth 1 origin "$ref"\n'
+            f'  git -C "{repo_root}" -c core.fileMode=false checkout -B "$ref" FETCH_HEAD\n'
+            f'  chmod +x "{repo_root}/cli/main.py" "{repo_root}/install.sh" 2>/dev/null || true\n'
+            f'  chmod +x "{repo_root}/system/"*.sh 2>/dev/null || true\n'
+            f"""  python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cli.main; print("OK serverup repaired -> v" + cli.VERSION)' "{repo_root}"\n"""
+            "  exit 0\n"
+            "fi\n"
+            f'exec python3 "{repo_root}/cli/main.py" "$@"\n'
+        )
+        try:
+            target.write_text(wrapper, encoding="utf-8")
+            target.chmod(0o755)
+        except OSError:
+            pass
+
+
+def _reconcile_active_agent_services(repo_root: Path, data_dir: Path, systemd_dir: Path = Path("/etc/systemd/system")) -> int:
+    """Refresh all existing serverup-agent-*.service units when system/agents.sh changes."""
+    user = get_server_user(data_dir)
+    agents_sh = repo_root / "system/agents.sh"
+    if not user or not agents_sh.is_file() or not systemd_dir.is_dir():
+        return 0
+    refreshed = 0
+    for unit_path in sorted(systemd_dir.glob("serverup-agent-*.service")):
+        tool_id = unit_path.name[len("serverup-agent-"):-len(".service")]
+        if tool_id not in ("orca", "paseo", "t3code", "opencode", "tinyasr", "skillshare-ui"):
+            continue
+        env = dict(os.environ)
+        raw = unit_path.read_text(encoding="utf-8", errors="ignore")
+        if tool_id == "orca":
+            m = re.search(r"--bind\s+([0-9.]+)", raw)
+            if m:
+                env["ORCA_BIND_IP"] = m.group(1)
+        elif tool_id == "skillshare-ui":
+            m_host = re.search(r"--host\s+([0-9.]+)", raw)
+            m_orig = re.search(r"--trusted-origin\s+(https://\S+)", raw)
+            if m_host:
+                env["SKILLSHARE_UI_HOST"] = m_host.group(1)
+            if m_orig:
+                env["SKILLSHARE_UI_ORIGIN"] = m_orig.group(1)
+        r = subprocess.run(
+            ["bash", str(agents_sh), "service", user, tool_id, "enable"],
+            cwd=str(repo_root), stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, env=env,
+        )
+        if r.returncode == 0:
+            refreshed += 1
+    return refreshed
+
+
 def action_self_update(
     repo_root: Path = REPO_ROOT,
     target_ref: str = "",
@@ -272,7 +352,7 @@ def action_self_update(
     apply_system: bool = True,
     force_system: bool = False,
 ) -> int:
-    """Update code in /opt/serverup or ~/.serverup; re-apply system scripts ONLY when they changed (or --full)."""
+    """Update code in /opt/serverup or ~/.serverup with import smoke-test + automatic rollback."""
     needs_root = str(repo_root).startswith("/opt/") or not os.access(repo_root, os.W_OK)
     if needs_root and not require_root():
         return 1
@@ -288,6 +368,7 @@ def action_self_update(
     old_harden = _file_sha256(repo_root / "system/harden.sh")
     old_ssh = _file_sha256(repo_root / "system/ssh.sh")
     old_shell = _file_sha256(repo_root / "system/shell.sh")
+    old_agents = _file_sha256(repo_root / "system/agents.sh")
     code_items = (
         "cli", "system", "stack", "compose.yml", ".env.example", "install.sh",
         "README.md", "README.ru.md", "ADR.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE",
@@ -301,11 +382,21 @@ def action_self_update(
             )
             if dirty and dirty.returncode == 0 and (dirty.stdout or "").strip():
                 raise RuntimeError(t("set_dirty_tree"))
+            prev_res = run_cmd(
+                ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+                check=False, capture=True,
+            )
+            prev_sha = (prev_res.stdout or "").strip() if prev_res and prev_res.returncode == 0 else ""
             run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "fetch", "--depth", "1", "origin", ref], capture=True)
             if pinned or ref.startswith("v"):
                 run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "checkout", "--detach", "FETCH_HEAD"], capture=True)
             else:
                 run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "checkout", "-B", ref, "FETCH_HEAD"], capture=True)
+            ok_imp, imp_err = _verify_cli_imports(repo_root)
+            if not ok_imp:
+                if prev_sha:
+                    run_cmd(["git", "-C", str(repo_root), "-c", "core.fileMode=false", "checkout", "--force", prev_sha], check=False, capture=True)
+                raise RuntimeError(t("set_update_rollback", old=old_ver, err=imp_err))
         else:
             with tempfile.TemporaryDirectory(prefix="serverup-upd-") as tmp:
                 stage, backup = Path(tmp) / "src", Path(tmp) / "backup"
@@ -324,6 +415,9 @@ def action_self_update(
                             shutil.copytree(src, dst)
                         else:
                             shutil.copy2(src, dst)
+                    ok_imp, imp_err = _verify_cli_imports(repo_root)
+                    if not ok_imp:
+                        raise RuntimeError(t("set_update_rollback", old=old_ver, err=imp_err))
                 except Exception:
                     for item in reversed(swapped):
                         dst, old = repo_root / item, backup / item
@@ -339,6 +433,7 @@ def action_self_update(
             sh_file.chmod(0o755)
         if (repo_root / "cli/main.py").is_file():
             (repo_root / "cli/main.py").chmod(0o755)
+        _refresh_launcher_wrapper(repo_root)
 
     new_ver = _read_repo_version(repo_root)
     ui.ok(t("set_updated_ver", old=old_ver, new=new_ver) if new_ver != old_ver else t("set_updated"))
@@ -348,16 +443,23 @@ def action_self_update(
         run_harden = force_system or (old_harden != _file_sha256(repo_root / "system/harden.sh"))
         run_ssh = force_system or (old_ssh != _file_sha256(repo_root / "system/ssh.sh"))
         run_motd = force_system or (old_shell != _file_sha256(repo_root / "system/shell.sh"))
-        if is_server_configured(data_dir) and _apply_post_update_hardening(
-            repo_root,
-            data_dir,
-            run_harden=run_harden,
-            run_ssh=run_ssh,
-            run_motd=run_motd,
-        ):
-            ui.ok(t("set_update_full_done"))
-            if Path("/var/run/reboot-required").is_file():
-                ui.warn(t("reboot_needed"))
+        run_agents = force_system or (old_agents != _file_sha256(repo_root / "system/agents.sh"))
+        if is_server_configured(data_dir):
+            did_hard = _apply_post_update_hardening(
+                repo_root,
+                data_dir,
+                run_harden=run_harden,
+                run_ssh=run_ssh,
+                run_motd=run_motd,
+            )
+            did_svc = 0
+            if run_agents:
+                with ui.Spinner(t("set_update_reconcile_svc")):
+                    did_svc = _reconcile_active_agent_services(repo_root, data_dir)
+            if did_hard or did_svc:
+                ui.ok(t("set_update_full_done"))
+                if Path("/var/run/reboot-required").is_file():
+                    ui.warn(t("reboot_needed"))
     return 0
 
 

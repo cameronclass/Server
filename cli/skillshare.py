@@ -718,6 +718,191 @@ def _run_agents_sh(repo_root: Path, args: list[str], env: dict[str, str] | None 
         raise RuntimeError((res.stderr or res.stdout or f"Exit code {res.returncode}").strip())
 
 
+def verify_skillshare_web_ui_e2e(
+    domain: str,
+    username: str,
+    password: str,
+    *,
+    attempts: int = 4,
+    delay_sec: float = 2.0,
+    run_fn=subprocess.run,
+) -> tuple[bool, str]:
+    """End-to-end check through the real HTTPS subdomain:
+    1) Unauthenticated request MUST return 401 (proves valid TLS + Basic Auth lock),
+    2) Authenticated request (creds via curl -K - stdin, never argv) MUST return 200/301/302/304.
+    """
+    if not domain or not shutil.which("curl"):
+        return False, "curl unavailable"
+    url = f"https://{domain}/"
+    last_detail = ""
+    for i in range(max(1, attempts)):
+        r_unauth = run_fn(
+            ["curl", "-sS", "--connect-timeout", "4", "--max-time", "8", "-o", "/dev/null", "-w", "%{http_code}", url],
+            capture_output=True, text=True, timeout=12, check=False,
+        )
+        code_unauth = (r_unauth.stdout or "").strip()
+        if r_unauth.returncode == 0 and code_unauth == "401":
+            safe_user = username.replace("\\", "\\\\").replace('"', '\\"')
+            safe_pass = password.replace("\\", "\\\\").replace('"', '\\"')
+            r_auth = run_fn(
+                [
+                    "curl", "-sS", "--connect-timeout", "4", "--max-time", "8",
+                    "-K", "-", "-o", "/dev/null", "-w", "%{http_code}", url,
+                ],
+                input=f'user = "{safe_user}:{safe_pass}"\n',
+                capture_output=True, text=True, timeout=12, check=False,
+            )
+            code_auth = (r_auth.stdout or "").strip()
+            if r_auth.returncode == 0 and code_auth in ("200", "301", "302", "304"):
+                return True, f"HTTPS 401 -> 200 ({code_auth})"
+            last_detail = f"auth HTTP {code_auth or 'error'}"
+        else:
+            err_hint = (r_unauth.stderr or "").strip().splitlines()[-1] if (r_unauth.stderr or "").strip() else ""
+            last_detail = f"unauth HTTP {code_unauth or '000'}" + (f" ({err_hint[:80]})" if err_hint else "")
+        if i + 1 < attempts:
+            time.sleep(delay_sec)
+    return False, last_detail
+
+
+def _deploy_proxy_for_mode(
+    target_mode: str,
+    data_dir: Path,
+    domain: str,
+    username: str,
+    password: str,
+    email: str,
+    user: str,
+) -> tuple[str, str]:
+    """Deploy SkillShare proxy for target_mode; returns (certified_domain, bind_host)."""
+    bind_host = "127.0.0.1"
+    bridge_subnet = ""
+    if target_mode == "caddy":
+        bind_host, bridge_subnet = _detect_docker_bridge("edge-proxy")
+    elif target_mode == "dokploy":
+        bind_host, bridge_subnet = _detect_docker_bridge("dokploy-network")
+    elif target_mode in ("coolify_traefik", "coolify_caddy"):
+        bind_host, bridge_subnet = _detect_docker_bridge("coolify")
+
+    if target_mode == "openship":
+        certified_domain = _deploy_openship_edge_vhost(domain, username, password, email)
+    elif target_mode == "dokploy":
+        certified_domain = _deploy_traefik_route(
+            _DOKPLOY_ROUTE_FILE, domain, username, password, bind_host, http_ep="web", https_ep="websecure",
+        )
+        _ufw_allow_bridge(bridge_subnet, bind_host)
+    elif target_mode == "coolify_traefik":
+        certified_domain = _deploy_traefik_route(
+            _COOLIFY_TRAEFIK_FILE, domain, username, password, bind_host, http_ep="http", https_ep="https",
+        )
+        _ufw_allow_bridge(bridge_subnet, bind_host)
+    elif target_mode == "coolify_caddy":
+        certified_domain = _deploy_coolify_caddy_vhost(domain, username, password, upstream_host=bind_host)
+        _ufw_allow_bridge(bridge_subnet, bind_host)
+    elif target_mode == "caddy":
+        certified_domain = _deploy_caddy_vhost(
+            data_dir, domain, username, password, upstream_host=bind_host, user=user,
+        )
+        _ufw_allow_bridge(bridge_subnet, bind_host)
+    else:  # standalone_caddy
+        certified_domain = _deploy_standalone_caddy(data_dir, domain, username, password, email, user=user)
+    return certified_domain, bind_host
+
+
+def rebind_skillshare_after_engine_switch(repo_root: Path, data_dir: Path, user: str = "") -> bool:
+    """Migrate an enabled public SkillShare Web UI route onto the newly active hosting platform."""
+    creds = load_skillshare_ui_credentials(data_dir)
+    domain = creds.get("SKILLSHARE_UI_DOMAIN", "").strip()
+    username = creds.get("SKILLSHARE_UI_USER", "").strip()
+    password = creds.get("SKILLSHARE_UI_PASSWORD", "").strip()
+    if not (domain and username and password):
+        return False
+
+    target_user = user or get_server_user(data_dir)
+    user_home = get_user_home(target_user) if target_user else None
+    if not target_user or not user_home:
+        return False
+
+    edge_mode = _detect_edge_mode(data_dir)
+    if edge_mode == "none":
+        if shutil.which("docker") and not check_ports_free([80, 443]):
+            edge_mode = "standalone_caddy"
+        else:
+            return False
+
+    email = read_env(data_dir / ".env").get("ACME_EMAIL", "").strip() or f"admin@{domain}"
+    certified_domain, bind_host = _deploy_proxy_for_mode(
+        edge_mode, data_dir, domain, username, password, email, target_user,
+    )
+    svc_env = dict(
+        os.environ,
+        SKILLSHARE_UI_HOST=bind_host,
+        SKILLSHARE_UI_ORIGIN=f"https://{certified_domain}",
+    )
+    _ensure_skillshare_config(target_user, user_home)
+    _run_agents_sh(repo_root, ["service", target_user, "skillshare-ui", "enable"], env=svc_env)
+    _wait_for_port(SKILLSHARE_UI_PORT, host=bind_host, timeout_sec=10.0)
+    save_skillshare_ui_credentials(
+        data_dir, domain=certified_domain, username=username, password=password, proxy_mode=edge_mode, user=target_user,
+    )
+    st = load_server_state(data_dir)
+    st["skillshare_ui_domain"] = certified_domain
+    st["skillshare_ui_enabled"] = True
+    st["skillshare_ui_public"] = (edge_mode == "standalone_caddy")
+    save_server_state(data_dir, st, user=target_user)
+    if edge_mode == "standalone_caddy":
+        _apply_harden_fw(repo_root, data_dir, target_user)
+    ui.ok(t("ss_ui_rebind_ok", domain=certified_domain, proxy=_proxy_label(edge_mode)))
+    return True
+
+
+def run_skillshare_and_agents_doctor(
+    repo_root: Path,
+    data_dir: Path,
+    *,
+    auto_heal_prompt: bool = False,
+) -> int:
+    """Verify all configured 24/7 AI services and live SkillShare HTTPS auth; optionally heal stopped units."""
+    failures = 0
+    dead_units: list[str] = []
+    systemd_dir = Path("/etc/systemd/system")
+    for unit_path in sorted(systemd_dir.glob("serverup-agent-*.service")):
+        unit_name = unit_path.name
+        tool_id = unit_name[len("serverup-agent-"):-len(".service")]
+        active = subprocess.run(
+            ["systemctl", "is-active", "--quiet", unit_name],
+            capture_output=True, timeout=5, check=False,
+        ).returncode == 0
+        if active:
+            ui.ok(t("doc_ai_svc_ok", name=tool_id))
+        else:
+            ui.err(t("doc_ai_svc_fail", name=tool_id))
+            dead_units.append(unit_name)
+            failures += 1
+
+    if dead_units and auto_heal_prompt and ui._interactive_tty():
+        if ui.confirm(t("doc_ai_heal_ask", count=len(dead_units)), default=True):
+            restarted = 0
+            for unit_name in dead_units:
+                if subprocess.run(["systemctl", "restart", unit_name], capture_output=True, timeout=15, check=False).returncode == 0:
+                    restarted += 1
+            if restarted == len(dead_units):
+                ui.ok(t("doc_ai_healed", count=restarted))
+                failures -= restarted
+
+    creds = load_skillshare_ui_credentials(data_dir)
+    domain = creds.get("SKILLSHARE_UI_DOMAIN", "").strip()
+    username = creds.get("SKILLSHARE_UI_USER", "").strip()
+    password = creds.get("SKILLSHARE_UI_PASSWORD", "").strip()
+    if domain and username and password:
+        ok, detail = verify_skillshare_web_ui_e2e(domain, username, password, attempts=2, delay_sec=1.5)
+        if ok:
+            ui.ok(t("doc_ss_e2e_ok", domain=domain))
+        else:
+            ui.err(t("doc_ss_e2e_fail", domain=domain, detail=detail))
+            failures += 1
+    return failures
+
+
 def _apply_harden_fw(repo_root: Path, data_dir: Path, user: str) -> None:
     env = dict(
         os.environ,
@@ -818,38 +1003,10 @@ def enable_skillshare_web_ui(repo_root: Path, data_dir: Path, *, rotate_password
     password = secrets.token_urlsafe(14)
     email = read_env(data_dir / ".env").get("ACME_EMAIL", "").strip() or f"admin@{domain}"
 
-    bind_host = "127.0.0.1"
-    bridge_subnet = ""
-    if target_mode == "caddy":
-        bind_host, bridge_subnet = _detect_docker_bridge("edge-proxy")
-    elif target_mode == "dokploy":
-        bind_host, bridge_subnet = _detect_docker_bridge("dokploy-network")
-    elif target_mode in ("coolify_traefik", "coolify_caddy"):
-        bind_host, bridge_subnet = _detect_docker_bridge("coolify")
-
     with ui.Spinner(t("ss_ui_starting_ssl", domain=domain)):
-        if target_mode == "openship":
-            certified_domain = _deploy_openship_edge_vhost(domain, username, password, email)
-        elif target_mode == "dokploy":
-            certified_domain = _deploy_traefik_route(
-                _DOKPLOY_ROUTE_FILE, domain, username, password, bind_host, http_ep="web", https_ep="websecure",
-            )
-            _ufw_allow_bridge(bridge_subnet, bind_host)
-        elif target_mode == "coolify_traefik":
-            certified_domain = _deploy_traefik_route(
-                _COOLIFY_TRAEFIK_FILE, domain, username, password, bind_host, http_ep="http", https_ep="https",
-            )
-            _ufw_allow_bridge(bridge_subnet, bind_host)
-        elif target_mode == "coolify_caddy":
-            certified_domain = _deploy_coolify_caddy_vhost(domain, username, password, upstream_host=bind_host)
-            _ufw_allow_bridge(bridge_subnet, bind_host)
-        elif target_mode == "caddy":
-            certified_domain = _deploy_caddy_vhost(
-                data_dir, domain, username, password, upstream_host=bind_host, user=user,
-            )
-            _ufw_allow_bridge(bridge_subnet, bind_host)
-        else:  # standalone_caddy
-            certified_domain = _deploy_standalone_caddy(data_dir, domain, username, password, email, user=user)
+        certified_domain, bind_host = _deploy_proxy_for_mode(
+            target_mode, data_dir, domain, username, password, email, user,
+        )
 
     svc_env = dict(
         os.environ,
@@ -879,6 +1036,12 @@ def enable_skillshare_web_ui(repo_root: Path, data_dir: Path, *, rotate_password
     save_server_state(data_dir, st, user=user)
     if target_mode == "standalone_caddy":
         _apply_harden_fw(repo_root, data_dir, user)
+
+    e2e_ok, e2e_detail = verify_skillshare_web_ui_e2e(certified_domain, username, password, attempts=4, delay_sec=2.0)
+    if e2e_ok:
+        ui.ok(t("ss_ui_e2e_ok", domain=certified_domain))
+    else:
+        ui.warn(t("ss_ui_e2e_warn", domain=certified_domain, detail=e2e_detail))
 
     ui.ok(t("ss_ui_ready"))
     ui.note_box(t("card_skillshare_heading"), [

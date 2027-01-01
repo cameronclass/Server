@@ -180,6 +180,15 @@ main() {
 #!/usr/bin/env bash
 set -euo pipefail
 export SERVERUP_HOME="${repo_dir}"
+if [ "\${1:-}" = "repair" ] && [ -d "${repo_dir}/.git" ]; then
+  ref="\${SERVERUP_BRANCH:-main}"
+  git -C "${repo_dir}" -c core.fileMode=false fetch --depth 1 origin "\$ref"
+  git -C "${repo_dir}" -c core.fileMode=false checkout -B "\$ref" FETCH_HEAD
+  chmod +x "${repo_dir}/cli/main.py" "${repo_dir}/install.sh" 2>/dev/null || true
+  chmod +x "${repo_dir}/system/"*.sh 2>/dev/null || true
+  python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cli.main; print("OK serverup repaired -> v" + cli.VERSION)' "${repo_dir}"
+  exit 0
+fi
 exec python3 "${repo_dir}/cli/main.py" "\$@"
 EOF
   chmod 755 "$target_bin"

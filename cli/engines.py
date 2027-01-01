@@ -475,7 +475,6 @@ def switch_engine(
 
     stop_engine_runtime(repo_root, data_dir, old_engine)
     if new_engine != "none":
-        # Stop standalone SkillShare Caddy proxy if active so ports 80/443 are free for the new platform
         from cli.skillshare import teardown_skillshare_proxy
         teardown_skillshare_proxy(data_dir)
 
@@ -531,6 +530,13 @@ def switch_engine(
 
     if old_engine != "none":
         teardown_serve_for_ids(data_dir, [old_engine], user=target_user)
+
+    # Seamlessly migrate SkillShare Web UI proxy onto the newly active hosting platform if enabled
+    try:
+        from cli.skillshare import rebind_skillshare_after_engine_switch
+        rebind_skillshare_after_engine_switch(repo_root, data_dir, target_user)
+    except Exception as exc:
+        ui.warn(t("ss_ui_rebind_warn", err=str(exc).splitlines()[-1] if str(exc) else "error"))
 
 
 def update_active_engine(repo_root: Path, data_dir: Path, user: str = "") -> None:
