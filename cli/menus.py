@@ -33,6 +33,7 @@ from cli.engines import (
     revoke_temp_panel_window,
     update_active_engine,
 )
+from cli.fleet import action_fleet_menu, get_fleet_badge
 from cli.github import action_git_deploy_key, action_github_menu, get_github_badge
 from cli.i18n import get_lang, set_lang, t
 from cli.security import action_security_menu
@@ -565,12 +566,16 @@ def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         gh_acct = get_github_badge(d_dir)
         gh_label = _status_dot(bool(gh_acct), t("set_git_key"), f"@{gh_acct}" if gh_acct else t("st_not_connected"), "github")
 
+        fl_badge = get_fleet_badge(d_dir)
+        fl_label = _status_dot(bool(fl_badge), t("set_fleet"), fl_badge or t("st_not_connected"), "server")
+
         cur_ver = _read_repo_version(repo_root)
         lang_lbl = "Русский" if get_lang() == "ru" else "English"
 
         choice = ui.select(t("set_menu_title"), [
             ("security", sec_label),
             ("git", gh_label),
+            ("fleet", fl_label),
             ("update", ui.ico("update", f"{t('set_update')} · v{cur_ver}")),
             ("lang", ui.ico("lang", f"{t('set_lang')} · {lang_lbl}")),
             ("back", ui.ico("back", t("back"))),
@@ -607,6 +612,14 @@ def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
                         raise ui.UserExit()
                 else:
                     action_github_menu(d_dir)
+                continue
+            elif choice == "fleet":
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    res = subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "--run-action", "fleet"], check=False)
+                    if res.returncode == 42:
+                        raise ui.UserExit()
+                else:
+                    action_fleet_menu(repo_root, d_dir)
                 continue
         except ui.GoBack:
             continue

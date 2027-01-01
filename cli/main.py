@@ -23,6 +23,7 @@ from cli.actions import (
 )
 from cli.agents import action_agents_menu
 from cli.catalog import DEPLOY_ENGINES
+from cli.fleet import action_fleet_menu, run_fleet_sync
 from cli.github import action_github_menu, get_github_badge
 from cli.i18n import get_lang, set_lang, t
 from cli.menus import (
@@ -201,6 +202,8 @@ def _run_elevated_action(repo_root: Path, action_name: str) -> None:
             action_security_audit()
         elif action_name == "security":
             action_security_menu(repo_root, data_dir)
+        elif action_name == "fleet":
+            action_fleet_menu(repo_root, data_dir)
     except ui.GoBack:
         return
 
@@ -294,9 +297,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--code-only", action="store_true", help="Update serverup code only (skip re-applying host security updates)")
     p.add_argument("--full", action="store_true", help="Force re-applying OS updates & security hardening during `serverup update`")
     p.add_argument("--non-interactive", action="store_true", help="Apply setup without prompts")
-    p.add_argument("--internal", choices=("hygiene",), help=argparse.SUPPRESS)
-    p.add_argument("--run-action", choices=("web", "ai", "features", "lynis", "security"), help=argparse.SUPPRESS)
-    p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status", "update", "github"), help="Direct command")
+    p.add_argument("--internal", choices=("hygiene", "fleet-sync"), help=argparse.SUPPRESS)
+    p.add_argument("--run-action", choices=("web", "ai", "features", "lynis", "security", "fleet"), help=argparse.SUPPRESS)
+    p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status", "update", "github", "fleet"), help="Direct command")
     return p
 
 
@@ -320,6 +323,9 @@ def _main_inner(argv: list[str] | None = None) -> int:
 
     if args.internal == "hygiene":
         return run_docker_hygiene(resolve_data_dir(REPO_ROOT))
+    if args.internal == "fleet-sync":
+        ok, _, _ = run_fleet_sync(resolve_data_dir(REPO_ROOT), pull=True, quiet=True)
+        return 0 if ok else 1
 
     _ensure_language(args.lang)
 
@@ -347,6 +353,11 @@ def _main_inner(argv: list[str] | None = None) -> int:
         if os.geteuid() != 0 and not shutil.which("gh"):
             _elevate_exec_if_needed()
         action_github_menu(data_dir)
+        return 0
+    if args.command == "fleet":
+        if os.geteuid() != 0:
+            _elevate_exec_if_needed()
+        action_fleet_menu(REPO_ROOT, data_dir)
         return 0
     if args.command == "urls":
         show_access_card(REPO_ROOT, data_dir)
