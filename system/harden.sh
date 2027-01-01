@@ -80,6 +80,7 @@ KEEP_EXISTING_WEB_PORTS="${KEEP_EXISTING_WEB_PORTS:-$(state_sec_val keep_existin
 PANEL_EXPOSE_ACTIVE="${PANEL_EXPOSE_ACTIVE:-$(state_sec_val panel_expose_active 0)}"
 PANEL_EXPOSE_SRC_IP="${PANEL_EXPOSE_SRC_IP:-$(state_sec_val panel_expose_src_ip "")}"
 OPEN_MAIL_PORTS="${OPEN_MAIL_PORTS:-$(state_sec_val open_mail_ports 0)}"
+SKILLSHARE_UI_PUBLIC="${SKILLSHARE_UI_PUBLIC:-$(state_sec_val skillshare_ui_public 0)}"
 
 # Safely retire an old SSH port after verified Day-2 port change (only if absent from sshd -T & ssh.socket and >=1 port remains)
 RETIRED_PORT_CONFIRMED=""
@@ -542,7 +543,7 @@ else
   ufw default allow outgoing >/dev/null
 
   WEB_ENGINE_ACTIVE=0
-  if has_profile caddy || [ "$DEPLOY_ENGINE" = "openship" ] || [ "$DEPLOY_ENGINE" = "caddy" ] || [ "$DEPLOY_ENGINE" = "dokploy" ] || [ "$DEPLOY_ENGINE" = "coolify" ]; then
+  if has_profile caddy || [ "$DEPLOY_ENGINE" = "openship" ] || [ "$DEPLOY_ENGINE" = "caddy" ] || [ "$DEPLOY_ENGINE" = "dokploy" ] || [ "$DEPLOY_ENGINE" = "coolify" ] || [ "$SKILLSHARE_UI_PUBLIC" = "1" ]; then
     WEB_ENGINE_ACTIVE=1
   fi
 

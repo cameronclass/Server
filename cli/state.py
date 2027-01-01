@@ -70,6 +70,7 @@ _AUTHORITATIVE_SECURITY_DEFAULTS: dict[str, object] = {
     "panel_expose_until_utc": "",
     "panel_expose_src_ip": "",
     "open_mail_ports": False,
+    "skillshare_ui_public": False,
     "openship_bootstrapped": False,
 }
 _AUTHORITATIVE_SECURITY_KEYS: tuple[str, ...] = tuple(_AUTHORITATIVE_SECURITY_DEFAULTS)
@@ -474,6 +475,7 @@ def get_security_settings(data_dir: Path) -> dict[str, object]:
         "panel_expose_until_utc": expose_until if expose_active else "",
         "panel_expose_src_ip": src_ip if expose_active else "",
         "open_mail_ports": bool(st.get("open_mail_ports", False)),
+        "skillshare_ui_public": bool(st.get("skillshare_ui_public", False)),
         "openship_bootstrapped": bool(st.get("openship_bootstrapped", False)),
         "tailscale_serve": normalize_tailscale_serve_entries(st.get("tailscale_serve", [])),
     }

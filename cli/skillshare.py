@@ -1,4 +1,4 @@
-"""SkillShare hub: universal skills/rules repo sync + password-protected HTTPS Web UI."""
+"""SkillShare hub: universal skills/rules repo sync + HTTPS/private Web UI across all server setups."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ from cli.catalog import (
     normalize_domain,
 )
 from cli.engines import detect_public_ipv4
-from cli.github import _get_gh_account, _resolve_actor, _run_as_user, setup_github_full
 from cli.i18n import t
+from cli.preflight import check_ports_free
 from cli.state import (
     REPO_ROOT,
     get_deploy_engine,
@@ -45,6 +45,15 @@ SKILLSHARE_UI_PORT = 19420
 _OPENSHIP_EDGE_SITES = Path("/var/lib/openship/edge/sites-enabled")
 _OPENSHIP_VHOST_NAME = "_serverup-skillshare.conf"
 _OPENSHIP_HTPASSWD_NAME = "_serverup-skillshare.htpasswd"
+_DOKPLOY_DYNAMIC_DIR = Path("/etc/dokploy/traefik/dynamic")
+_DOKPLOY_ROUTE_FILE = _DOKPLOY_DYNAMIC_DIR / "serverup-skillshare.yml"
+_COOLIFY_DYNAMIC_DIR = Path("/data/coolify/proxy/dynamic")
+_COOLIFY_TRAEFIK_FILE = _COOLIFY_DYNAMIC_DIR / "serverup-skillshare.yaml"
+_COOLIFY_CADDY_FILE = _COOLIFY_DYNAMIC_DIR / "serverup-skillshare.caddy"
+_STANDALONE_CADDY_NAME = "serverup-skillshare-caddy"
+_RENEW_SVC_PATH = Path("/etc/systemd/system/serverup-skillshare-renew.service")
+_RENEW_TMR_PATH = Path("/etc/systemd/system/serverup-skillshare-renew.timer")
+_UFW_BRIDGE_COMMENT = "serverup:skillshare-bridge"
 
 
 def _chown_user(path: Path, user: str) -> None:
@@ -120,9 +129,20 @@ def clear_skillshare_ui_credentials(data_dir: Path) -> None:
 def skillshare_ui_access_lines(data_dir: Path) -> list[str]:
     """Return Access Card ('My links & passwords') lines for SkillShare Web UI if enabled."""
     creds = load_skillshare_ui_credentials(data_dir)
+    proxy_mode = creds.get("SKILLSHARE_UI_PROXY", "").strip()
     domain = creds.get("SKILLSHARE_UI_DOMAIN", "").strip()
     username = creds.get("SKILLSHARE_UI_USER", "").strip()
     password = creds.get("SKILLSHARE_UI_PASSWORD", "").strip()
+    if proxy_mode == "local":
+        sec = get_security_settings(data_dir)
+        user = get_server_user(data_dir) or "admin"
+        ssh_port = int(sec.get("ssh_port") or 22)
+        port_flag = f"-p {ssh_port} " if ssh_port != 22 else ""
+        host = detect_public_ipv4() or "<VPS_IP>"
+        return [
+            t("card_skillshare_heading"),
+            f"  ssh {port_flag}-L {SKILLSHARE_UI_PORT}:127.0.0.1:{SKILLSHARE_UI_PORT} {user}@{host}  ->  http://127.0.0.1:{SKILLSHARE_UI_PORT}",
+        ]
     if not domain:
         return []
     lines = [
@@ -146,35 +166,6 @@ def _wait_for_port(port: int, host: str = "127.0.0.1", timeout_sec: float = 12.0
     return False
 
 
-def _detect_caddy_bridge_gw() -> str:
-    """Return the host gateway IP on Docker's edge-proxy network for Caddy reverse_proxy."""
-    try:
-        r = subprocess.run(
-            ["docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", "edge-proxy"],
-            capture_output=True, text=True, timeout=5, check=False,
-        )
-        gw = (r.stdout or "").strip()
-        if re.fullmatch(r"(10|172\.(1[6-9]|2[0-9]|3[0-1]))\.[0-9]{1,3}\.[0-9]{1,3}", gw):
-            return gw
-    except Exception:
-        pass
-    return "127.0.0.1"
-
-
-def _ensure_skillshare_config(user: str, user_home: Path) -> None:
-    """Ensure ~/.config/skillshare/config.yaml exists so `skillshare ui` starts cleanly on fresh servers."""
-    cfg = user_home / ".config" / "skillshare" / "config.yaml"
-    if cfg.is_file():
-        return
-    _run_as_user(
-        user,
-        user_home,
-        ["skillshare", "init", "--no-copy", "--all-targets", "--no-git", "--no-skill"],
-        capture=True,
-        timeout=30,
-    )
-
-
 def _is_ui_service_active() -> bool:
     try:
         return subprocess.run(
@@ -185,29 +176,120 @@ def _is_ui_service_active() -> bool:
         return False
 
 
+def _container_running(name: str) -> bool:
+    if not shutil.which("docker"):
+        return False
+    try:
+        r = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", name],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        return r.returncode == 0 and r.stdout.strip() == "true"
+    except Exception:
+        return False
+
+
+def _container_image(name: str) -> str:
+    try:
+        r = subprocess.run(
+            ["docker", "inspect", "-f", "{{.Config.Image}}", name],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        return (r.stdout or "").strip().lower() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _detect_docker_bridge(network_name: str) -> tuple[str, str]:
+    """Return (gateway_ip, subnet_cidr) for a Docker bridge network, or ('127.0.0.1', '')."""
+    try:
+        r = subprocess.run(
+            [
+                "docker", "network", "inspect", "-f",
+                "{{(index .IPAM.Config 0).Gateway}} {{(index .IPAM.Config 0).Subnet}}",
+                network_name,
+            ],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        parts = (r.stdout or "").strip().split()
+        gw = parts[0] if parts else ""
+        subnet = parts[1] if len(parts) >= 2 else ""
+        if re.fullmatch(r"(10|172\.(1[6-9]|2[0-9]|3[0-1]))\.[0-9]{1,3}\.[0-9]{1,3}", gw):
+            if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}/[0-9]{1,2}", subnet):
+                subnet = ""
+            return gw, subnet
+    except Exception:
+        pass
+    return "127.0.0.1", ""
+
+
 def _detect_edge_mode(data_dir: Path) -> str:
-    """Detect active HTTPS edge proxy: 'openship', 'caddy', or 'none'."""
-    if _OPENSHIP_EDGE_SITES.is_dir():
-        try:
-            r = subprocess.run(
-                ["docker", "inspect", "-f", "{{.State.Running}}", "openship-edge"],
-                capture_output=True, text=True, timeout=5, check=False,
-            )
-            if r.returncode == 0 and r.stdout.strip() == "true":
-                return "openship"
-        except Exception:
-            pass
-    if get_deploy_engine(data_dir) == "caddy":
-        try:
-            r = subprocess.run(
-                ["docker", "inspect", "-f", "{{.State.Running}}", "server-caddy"],
-                capture_output=True, text=True, timeout=5, check=False,
-            )
-            if r.returncode == 0 and r.stdout.strip() == "true":
-                return "caddy"
-        except Exception:
-            pass
+    """Detect active HTTPS edge proxy: openship, dokploy, coolify_traefik, coolify_caddy, caddy, or none."""
+    if _OPENSHIP_EDGE_SITES.is_dir() and _container_running("openship-edge"):
+        return "openship"
+    if _DOKPLOY_DYNAMIC_DIR.is_dir() and _container_running("dokploy-traefik"):
+        return "dokploy"
+    if _COOLIFY_DYNAMIC_DIR.is_dir() and _container_running("coolify-proxy"):
+        img = _container_image("coolify-proxy")
+        return "coolify_caddy" if "caddy" in img else "coolify_traefik"
+    if get_deploy_engine(data_dir) == "caddy" and _container_running("server-caddy"):
+        return "caddy"
+    if _container_running("server-caddy"):
+        return "caddy"
     return "none"
+
+
+def _ufw_clear_bridge_rules() -> None:
+    if not shutil.which("ufw"):
+        return
+    try:
+        out = subprocess.run(["ufw", "status", "numbered"], capture_output=True, text=True, timeout=8, check=False)
+        if out.returncode != 0:
+            return
+        nums: list[int] = []
+        for line in out.stdout.splitlines():
+            if _UFW_BRIDGE_COMMENT in line:
+                m = re.match(r"^\[\s*(\d+)\]", line.strip())
+                if m:
+                    nums.append(int(m.group(1)))
+        for num in sorted(nums, reverse=True):
+            subprocess.run(["ufw", "--force", "delete", str(num)], capture_output=True, timeout=8, check=False)
+    except Exception:
+        pass
+
+
+def _ufw_allow_bridge(subnet: str, gw: str) -> None:
+    """Allow ONLY the internal Docker bridge subnet to reach <gw>:19420/tcp when UFW is active."""
+    _ufw_clear_bridge_rules()
+    if not subnet or not gw or gw == "127.0.0.1" or not shutil.which("ufw"):
+        return
+    st = subprocess.run(["ufw", "status"], capture_output=True, text=True, timeout=5, check=False)
+    if "Status: active" not in (st.stdout or ""):
+        return
+    subprocess.run(
+        [
+            "ufw", "allow", "from", subnet, "to", gw,
+            "port", str(SKILLSHARE_UI_PORT), "proto", "tcp",
+            "comment", _UFW_BRIDGE_COMMENT,
+        ],
+        capture_output=True, timeout=8, check=False,
+    )
+
+
+def _ensure_skillshare_config(user: str, user_home: Path) -> None:
+    """Ensure ~/.config/skillshare/config.yaml exists so `skillshare ui` starts cleanly on fresh servers."""
+    cfg = user_home / ".config" / "skillshare" / "config.yaml"
+    if cfg.is_file():
+        return
+    from cli.github import _run_as_user
+
+    _run_as_user(
+        user,
+        user_home,
+        ["skillshare", "init", "--no-copy", "--all-targets", "--no-git", "--no-skill"],
+        capture=True,
+        timeout=30,
+    )
 
 
 def _suggest_skillshare_domains(data_dir: Path, pub_ip: str = "") -> tuple[str, str]:
@@ -276,10 +358,47 @@ def _hash_sha512_via_edge(password: str) -> str:
     return hashed
 
 
+def _hash_traefik_password(password: str) -> str:
+    """Hash Basic Auth password for Traefik (bcrypt via htpasswd, or salted APR1 via openssl)."""
+    if shutil.which("htpasswd"):
+        res = subprocess.run(
+            ["htpasswd", "-niB", "admin"],
+            input=password + "\n",
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        if res.returncode == 0 and ":" in res.stdout:
+            return res.stdout.strip().split(":", 1)[1].strip()
+    res = subprocess.run(
+        ["openssl", "passwd", "-apr1", "-stdin"],
+        input=password + "\n",
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError((res.stderr or res.stdout or "openssl passwd -apr1 failed").strip())
+    hashed = (res.stdout or "").strip().splitlines()[-1].strip()
+    if not hashed.startswith("$apr1$"):
+        raise RuntimeError("Unexpected APR1 password hash output.")
+    return hashed
+
+
+def _hash_caddy_password(password: str, container_name: str = "") -> str:
+    """Hash Basic Auth password with Caddy (inside existing container or ephemeral caddy:2.9-alpine)."""
+    if container_name:
+        cmd = ["docker", "exec", "-i", container_name, "caddy", "hash-password"]
+    else:
+        cmd = ["docker", "run", "--rm", "-i", "caddy:2.9-alpine", "caddy", "hash-password"]
+    res = subprocess.run(cmd, input=password, capture_output=True, text=True, timeout=120, check=False)
+    if res.returncode != 0:
+        raise RuntimeError((res.stderr or res.stdout or "caddy hash-password failed").strip())
+    hashed = (res.stdout or "").strip().splitlines()[-1].strip()
+    if not hashed.startswith("$"):
+        raise RuntimeError("Unexpected Caddy password hash output.")
+    return hashed
+
+
 def _issue_le_cert_via_openship_edge(domain: str, email: str) -> str:
     """Issue a Let's Encrypt cert via openship-edge's built-in certbot on alt-port 49180.
     Automatically retries with <prefix>.<IP>.nip.io if an .sslip.io domain hits LE rate limits.
-    Returns the certified domain name.
     """
     candidates = [domain]
     if domain.endswith(".sslip.io"):
@@ -306,7 +425,7 @@ def _issue_le_cert_via_openship_edge(domain: str, email: str) -> str:
 
 
 def build_openship_skillshare_vhost(domain: str, htpasswd_container_path: str) -> str:
-    """Render a clean OpenResty HTTPS vhost with Basic Auth + ACME renewal passthrough."""
+    """Render an OpenResty HTTPS vhost with Basic Auth + ACME renewal passthrough."""
     return (
         f"# Managed by serverup — password-protected SkillShare Web UI ({domain})\n"
         "server {\n"
@@ -355,8 +474,101 @@ def build_openship_skillshare_vhost(domain: str, htpasswd_container_path: str) -
     )
 
 
+def build_traefik_skillshare_yaml(
+    domain: str,
+    username: str,
+    pw_hash: str,
+    upstream_host: str,
+    *,
+    http_ep: str = "web",
+    https_ep: str = "websecure",
+    cert_resolver: str = "letsencrypt",
+) -> str:
+    """Render a Traefik v3 dynamic file-provider route (Dokploy or Coolify) with Basic Auth + HTTPS."""
+    safe_user = f"{username}:{pw_hash}".replace("'", "''")
+    return (
+        f"# Managed by serverup — password-protected SkillShare Web UI ({domain})\n"
+        "http:\n"
+        "  routers:\n"
+        "    serverup-skillshare-http:\n"
+        f"      rule: \"Host(`{domain}`)\"\n"
+        "      entryPoints:\n"
+        f"        - {http_ep}\n"
+        "      middlewares:\n"
+        "        - serverup-skillshare-redirect\n"
+        "      service: serverup-skillshare-svc\n"
+        "    serverup-skillshare-https:\n"
+        f"      rule: \"Host(`{domain}`)\"\n"
+        "      entryPoints:\n"
+        f"        - {https_ep}\n"
+        "      middlewares:\n"
+        "        - serverup-skillshare-auth\n"
+        "        - serverup-skillshare-strip-auth\n"
+        "      tls:\n"
+        f"        certResolver: {cert_resolver}\n"
+        "      service: serverup-skillshare-svc\n"
+        "  middlewares:\n"
+        "    serverup-skillshare-redirect:\n"
+        "      redirectScheme:\n"
+        "        scheme: https\n"
+        "        permanent: true\n"
+        "    serverup-skillshare-auth:\n"
+        "      basicAuth:\n"
+        "        users:\n"
+        f"          - '{safe_user}'\n"
+        "    serverup-skillshare-strip-auth:\n"
+        "      headers:\n"
+        "        customRequestHeaders:\n"
+        '          Authorization: ""\n'
+        "  services:\n"
+        "    serverup-skillshare-svc:\n"
+        "      loadBalancer:\n"
+        "        servers:\n"
+        f'          - url: "http://{upstream_host}:{SKILLSHARE_UI_PORT}"\n'
+    )
+
+
+def build_caddy_skillshare_snippet(domain: str, username: str, pw_hash: str, upstream_host: str) -> str:
+    """Render a Caddyfile site block with bcrypt Basic Auth and Authorization header stripping."""
+    return (
+        f"# Managed by serverup — password-protected SkillShare Web UI\n"
+        f"{domain} {{\n"
+        "    basic_auth {\n"
+        f"        {username} {pw_hash}\n"
+        "    }\n"
+        f"    reverse_proxy {upstream_host}:{SKILLSHARE_UI_PORT} {{\n"
+        "        header_up -Authorization\n"
+        "    }\n"
+        "}\n"
+    )
+
+
+def _install_openship_renew_timer() -> None:
+    svc = (
+        "[Unit]\nDescription=Renew serverup SkillShare Let's Encrypt cert via openship-edge\n\n"
+        "[Service]\nType=oneshot\n"
+        'ExecStart=/usr/bin/docker exec openship-edge certbot renew --http-01-port 49180 --deploy-hook "openresty -s reload"\n'
+    )
+    tmr = (
+        "[Unit]\nDescription=Daily Let's Encrypt renewal for serverup SkillShare Web UI\n\n"
+        "[Timer]\nOnCalendar=daily\nRandomizedDelaySec=2h\nPersistent=true\n\n"
+        "[Install]\nWantedBy=timers.target\n"
+    )
+    _atomic_write(_RENEW_SVC_PATH, svc, 0o644)
+    _atomic_write(_RENEW_TMR_PATH, tmr, 0o644)
+    subprocess.run(["systemctl", "daemon-reload"], capture_output=True, timeout=10, check=False)
+    subprocess.run(["systemctl", "enable", "--now", "serverup-skillshare-renew.timer"], capture_output=True, timeout=10, check=False)
+
+
+def _remove_openship_renew_timer() -> None:
+    if _RENEW_TMR_PATH.is_file() or _RENEW_SVC_PATH.is_file():
+        subprocess.run(["systemctl", "disable", "--now", "serverup-skillshare-renew.timer"], capture_output=True, timeout=10, check=False)
+        _RENEW_TMR_PATH.unlink(missing_ok=True)
+        _RENEW_SVC_PATH.unlink(missing_ok=True)
+        subprocess.run(["systemctl", "daemon-reload"], capture_output=True, timeout=10, check=False)
+
+
 def _deploy_openship_edge_vhost(domain: str, username: str, password: str, email: str) -> str:
-    """Issue Let's Encrypt cert, write Basic Auth vhost into openship-edge, validate and reload."""
     certified_domain = _issue_le_cert_via_openship_edge(domain, email)
     pw_hash = _hash_sha512_via_edge(password)
 
@@ -364,7 +576,7 @@ def _deploy_openship_edge_vhost(domain: str, username: str, password: str, email
     vhost_host = _OPENSHIP_EDGE_SITES / _OPENSHIP_VHOST_NAME
     htpasswd_in_edge = f"/usr/local/openresty/nginx/conf/sites-enabled/{_OPENSHIP_HTPASSWD_NAME}"
 
-    # OpenResty workers run as nobody -> 0644 required for htpasswd (contains salted SHA-512 hash only)
+    # OpenResty workers run as nobody -> 0644 required for htpasswd (salted SHA-512 hash only)
     _atomic_write(htpasswd_host, f"{username}:{pw_hash}\n", 0o644)
     _atomic_write(vhost_host, build_openship_skillshare_vhost(certified_domain, htpasswd_in_edge), 0o644)
 
@@ -383,19 +595,26 @@ def _deploy_openship_edge_vhost(domain: str, username: str, password: str, email
     )
     if rel.returncode != 0:
         raise RuntimeError((rel.stderr or rel.stdout or "openresty reload failed").strip())
+    _install_openship_renew_timer()
     return certified_domain
 
 
-def _remove_openship_edge_vhost() -> None:
-    vhost_host = _OPENSHIP_EDGE_SITES / _OPENSHIP_VHOST_NAME
-    htpasswd_host = _OPENSHIP_EDGE_SITES / _OPENSHIP_HTPASSWD_NAME
-    removed = False
-    for p in (vhost_host, htpasswd_host):
-        if p.is_file() and not p.is_symlink():
-            p.unlink(missing_ok=True)
-            removed = True
-    if removed:
-        subprocess.run(["docker", "exec", "openship-edge", "openresty", "-s", "reload"], capture_output=True, timeout=15, check=False)
+def _deploy_traefik_route(
+    route_file: Path,
+    domain: str,
+    username: str,
+    password: str,
+    upstream_host: str,
+    *,
+    http_ep: str,
+    https_ep: str,
+) -> str:
+    pw_hash = _hash_traefik_password(password)
+    body = build_traefik_skillshare_yaml(
+        domain, username, pw_hash, upstream_host, http_ep=http_ep, https_ep=https_ep,
+    )
+    _atomic_write(route_file, body, 0o644)
+    return domain
 
 
 def _deploy_caddy_vhost(
@@ -404,28 +623,12 @@ def _deploy_caddy_vhost(
     username: str,
     password: str,
     *,
-    upstream_host: str = "host.docker.internal",
+    upstream_host: str,
     user: str = "",
 ) -> str:
-    res = subprocess.run(
-        ["docker", "exec", "-i", "server-caddy", "caddy", "hash-password"],
-        input=password, capture_output=True, text=True, timeout=20, check=False,
-    )
-    if res.returncode != 0:
-        raise RuntimeError((res.stderr or res.stdout or "caddy hash-password failed").strip())
-    pw_hash = (res.stdout or "").strip().splitlines()[-1].strip()
+    pw_hash = _hash_caddy_password(password, container_name="server-caddy")
     caddy_site = data_dir / "caddy" / "sites" / "skillshare.caddy"
-    body = (
-        f"# Managed by serverup — password-protected SkillShare Web UI\n"
-        f"{domain} {{\n"
-        "    basic_auth {\n"
-        f"        {username} {pw_hash}\n"
-        "    }\n"
-        f"    reverse_proxy {upstream_host}:{SKILLSHARE_UI_PORT} {{\n"
-        "        header_up -Authorization\n"
-        "    }\n"
-        "}\n"
-    )
+    body = build_caddy_skillshare_snippet(domain, username, pw_hash, upstream_host)
     _atomic_write(caddy_site, body, 0o644, user=user)
     subprocess.run(
         ["docker", "exec", "server-caddy", "caddy", "reload", "--config", "/etc/caddy/serverup/Caddyfile"],
@@ -434,14 +637,76 @@ def _deploy_caddy_vhost(
     return domain
 
 
-def _remove_caddy_vhost(data_dir: Path) -> None:
+def _deploy_coolify_caddy_vhost(domain: str, username: str, password: str, *, upstream_host: str) -> str:
+    pw_hash = _hash_caddy_password(password, container_name="coolify-proxy")
+    body = build_caddy_skillshare_snippet(domain, username, pw_hash, upstream_host)
+    _atomic_write(_COOLIFY_CADDY_FILE, body, 0o644)
+    return domain
+
+
+def _deploy_standalone_caddy(data_dir: Path, domain: str, username: str, password: str, email: str, user: str = "") -> str:
+    """Start a lightweight host-network Caddy container strictly for SkillShare HTTPS on servers with no platform."""
+    pw_hash = _hash_caddy_password(password)
+    ss_dir = data_dir / "skillshare-proxy"
+    if ss_dir.is_symlink():
+        raise RuntimeError(f"Refusing symlinked directory: {ss_dir}")
+    ss_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _chown_user(ss_dir, user)
+    caddyfile = ss_dir / "Caddyfile"
+    body = f"{{\n    email {email}\n}}\n\n" + build_caddy_skillshare_snippet(domain, username, pw_hash, "127.0.0.1")
+    _atomic_write(caddyfile, body, 0o644, user=user)
+
+    subprocess.run(["docker", "rm", "-f", _STANDALONE_CADDY_NAME], capture_output=True, timeout=15, check=False)
+    res = subprocess.run(
+        [
+            "docker", "run", "-d",
+            "--name", _STANDALONE_CADDY_NAME,
+            "--restart", "unless-stopped",
+            "--network", "host",
+            "--label", "com.serverup.managed=true",
+            "--label", "com.serverup.tool=skillshare-proxy",
+            "-v", f"{caddyfile}:/etc/caddy/Caddyfile:ro",
+            "-v", "serverup-skillshare-caddy-data:/data",
+            "-v", "serverup-skillshare-caddy-config:/config",
+            "caddy:2.9-alpine",
+        ],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError((res.stderr or res.stdout or "Failed to start standalone Caddy").strip())
+    return domain
+
+
+def teardown_skillshare_proxy(data_dir: Path) -> None:
+    """Remove all serverup-managed SkillShare proxy configs, standalone container, UFW bridge rules & renew timer."""
+    removed_openship = False
+    for p in (_OPENSHIP_EDGE_SITES / _OPENSHIP_VHOST_NAME, _OPENSHIP_EDGE_SITES / _OPENSHIP_HTPASSWD_NAME):
+        if p.is_file() and not p.is_symlink():
+            p.unlink(missing_ok=True)
+            removed_openship = True
+    if removed_openship and _container_running("openship-edge"):
+        subprocess.run(["docker", "exec", "openship-edge", "openresty", "-s", "reload"], capture_output=True, timeout=15, check=False)
+    _remove_openship_renew_timer()
+
+    for route_p in (_DOKPLOY_ROUTE_FILE, _COOLIFY_TRAEFIK_FILE, _COOLIFY_CADDY_FILE):
+        if route_p.is_file() and not route_p.is_symlink():
+            route_p.unlink(missing_ok=True)
+
     caddy_site = data_dir / "caddy" / "sites" / "skillshare.caddy"
     if caddy_site.is_file() and not caddy_site.is_symlink():
         caddy_site.unlink(missing_ok=True)
-        subprocess.run(
-            ["docker", "exec", "server-caddy", "caddy", "reload", "--config", "/etc/caddy/serverup/Caddyfile"],
-            capture_output=True, timeout=15, check=False,
-        )
+        if _container_running("server-caddy"):
+            subprocess.run(
+                ["docker", "exec", "server-caddy", "caddy", "reload", "--config", "/etc/caddy/serverup/Caddyfile"],
+                capture_output=True, timeout=15, check=False,
+            )
+
+    if shutil.which("docker") and _container_running(_STANDALONE_CADDY_NAME):
+        subprocess.run(["docker", "rm", "-f", _STANDALONE_CADDY_NAME], capture_output=True, timeout=15, check=False)
+    elif shutil.which("docker"):
+        subprocess.run(["docker", "rm", "-f", _STANDALONE_CADDY_NAME], capture_output=True, timeout=10, check=False)
+
+    _ufw_clear_bridge_rules()
 
 
 def _run_agents_sh(repo_root: Path, args: list[str], env: dict[str, str] | None = None) -> None:
@@ -453,8 +718,31 @@ def _run_agents_sh(repo_root: Path, args: list[str], env: dict[str, str] | None 
         raise RuntimeError((res.stderr or res.stdout or f"Exit code {res.returncode}").strip())
 
 
+def _apply_harden_fw(repo_root: Path, data_dir: Path, user: str) -> None:
+    env = dict(
+        os.environ,
+        SERVERUP_DATA_DIR=str(data_dir),
+        SERVER_ENV_FILE=str(data_dir / ".env"),
+        SERVERUP_USER=user,
+        SERVERUP_SKIP_UPGRADE="1",
+    )
+    subprocess.run(["bash", str(repo_root / "system/harden.sh")], cwd=str(repo_root), capture_output=True, env=env, check=False)
+
+
+def _proxy_label(proxy_mode: str) -> str:
+    return {
+        "openship": "Openship",
+        "dokploy": "Dokploy (Traefik)",
+        "coolify_traefik": "Coolify (Traefik)",
+        "coolify_caddy": "Coolify (Caddy)",
+        "caddy": "Caddy",
+        "standalone_caddy": "Caddy (standalone)",
+        "local": "SSH / Tailscale",
+    }.get(proxy_mode, proxy_mode)
+
+
 def enable_skillshare_web_ui(repo_root: Path, data_dir: Path, *, rotate_password_only: bool = False) -> bool:
-    """Enable password-protected HTTPS subdomain for SkillShare Web UI (Openship edge or Caddy)."""
+    """Enable SkillShare Web UI on any server: Openship, Dokploy, Coolify, Caddy, standalone HTTPS, or private local."""
     if os.geteuid() != 0:
         ui.err(t("need_root"))
         return False
@@ -464,18 +752,63 @@ def enable_skillshare_web_ui(repo_root: Path, data_dir: Path, *, rotate_password
         ui.err(t("ai_no_user"))
         return False
 
-    edge_mode = _detect_edge_mode(data_dir)
-    if edge_mode == "none":
-        ui.warn(t("ss_ui_no_edge"))
-        return False
-
-    # Ensure skillshare CLI is installed
     has_ss = bool(shutil.which("skillshare") or (user_home / ".local/bin/skillshare").is_file())
     if not has_ss:
         with ui.Spinner(t("ai_installing_tool", name="SkillShare")):
             _run_agents_sh(repo_root, ["install", user, "skillshare"])
 
     cur_creds = load_skillshare_ui_credentials(data_dir)
+    edge_mode = _detect_edge_mode(data_dir)
+    target_mode = edge_mode
+
+    # When no hosting platform owns :80/:443, offer standalone HTTPS (if Docker + ports free) or private local mode
+    if edge_mode == "none":
+        if rotate_password_only and cur_creds.get("SKILLSHARE_UI_PROXY") == "standalone_caddy":
+            target_mode = "standalone_caddy"
+        else:
+            has_docker = bool(shutil.which("docker"))
+            busy = check_ports_free([80, 443]) if has_docker else []
+            # Ignore our own standalone container if already running
+            if _container_running(_STANDALONE_CADDY_NAME):
+                busy = []
+            opts: list[tuple[str, str, str]] = []
+            if has_docker and not busy:
+                opts.append(("standalone_caddy", ui.ico("web", t("ss_mode_https")), t("ss_mode_https_hint")))
+            opts.append(("local", ui.ico("lock", t("ss_mode_local")), t("ss_mode_local_hint")))
+            if not has_docker:
+                ui.dim(t("ss_ui_no_docker_hint"))
+            elif busy:
+                desc = ", ".join(f":{p} ({proc})" for p, proc in busy)
+                ui.dim(t("ss_ui_ports_busy_hint", ports=desc))
+            target_mode = ui.select(t("ss_mode_prompt"), opts, default=0) or "local"
+
+    if target_mode == "local":
+        teardown_skillshare_proxy(data_dir)
+        svc_env = dict(os.environ, SKILLSHARE_UI_HOST="127.0.0.1", SKILLSHARE_UI_ORIGIN="")
+        with ui.Spinner(t("ss_ui_starting_svc")):
+            _ensure_skillshare_config(user, user_home)
+            _run_agents_sh(repo_root, ["service", user, "skillshare-ui", "enable"], env=svc_env)
+            if not _wait_for_port(SKILLSHARE_UI_PORT, host="127.0.0.1", timeout_sec=12.0):
+                tail = subprocess.run(
+                    ["journalctl", "-u", "serverup-agent-skillshare-ui.service", "-n", "6", "--no-pager"],
+                    capture_output=True, text=True, timeout=5, check=False,
+                )
+                raise RuntimeError((tail.stdout or tail.stderr or "SkillShare Web UI failed to start").strip())
+        save_skillshare_ui_credentials(data_dir, domain="", username="", password="", proxy_mode="local", user=user)
+        st = load_server_state(data_dir)
+        ai_tools = set(st.get("ai_tools", []))
+        ai_tools.add("skillshare")
+        st["ai_tools"] = sorted(ai_tools)
+        st["skillshare_ui_enabled"] = True
+        st["skillshare_ui_public"] = False
+        st.pop("skillshare_ui_domain", None)
+        save_server_state(data_dir, st, user=user)
+        _apply_harden_fw(repo_root, data_dir, user)
+        ui.ok(t("ss_ui_local_ready"))
+        lines = skillshare_ui_access_lines(data_dir)
+        ui.note_box(t("card_skillshare_heading"), [*lines[1:], "", f"  {t('ss_ui_saved_hint')}"])
+        return True
+
     if rotate_password_only and cur_creds.get("SKILLSHARE_UI_DOMAIN"):
         domain = cur_creds["SKILLSHARE_UI_DOMAIN"]
     else:
@@ -485,14 +818,38 @@ def enable_skillshare_web_ui(repo_root: Path, data_dir: Path, *, rotate_password
     password = secrets.token_urlsafe(14)
     email = read_env(data_dir / ".env").get("ACME_EMAIL", "").strip() or f"admin@{domain}"
 
-    bind_host = "127.0.0.1" if edge_mode == "openship" else _detect_caddy_bridge_gw()
+    bind_host = "127.0.0.1"
+    bridge_subnet = ""
+    if target_mode == "caddy":
+        bind_host, bridge_subnet = _detect_docker_bridge("edge-proxy")
+    elif target_mode == "dokploy":
+        bind_host, bridge_subnet = _detect_docker_bridge("dokploy-network")
+    elif target_mode in ("coolify_traefik", "coolify_caddy"):
+        bind_host, bridge_subnet = _detect_docker_bridge("coolify")
+
     with ui.Spinner(t("ss_ui_starting_ssl", domain=domain)):
-        if edge_mode == "openship":
+        if target_mode == "openship":
             certified_domain = _deploy_openship_edge_vhost(domain, username, password, email)
-        else:
+        elif target_mode == "dokploy":
+            certified_domain = _deploy_traefik_route(
+                _DOKPLOY_ROUTE_FILE, domain, username, password, bind_host, http_ep="web", https_ep="websecure",
+            )
+            _ufw_allow_bridge(bridge_subnet, bind_host)
+        elif target_mode == "coolify_traefik":
+            certified_domain = _deploy_traefik_route(
+                _COOLIFY_TRAEFIK_FILE, domain, username, password, bind_host, http_ep="http", https_ep="https",
+            )
+            _ufw_allow_bridge(bridge_subnet, bind_host)
+        elif target_mode == "coolify_caddy":
+            certified_domain = _deploy_coolify_caddy_vhost(domain, username, password, upstream_host=bind_host)
+            _ufw_allow_bridge(bridge_subnet, bind_host)
+        elif target_mode == "caddy":
             certified_domain = _deploy_caddy_vhost(
                 data_dir, domain, username, password, upstream_host=bind_host, user=user,
             )
+            _ufw_allow_bridge(bridge_subnet, bind_host)
+        else:  # standalone_caddy
+            certified_domain = _deploy_standalone_caddy(data_dir, domain, username, password, email, user=user)
 
     svc_env = dict(
         os.environ,
@@ -510,7 +867,7 @@ def enable_skillshare_web_ui(repo_root: Path, data_dir: Path, *, rotate_password
             raise RuntimeError((tail.stdout or tail.stderr or "SkillShare Web UI failed to start").strip())
 
     save_skillshare_ui_credentials(
-        data_dir, domain=certified_domain, username=username, password=password, proxy_mode=edge_mode, user=user,
+        data_dir, domain=certified_domain, username=username, password=password, proxy_mode=target_mode, user=user,
     )
     st = load_server_state(data_dir)
     ai_tools = set(st.get("ai_tools", []))
@@ -518,13 +875,17 @@ def enable_skillshare_web_ui(repo_root: Path, data_dir: Path, *, rotate_password
     st["ai_tools"] = sorted(ai_tools)
     st["skillshare_ui_domain"] = certified_domain
     st["skillshare_ui_enabled"] = True
+    st["skillshare_ui_public"] = (target_mode == "standalone_caddy")
     save_server_state(data_dir, st, user=user)
+    if target_mode == "standalone_caddy":
+        _apply_harden_fw(repo_root, data_dir, user)
 
     ui.ok(t("ss_ui_ready"))
     ui.note_box(t("card_skillshare_heading"), [
         f"  https://{certified_domain}",
         f"  {t('card_login')}:   {username}",
         f"  {t('card_password')}:  {password}",
+        f"  {t('ss_ui_proxy_label')}:  {_proxy_label(target_mode)}",
         "",
         f"  {t('ss_ui_saved_hint')}",
     ])
@@ -536,19 +897,23 @@ def disable_skillshare_web_ui(repo_root: Path, data_dir: Path) -> None:
         ui.err(t("need_root"))
         return
     user = get_server_user(data_dir)
+    st_before = load_server_state(data_dir)
+    was_public = bool(st_before.get("skillshare_ui_public"))
     with ui.Spinner(t("ss_ui_stopping")):
         if user:
             try:
                 _run_agents_sh(repo_root, ["service", user, "skillshare-ui", "disable"])
             except Exception:
                 pass
-        _remove_openship_edge_vhost()
-        _remove_caddy_vhost(data_dir)
+        teardown_skillshare_proxy(data_dir)
         clear_skillshare_ui_credentials(data_dir)
         st = load_server_state(data_dir)
         st["skillshare_ui_enabled"] = False
+        st["skillshare_ui_public"] = False
         st.pop("skillshare_ui_domain", None)
         save_server_state(data_dir, st, user=user)
+        if was_public and user:
+            _apply_harden_fw(repo_root, data_dir, user)
     ui.ok(t("ss_ui_disabled"))
 
 
@@ -571,6 +936,8 @@ def _resolve_skills_repo_dir(data_dir: Path, user_home: Path, repo_spec: str = "
 
 def connect_skills_repo(repo_root: Path, data_dir: Path) -> bool:
     """Connect any GitHub skills/rules repo (plain skills repo OR full repo with install.sh)."""
+    from cli.github import _get_gh_account, _resolve_actor, _run_as_user, setup_github_full
+
     actor = _resolve_actor(data_dir)
     if not actor:
         ui.err(t("ai_no_user"))
@@ -591,7 +958,6 @@ def connect_skills_repo(repo_root: Path, data_dir: Path) -> bool:
         validator=lambda v: None if is_valid_repo_spec(v) else t("ai_repo_err"),
     )
 
-    # Ensure skillshare is installed
     if os.geteuid() == 0 and not (shutil.which("skillshare") or (user_home / ".local/bin/skillshare").is_file()):
         with ui.Spinner(t("ai_installing_tool", name="SkillShare")):
             _run_agents_sh(repo_root, ["install", user, "skillshare"])
@@ -659,6 +1025,8 @@ def connect_skills_repo(repo_root: Path, data_dir: Path) -> bool:
 
 def sync_skills_and_rules(data_dir: Path) -> None:
     """Pull connected skills/rules repo (if any), run skillshare sync --all & update-rules."""
+    from cli.github import _resolve_actor, _run_as_user
+
     actor = _resolve_actor(data_dir)
     if not actor:
         ui.err(t("ai_no_user"))
@@ -682,35 +1050,43 @@ def sync_skills_and_rules(data_dir: Path) -> None:
 
 
 def action_skillshare_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
-    """Interactive SkillShare hub: password-protected HTTPS Web UI + skills/rules repo sync."""
+    """Interactive SkillShare hub: universal HTTPS/private Web UI + skills/rules repo sync."""
+    from cli.github import _resolve_actor, _run_as_user
+
     d_dir = data_dir or resolve_data_dir(repo_root)
     while True:
         st = load_server_state(d_dir)
         creds = load_skillshare_ui_credentials(d_dir)
         ui_dom = creds.get("SKILLSHARE_UI_DOMAIN", "").strip()
-        ui_on = bool(ui_dom) and _is_ui_service_active()
+        proxy_mode = creds.get("SKILLSHARE_UI_PROXY", "").strip()
+        ui_configured = bool(ui_dom) or proxy_mode == "local"
+        ui_on = ui_configured and _is_ui_service_active()
         repo = str(st.get("skills_repo") or "").strip()
         actor = _resolve_actor(d_dir)
 
-        if ui_dom or repo:
+        if ui_configured or repo:
             card_lines: list[str] = []
             if ui_dom:
-                card_lines.append(f"{ui.icon('web')}  https://{ui_dom}  ({'ON' if ui_on else 'OFF'})")
+                card_lines.append(f"{ui.icon('web')}  https://{ui_dom}  ({_proxy_label(proxy_mode)} · {'ON' if ui_on else 'OFF'})")
+            elif proxy_mode == "local":
+                card_lines.append(f"{ui.icon('lock')}  {t('ss_ui_local_mode')}  ({'ON' if ui_on else 'OFF'})")
             if repo:
                 card_lines.append(f"{ui.icon('github')}  {repo}")
             card_lines.append(f"{ui.icon('status')}  https://github.com/runkids/skillshare")
             ui.note_box(t("ss_menu_title"), card_lines)
 
+        badge = ui_dom or (t("ss_ui_local_mode") if proxy_mode == "local" else "")
         opts: list[tuple[str, str]] = [
             (
                 "web_enable",
-                f"{'●' if ui_on else '○'} {ui.ico('web', t('ss_act_web_on') if not ui_dom else t('ss_act_web_domain'))}"
-                + (f" · {ui_dom}" if ui_dom else ""),
+                f"{'●' if ui_on else '○'} {ui.ico('web', t('ss_act_web_on') if not ui_configured else t('ss_act_web_domain'))}"
+                + (f" · {badge}" if badge else ""),
             ),
         ]
-        if ui_dom:
+        if ui_configured:
             opts.append(("web_creds", ui.ico("key", t("ss_act_web_creds"))))
-            opts.append(("web_reset_pw", ui.ico("lock", t("ss_act_web_reset_pw"))))
+            if ui_dom:
+                opts.append(("web_reset_pw", ui.ico("lock", t("ss_act_web_reset_pw"))))
             opts.append(("web_disable", ui.ico("remove", t("ss_act_web_off"))))
 
         opts.append((

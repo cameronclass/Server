@@ -474,6 +474,10 @@ def switch_engine(
     old_state_raw = state_path.read_text(encoding="utf-8") if state_path.is_file() else None
 
     stop_engine_runtime(repo_root, data_dir, old_engine)
+    if new_engine != "none":
+        # Stop standalone SkillShare Caddy proxy if active so ports 80/443 are free for the new platform
+        from cli.skillshare import teardown_skillshare_proxy
+        teardown_skillshare_proxy(data_dir)
 
     try:
         busy = check_ports_free(_required_ports_for_engine(new_engine))

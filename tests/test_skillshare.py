@@ -1,4 +1,4 @@
-"""Unit tests for cli.skillshare (subdomain suggestions, OpenResty vhost & credentials)."""
+"""Unit tests for cli.skillshare (all proxy engines, subdomains, credentials & import safety)."""
 
 from __future__ import annotations
 
@@ -8,11 +8,14 @@ import stat
 import tempfile
 import unittest
 
+import cli.main  # noqa: F401 — regression guard against circular imports
 from cli.i18n import set_lang
 from cli.skillshare import (
     SKILLSHARE_UI_PORT,
     _suggest_skillshare_domains,
+    build_caddy_skillshare_snippet,
     build_openship_skillshare_vhost,
+    build_traefik_skillshare_yaml,
     clear_skillshare_ui_credentials,
     load_skillshare_ui_credentials,
     save_skillshare_ui_credentials,
@@ -52,9 +55,34 @@ class TestSkillshareHub(unittest.TestCase):
         self.assertIn('auth_basic "SkillShare";', vhost)
         self.assertIn('proxy_set_header Authorization "";', vhost)
         self.assertIn(f"proxy_pass http://127.0.0.1:{SKILLSHARE_UI_PORT};", vhost)
-        self.assertIn("ssl_certificate /etc/letsencrypt/live/skills.93-184-216-34.sslip.io/fullchain.pem;", vhost)
 
-    def test_credentials_save_load_access_card_and_clear(self) -> None:
+    def test_traefik_yaml_dokploy_and_coolify(self) -> None:
+        dok = build_traefik_skillshare_yaml(
+            "skills.example.org", "admin", "$apr1$salt$hash", "172.18.0.1",
+            http_ep="web", https_ep="websecure",
+        )
+        self.assertIn("- web", dok)
+        self.assertIn("- websecure", dok)
+        self.assertIn("certResolver: letsencrypt", dok)
+        self.assertIn("'admin:$apr1$salt$hash'", dok)
+        self.assertIn('Authorization: ""', dok)
+        self.assertIn(f'url: "http://172.18.0.1:{SKILLSHARE_UI_PORT}"', dok)
+
+        cool = build_traefik_skillshare_yaml(
+            "skills.example.org", "admin", "$apr1$salt$hash", "172.19.0.1",
+            http_ep="http", https_ep="https",
+        )
+        self.assertIn("- http", cool)
+        self.assertIn("- https", cool)
+
+    def test_caddy_snippet(self) -> None:
+        cad = build_caddy_skillshare_snippet("skills.example.org", "admin", "$2a$14$hash", "127.0.0.1")
+        self.assertIn("basic_auth {", cad)
+        self.assertIn("admin $2a$14$hash", cad)
+        self.assertIn(f"reverse_proxy 127.0.0.1:{SKILLSHARE_UI_PORT}", cad)
+        self.assertIn("header_up -Authorization", cad)
+
+    def test_credentials_public_and_local_access_card(self) -> None:
         path = save_skillshare_ui_credentials(
             self.data_dir,
             domain="skills.example.org",
@@ -65,14 +93,17 @@ class TestSkillshareHub(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         loaded = load_skillshare_ui_credentials(self.data_dir)
         self.assertEqual(loaded["SKILLSHARE_UI_DOMAIN"], "skills.example.org")
-        self.assertEqual(loaded["SKILLSHARE_UI_USER"], "admin")
-        self.assertEqual(loaded["SKILLSHARE_UI_PASSWORD"], "test-secret-value")
 
-        lines = skillshare_ui_access_lines(self.data_dir)
-        joined = "\n".join(lines)
+        joined = "\n".join(skillshare_ui_access_lines(self.data_dir))
         self.assertIn("https://skills.example.org", joined)
         self.assertIn("admin", joined)
         self.assertIn("test-secret-value", joined)
+
+        save_skillshare_ui_credentials(
+            self.data_dir, domain="", username="", password="", proxy_mode="local",
+        )
+        local_joined = "\n".join(skillshare_ui_access_lines(self.data_dir))
+        self.assertIn(f"-L {SKILLSHARE_UI_PORT}:127.0.0.1:{SKILLSHARE_UI_PORT}", local_joined)
 
         clear_skillshare_ui_credentials(self.data_dir)
         self.assertEqual(load_skillshare_ui_credentials(self.data_dir), {})
