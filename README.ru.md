@@ -93,7 +93,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 
 - Ставит Node.js 22 LTS, `uv`, GitHub CLI (`gh`), `jq` и `ripgrep`.
 - Автоматически ограничивает память через `systemd` и `earlyoom`, оставляя ~500 МБ системе и SSH.
-- По желанию ставит чистый терминал `zsh` + `Starship` (~15 МБ) с проверкой шрифта и опциональным Паспортом сервера при входе по SSH.
+- По желанию ставит чистый терминал `zsh` + `Starship` + [lazyssh](https://github.com/Adembc/lazyssh) (интерактивное меню входа на серверы без ввода команд) с проверкой шрифта и опциональным Паспортом сервера при входе по SSH.
 
 ---
 

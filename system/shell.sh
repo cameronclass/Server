@@ -143,6 +143,34 @@ if ! command -v starship >/dev/null 2>&1; then
   trap - EXIT
 fi
 
+if ! command -v lazyssh >/dev/null 2>&1; then
+  lssh_arch=""
+  case "$(uname -m)" in
+    x86_64|amd64)  lssh_arch="x86_64" ;;
+    aarch64|arm64) lssh_arch="arm64" ;;
+  esac
+  if [ -n "$lssh_arch" ]; then
+    lssh_tmp=$(mktemp -d)
+    (
+      set -e
+      tag=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 8 --max-time 15 \
+        https://api.github.com/repos/Adembc/lazyssh/releases/latest 2>/dev/null \
+        | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
+      tag="${tag:-v0.3.0}"
+      asset="lazyssh_Linux_${lssh_arch}.tar.gz"
+      base="https://github.com/Adembc/lazyssh/releases/download/${tag}"
+      curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 "${base}/${asset}" -o "${lssh_tmp}/${asset}"
+      curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 20 "${base}/checksums.txt" -o "${lssh_tmp}/checksums.txt"
+      expected=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) {print $1; exit}' "${lssh_tmp}/checksums.txt")
+      actual=$(sha256sum "${lssh_tmp}/${asset}" | awk '{print $1}')
+      [ -n "$expected" ] && [ "$expected" = "$actual" ]
+      tar -xzf "${lssh_tmp}/${asset}" -C "$lssh_tmp" lazyssh
+      install -m 0755 "${lssh_tmp}/lazyssh" /usr/local/bin/lazyssh
+    ) >/dev/null 2>&1 || true
+    rm -rf "$lssh_tmp"
+  fi
+fi
+
 ensure_user_dir "${USER_HOME}/.config"
 ensure_user_dir "${USER_HOME}/.cache"
 ensure_user_dir "${USER_HOME}/.cache/zsh"

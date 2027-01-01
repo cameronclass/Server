@@ -93,7 +93,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 
 - Installs Node.js 22 LTS, `uv`, GitHub CLI (`gh`), `jq`, and `ripgrep`.
 - Scales `systemd` user-slice limits + `earlyoom` to your exact VPS RAM (keeping ~500 MB free for OS & SSH).
-- Optional minimal terminal: `zsh` + `Starship` + autosuggestions + syntax highlighting (~15 MB), live Nerd Font check, and optional Server Passport MOTD.
+- Optional minimal terminal: `zsh` + `Starship` + autosuggestions + syntax highlighting + [lazyssh](https://github.com/Adembc/lazyssh) (interactive SSH picker), live Nerd Font check, and optional Server Passport MOTD.
 
 ---
 

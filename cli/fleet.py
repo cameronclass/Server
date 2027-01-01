@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import socket
 import subprocess
+import sys
+import tarfile
 import tempfile
+import urllib.request
 
 try:
     import pwd
@@ -39,8 +45,11 @@ from cli.state import (
     save_server_state,
 )
 
+FLEET_HOSTS_BEGIN = "# BEGIN serverup-fleet-hosts"
+FLEET_HOSTS_END = "# END serverup-fleet-hosts"
 FLEET_KEYS_BEGIN = "# BEGIN serverup-fleet-keys"
 FLEET_KEYS_END = "# END serverup-fleet-keys"
+_LAZYSSH_FALLBACK_TAG = "v0.3.0"
 
 _SAFE_GITIGNORE = """# Never commit private SSH keys, secrets, or local backups
 id_*
@@ -223,8 +232,78 @@ def remove_server_from_conf(text: str, alias: str) -> str:
     return _render_servers_conf(header, kept)
 
 
+def install_lazyssh() -> bool:
+    """Download SHA-256 verified Adembc/lazyssh binary to /usr/local/bin/lazyssh (Linux x86_64/arm64)."""
+    if shutil.which("lazyssh"):
+        return True
+    if os.geteuid() != 0 or not sys.platform.startswith("linux"):
+        return False
+    mach = platform.machine().lower()
+    arch = "x86_64" if mach in ("x86_64", "amd64") else ("arm64" if mach in ("aarch64", "arm64") else "")
+    if not arch:
+        return False
+
+    tag = _LAZYSSH_FALLBACK_TAG
+    try:
+        req = urllib.request.Request(
+            "https://api.github.com/repos/Adembc/lazyssh/releases/latest",
+            headers={"User-Agent": "serverup"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            meta = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+            cand = str(meta.get("tag_name") or "").strip()
+            if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", cand):
+                tag = cand
+    except Exception:
+        pass
+
+    asset = f"lazyssh_Linux_{arch}.tar.gz"
+    base = f"https://github.com/Adembc/lazyssh/releases/download/{tag}"
+    with tempfile.TemporaryDirectory(prefix="serverup-lazyssh-") as tmp:
+        tmp_dir = Path(tmp)
+        tar_path = tmp_dir / asset
+        sum_path = tmp_dir / "checksums.txt"
+        for url, dest in ((f"{base}/{asset}", tar_path), (f"{base}/checksums.txt", sum_path)):
+            req = urllib.request.Request(url, headers={"User-Agent": "serverup"})
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                dest.write_bytes(resp.read(32 * 1024 * 1024))
+
+        expected = ""
+        for line in sum_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].lstrip("*") == asset:
+                expected = parts[0].lower()
+                break
+        actual = hashlib.sha256(tar_path.read_bytes()).hexdigest().lower()
+        if not expected or actual != expected:
+            raise RuntimeError("lazyssh SHA-256 verification failed.")
+
+        with tarfile.open(tar_path, "r:gz") as tf:
+            member = next((m for m in tf.getmembers() if m.isfile() and Path(m.name).name == "lazyssh"), None)
+            if member is None:
+                raise RuntimeError("lazyssh binary missing from archive.")
+            src_fp = tf.extractfile(member)
+            if src_fp is None:
+                raise RuntimeError("Could not extract lazyssh binary.")
+            raw_bin = src_fp.read()
+
+        dst = Path("/usr/local/bin/lazyssh")
+        fd, staging = tempfile.mkstemp(prefix=".lazyssh.", dir="/usr/local/bin")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw_bin)
+            os.chmod(staging, 0o755)
+            os.replace(staging, dst)
+        except Exception:
+            Path(staging).unlink(missing_ok=True)
+            raise
+    return True
+
+
 def sync_ssh_config_and_servers(user_home: Path, servers_conf_src: Path, user: str = "") -> list[dict[str, str]]:
-    """Install servers.conf into ~/.ssh/servers.conf (0600) and prepend Include in ~/.ssh/config."""
+    """Sync servers.conf into ~/.ssh/servers.conf AND a fenced block in ~/.ssh/config
+    so BOTH OpenSSH (`ssh <name>`) and `lazyssh` display all fleet servers immediately.
+    """
     ssh_dir = user_home / ".ssh"
     if ssh_dir.is_symlink():
         raise RuntimeError(f"Refusing symlinked ~/.ssh directory: {ssh_dir}")
@@ -236,23 +315,61 @@ def sync_ssh_config_and_servers(user_home: Path, servers_conf_src: Path, user: s
     dst_conf = ssh_dir / "servers.conf"
     _atomic_write(dst_conf, src_text, 0o600, user=user)
 
+    entries = parse_servers_conf(src_text)
+    _, blocks = _split_servers_conf_blocks(src_text)
+    fenced_lines: list[str] = []
+    if blocks:
+        fenced_lines.append(FLEET_HOSTS_BEGIN)
+        for idx, (_, blk) in enumerate(blocks):
+            if idx > 0:
+                fenced_lines.append("")
+            fenced_lines.extend(blk)
+        fenced_lines.append(FLEET_HOSTS_END)
+
     ssh_cfg = ssh_dir / "config"
     if ssh_cfg.is_symlink():
         raise RuntimeError(f"Refusing symlinked SSH config: {ssh_cfg}")
-    include_line = "Include ~/.ssh/servers.conf"
-    if not ssh_cfg.is_file():
-        cfg_body = f"# Shared server inventory (synced by serverup fleet)\n{include_line}\n"
-        _atomic_write(ssh_cfg, cfg_body, 0o600, user=user)
-    else:
-        existing = ssh_cfg.read_text(encoding="utf-8", errors="replace")
-        if not re.search(r"^[ \t]*Include[ \t]+.*servers\.conf([ \t]|$)", existing, re.MULTILINE):
-            stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup = ssh_dir / f"config.bak.{stamp}"
-            _atomic_write(backup, existing, 0o600, user=user)
-            new_cfg = f"# Shared server inventory (synced by serverup fleet)\n{include_line}\n\n{existing}"
-            _atomic_write(ssh_cfg, new_cfg, 0o600, user=user)
 
-    return parse_servers_conf(src_text)
+    existing = ssh_cfg.read_text(encoding="utf-8", errors="replace") if ssh_cfg.is_file() else ""
+    had_block = FLEET_HOSTS_BEGIN in existing
+
+    # Preserve every line outside our fenced block; drop old redundant Include servers.conf line
+    kept_lines: list[str] = []
+    in_block = False
+    for raw in existing.splitlines():
+        s = raw.strip()
+        if s == FLEET_HOSTS_BEGIN:
+            in_block = True
+            continue
+        if in_block and s == FLEET_HOSTS_END:
+            in_block = False
+            continue
+        if in_block:
+            continue
+        if re.match(r"^Include\s+.*servers\.conf(\s|$)", s):
+            continue
+        if s.startswith("# Shared server inventory (synced"):
+            continue
+        kept_lines.append(raw)
+
+    while kept_lines and not kept_lines[0].strip():
+        kept_lines.pop(0)
+
+    out_lines: list[str] = []
+    if fenced_lines:
+        out_lines.extend(fenced_lines)
+        if kept_lines:
+            out_lines.append("")
+    out_lines.extend(kept_lines)
+    new_cfg = ("\n".join(out_lines).rstrip() + "\n") if out_lines else ""
+
+    if ssh_cfg.is_file() and not had_block and new_cfg != existing:
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup = ssh_dir / f"config.bak.{stamp}"
+        _atomic_write(backup, existing, 0o600, user=user)
+
+    _atomic_write(ssh_cfg, new_cfg, 0o600, user=user)
+    return entries
 
 
 def _normalize_pubkey(raw_line: str, fallback_comment: str = "") -> tuple[str, str] | None:
@@ -628,6 +745,12 @@ def register_this_server(repo_root: Path, data_dir: Path, *, force_rename: bool 
     timer_ok = False
     if os.geteuid() == 0:
         timer_ok = enable_fleet_sync_timer(repo_root, data_dir)
+        if not shutil.which("lazyssh"):
+            try:
+                with ui.Spinner(t("fl_installing_lazyssh")):
+                    install_lazyssh()
+            except Exception:
+                pass
 
     ui.ok(t("fl_registered", alias=alias, servers=srv_cnt, keys=key_cnt))
     if timer_ok:
@@ -635,6 +758,8 @@ def register_this_server(repo_root: Path, data_dir: Path, *, force_rename: bool 
 
     entries = parse_servers_conf(new_conf)
     preview = [f"  ssh {e['alias']}  ({e['user']}@{e['hostname']})" for e in entries[:12]]
+    if shutil.which("lazyssh"):
+        preview.extend(["", f"  {t('fl_lazyssh_tip')}"])
     if preview:
         ui.note_box(t("fl_ready_title"), preview)
     return True
@@ -734,9 +859,10 @@ def action_fleet_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None)
                 f"{ui.icon('key')}  {t('fl_card_counts', servers=srv_cnt, keys=key_cnt)}",
             ])
 
-        opts: list[tuple[str, str]] = [
-            ("register", f"{'●' if alias else '○'} {ui.ico('server', t('fl_act_register'))}" + (f" · {alias}" if alias else "")),
-        ]
+        opts: list[tuple[str, str]] = []
+        if repo and srv_cnt > 0:
+            opts.append(("lazyssh", ui.ico("terminal", t("fl_act_lazyssh"))))
+        opts.append(("register", f"{'●' if alias else '○'} {ui.ico('server', t('fl_act_register'))}" + (f" · {alias}" if alias else "")))
         if repo:
             if alias:
                 opts.append(("rename", ui.ico("tune", t("fl_act_rename"))))
@@ -750,13 +876,28 @@ def action_fleet_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None)
         if choice in (None, "back"):
             return False
         try:
-            if choice == "register":
+            if choice == "lazyssh":
+                if not shutil.which("lazyssh") and os.geteuid() == 0:
+                    with ui.Spinner(t("fl_installing_lazyssh")):
+                        install_lazyssh()
+                if actor and shutil.which("lazyssh"):
+                    _run_as_user(actor[0], actor[1], ["lazyssh"], capture=False)
+                else:
+                    ui.warn("lazyssh is not installed.")
+                    ui.pause()
+            elif choice == "register":
                 register_this_server(repo_root, d_dir, force_rename=False)
                 ui.pause()
             elif choice == "rename":
                 register_this_server(repo_root, d_dir, force_rename=True)
                 ui.pause()
             elif choice == "sync":
+                if not shutil.which("lazyssh") and os.geteuid() == 0:
+                    try:
+                        with ui.Spinner(t("fl_installing_lazyssh")):
+                            install_lazyssh()
+                    except Exception:
+                        pass
                 with ui.Spinner(t("fl_syncing")):
                     ok, s_cnt, k_cnt = run_fleet_sync(d_dir, pull=True, quiet=False)
                 if ok:

@@ -82,12 +82,12 @@ class FleetTests(unittest.TestCase):
             self.assertIn(SAMPLE_PUB_EXISTING, body2)
             self.assertNotIn(fleet.FLEET_KEYS_BEGIN, body2)
 
-    def test_sync_ssh_config_prepends_include_and_backs_up(self):
+    def test_sync_ssh_config_writes_fenced_block_for_lazyssh_and_backs_up(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             ssh_dir = home / ".ssh"
             ssh_dir.mkdir(parents=True)
-            (ssh_dir / "config").write_text("Host localbox\n  HostName 10.0.0.5\n", encoding="utf-8")
+            (ssh_dir / "config").write_text("Include ~/.ssh/servers.conf\n\nHost localbox\n  HostName 10.0.0.5\n", encoding="utf-8")
 
             src = Path(tmp) / "servers.conf"
             src.write_text("Host prod-eu\n  HostName 93.184.216.34\n  User alice\n  Port 22\n", encoding="utf-8")
@@ -95,10 +95,13 @@ class FleetTests(unittest.TestCase):
             entries = fleet.sync_ssh_config_and_servers(home, src)
             self.assertEqual(len(entries), 1)
             cfg = (ssh_dir / "config").read_text(encoding="utf-8")
-            self.assertTrue(cfg.splitlines()[1].startswith("Include ~/.ssh/servers.conf"))
+            self.assertTrue(cfg.startswith(fleet.FLEET_HOSTS_BEGIN))
+            self.assertIn("Host prod-eu", cfg)
             self.assertIn("Host localbox", cfg)
+            self.assertNotIn("Include ~/.ssh/servers.conf", cfg)
             self.assertTrue(list(ssh_dir.glob("config.bak.*")))
             self.assertEqual((ssh_dir / "servers.conf").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((ssh_dir / "config").stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":
