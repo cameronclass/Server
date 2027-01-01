@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 ## Как это работает
 
 ```text
-┌  serverup v5.2.1
+┌  serverup v5.2.2
 │
 │  ╭─ Паспорт сервера ────────────────────────────────────────╮
 │  │ ◆ Система  Ubuntu 24.04 · 6.8.0 (x86_64 · kvm)           │

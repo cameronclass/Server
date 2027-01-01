@@ -176,15 +176,18 @@ class ServiceActionsV5Tests(unittest.TestCase):
             state.save_server_state(root, {
                 "role": "full", "deploy_engine": "openship", "web_enabled": True,
                 "agents_enabled": True, "ai_tools": ["paseo", "tinyasr"], "user": "alice",
+                "ssh_port": 2222, "ssh_auth_mode": "key",
             })
             (root / ".env").write_text("DEPLOY_ENGINE=openship\nSERVER_DOMAIN=server.demo.example\n", encoding="utf-8")
             state.save_openship_credentials(root, "admin@demo.example", "ABCDE-12345-FGHIJ-67890")
 
             captured = {}
             with patch.object(actions.ui, "note_box", side_effect=lambda title, lines: captured.update(title=title, lines=lines)), \
+                 patch.object(actions, "detect_public_ipv4", return_value="185.216.202.167"), \
                  patch.object(agents, "detect_installed_tools", return_value=[]):
                 actions.show_access_card(root, root)
             body = "\n".join(captured["lines"])
+            self.assertIn("ssh -p 2222 alice@185.216.202.167", body)
             self.assertIn("https://server.demo.example", body)
             self.assertIn("admin@demo.example", body)
             self.assertIn("ABCDE-12345-FGHIJ-67890", body)

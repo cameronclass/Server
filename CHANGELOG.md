@@ -2,6 +2,11 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.2.2] - 2027-01-01
+
+### Improved
+- **Clear SSH login command on the Access Card (`cli/actions.py`, `cli/i18n.py`):** always prints the exact `ssh <user>@<IP>` (or `ssh -p <port> ...`) command at the top of the final Access Card with a plain-language note explaining that GitHub SSH keys are downloaded onto the server and require zero extra PC configuration.
+
 ## [5.2.1] - 2027-01-01
 
 ### Fixed

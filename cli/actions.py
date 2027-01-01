@@ -117,16 +117,41 @@ def compose_down(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> N
 def show_access_card(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
     d_dir = data_dir or resolve_data_dir(repo_root)
     st, role = load_server_state(d_dir), infer_server_role(d_dir)
+    sec = get_security_settings(d_dir)
     user = get_server_user(d_dir) or "admin"
     engine = get_deploy_engine(d_dir)
 
-    lines: list[str] = engine_access_lines(repo_root, d_dir, user)
-    if not lines:
-        if engine == "none" and (st.get("web_enabled") or role in ("web", "full")):
-            proj_dir = str(st.get("projects_dir") or "Github")
-            lines.append(t("card_docker_only", projects_dir=proj_dir))
-        elif role == "security":
-            lines.append(t("card_security_only"))
+    lines: list[str] = []
+    ssh_port = int(sec.get("ssh_port") or 22)
+    ssh_host = ""
+    if sec.get("ssh_tailscale_only"):
+        try:
+            out = subprocess.check_output(["ip", "-4", "addr", "show", "dev", "tailscale0"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+            for part in out.split():
+                if part.startswith("100.") and "/" in part:
+                    ssh_host = part.split("/", 1)[0]
+                    break
+        except Exception:
+            pass
+    if not ssh_host:
+        ssh_host = detect_public_ipv4() or "<VPS_IP>"
+    ssh_cmd = f"ssh -p {ssh_port} {user}@{ssh_host}" if ssh_port != 22 else f"ssh {user}@{ssh_host}"
+    lines.append(t("card_ssh_heading"))
+    lines.append(f"  {ssh_cmd}")
+    if sec.get("ssh_auth_mode") == "key":
+        lines.append(f"  {t('card_ssh_key_hint')}")
+
+    eng_lines = engine_access_lines(repo_root, d_dir, user)
+    if eng_lines:
+        lines.append("")
+        lines.extend(eng_lines)
+    elif engine == "none" and (st.get("web_enabled") or role in ("web", "full")):
+        proj_dir = str(st.get("projects_dir") or "Github")
+        lines.append("")
+        lines.append(t("card_docker_only", projects_dir=proj_dir))
+    elif role == "security":
+        lines.append("")
+        lines.append(t("card_security_only"))
 
     ts_lines = format_active_serve_urls(d_dir)
     if ts_lines:

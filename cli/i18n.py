@@ -128,7 +128,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "ob_ssh_check": "Set up safe SSH access now? (creates your user and secures login)",
         "ob_ssh_key_mode": "How do you want to sign in over SSH?",
         "ob_ssh_mode_gh": "Import SSH keys from GitHub (recommended)",
-        "ob_ssh_mode_gh_hint": "Reads public keys from github.com/<username>.keys automatically.",
+        "ob_ssh_mode_gh_hint": "Downloads your existing public key FROM GitHub onto this VPS (nothing to configure on your PC).",
         "ob_ssh_mode_create": "Create or paste an SSH key (30-second guide)",
         "ob_ssh_mode_create_hint": "Shows the exact command to create a key on your PC, then paste it here.",
         "ob_ssh_mode_ts": "Zero-Trust SSH via Tailscale (hides port 22)",
@@ -339,6 +339,8 @@ STRINGS: dict[str, dict[str, str]] = {
 
         # Access card
         "card_title": "Done — how to use your server",
+        "card_ssh_heading": "Sign in to this server from your computer:",
+        "card_ssh_key_hint": "Your PC uses the matching SSH key automatically — no password or extra PC setup needed.",
         "card_web_heading": "Hosting dashboard:",
         "card_docker_only": "Clean Docker is ready. Put projects in ~/{projects_dir} and run `docker compose up -d`.",
         "card_security_only": "Server security is active (SSH key login, firewall, automatic security updates).",
@@ -614,7 +616,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "ob_ssh_check": "Настроить безопасный вход по SSH? (создать пользователя и защитить доступ)",
         "ob_ssh_key_mode": "Как вы будете входить на сервер по SSH?",
         "ob_ssh_mode_gh": "Загрузить SSH-ключи с GitHub (рекомендую)",
-        "ob_ssh_mode_gh_hint": "Автоматически берёт публичные ключи с github.com/<логин>.keys.",
+        "ob_ssh_mode_gh_hint": "Сервер сам скачает ваш публичный ключ с GitHub. На компьютере ничего настраивать не нужно.",
         "ob_ssh_mode_create": "Создать или вставить SSH-ключ (гид за 30 секунд)",
         "ob_ssh_mode_create_hint": "Покажем одну команду для вашего ПК, потом просто вставите ключ сюда.",
         "ob_ssh_mode_ts": "Zero-Trust вход через Tailscale (прячет порт 22)",
@@ -825,6 +827,8 @@ STRINGS: dict[str, dict[str, str]] = {
 
         # Access card
         "card_title": "Готово — как пользоваться сервером",
+        "card_ssh_heading": "Как заходить на этот сервер с вашего компьютера:",
+        "card_ssh_key_hint": "Компьютер сам подставит ваш SSH-ключ (тот же, что на GitHub) — пароль и доп. настройки не нужны.",
         "card_web_heading": "Панель управления:",
         "card_docker_only": "Чистый Docker готов. Кладите проекты в ~/{projects_dir} и запускайте `docker compose up -d`.",
         "card_security_only": "Защита сервера включена (вход по SSH-ключу, фаервол, автообновления безопасности).",

@@ -36,7 +36,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 ## How It Works
 
 ```text
-┌  serverup v5.2.1
+┌  serverup v5.2.2
 │
 │  ╭─ Server passport ────────────────────────────────────────╮
 │  │ ◆ System   Ubuntu 24.04 · 6.8.0 (x86_64 · kvm)           │
