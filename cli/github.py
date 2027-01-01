@@ -70,6 +70,7 @@ def ensure_gh_installed() -> bool:
     install_script = (
         "set -euo pipefail; "
         "export DEBIAN_FRONTEND=noninteractive; "
+        'echo "[1/3] Adding GitHub CLI keyring..."; '
         "install -m 0755 -d /etc/apt/keyrings; "
         "curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 "
         "https://cli.github.com/packages/githubcli-archive-keyring.gpg "
@@ -77,11 +78,12 @@ def ensure_gh_installed() -> bool:
         "chmod a+r /etc/apt/keyrings/githubcli-archive-keyring.gpg; "
         'echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] '
         'https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list; '
+        'echo "[2/3] Updating package index..."; '
         "apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null; "
+        'echo "[3/3] Installing gh..."; '
         "apt-get -o DPkg::Lock::Timeout=120 install -y gh >/dev/null"
     )
-    with ui.Spinner(t("gh_installing")):
-        run_cmd(["bash", "-c", install_script], capture=True)
+    ui.run_progress(t("gh_installing"), ["bash", "-c", install_script])
     return bool(shutil.which("gh"))
 
 
@@ -128,16 +130,46 @@ def ensure_server_ssh_key(user: str, user_home: Path, key_name: str = "id_ed2551
     return pub
 
 
-def _get_gh_account(user: str, user_home: Path) -> str:
-    """Return authenticated GitHub login for <user>, or '' if not logged in."""
+def list_gh_accounts(user: str, user_home: Path) -> list[tuple[str, bool]]:
+    """Return [(account_login, is_active), ...] parsed from `gh auth status`."""
     if not shutil.which("gh"):
-        return ""
+        return []
     res = _run_as_user(user, user_home, ["gh", "auth", "status"], capture=True, timeout=8)
     combined = (res.stdout or "") + "\n" + (res.stderr or "")
-    if res.returncode != 0:
+    accounts: list[tuple[str, bool]] = []
+    cur: str | None = None
+    cur_active = False
+    for line in combined.splitlines():
+        m = re.search(r"Logged in to github\.com(?:\s+account|\s+as)\s+([A-Za-z0-9-]+)", line)
+        if m:
+            if cur is not None:
+                accounts.append((cur, cur_active))
+            cur = m.group(1)
+            cur_active = True
+            continue
+        if cur is not None and "Active account:" in line:
+            cur_active = "true" in line.lower()
+    if cur is not None:
+        accounts.append((cur, cur_active))
+    return accounts
+
+
+def _get_gh_account(user: str, user_home: Path) -> str:
+    """Return active authenticated GitHub login for <user>, or '' if not logged in."""
+    accts = list_gh_accounts(user, user_home)
+    for name, active in accts:
+        if active:
+            return name
+    return accts[0][0] if accts else ""
+
+
+def get_github_badge(data_dir: Path = REPO_ROOT) -> str:
+    """Fast local active GitHub username for menu labels (never makes network calls)."""
+    user = get_server_user(data_dir)
+    uhome = get_user_home(user) if user else (Path.home() if os.geteuid() != 0 else None)
+    if not uhome:
         return ""
-    m = re.search(r"Logged in to github\.com(?:\s+account|\s+as)\s+([A-Za-z0-9-]+)", combined)
-    return m.group(1) if m else "authenticated"
+    return _get_gh_account(user or os.environ.get("USER", ""), uhome)
 
 
 def is_github_authenticated(user: str) -> bool:
@@ -213,7 +245,7 @@ def _upload_ssh_key_via_gh(user: str, user_home: Path, pub_key: str) -> bool:
     return "already in use" in err_txt
 
 
-def setup_github_full(data_dir: Path = REPO_ROOT) -> bool:
+def setup_github_full(data_dir: Path = REPO_ROOT, *, force_login: bool = False) -> bool:
     """Full GitHub access via gh web device code + auto SSH key upload + git identity."""
     actor = _resolve_actor(data_dir)
     if not actor:
@@ -224,9 +256,7 @@ def setup_github_full(data_dir: Path = REPO_ROOT) -> bool:
         return False
 
     existing_acct = _get_gh_account(user, user_home)
-    need_login = not existing_acct
-    if existing_acct:
-        need_login = ui.confirm(t("gh_already_logged_in", account=existing_acct), default=False)
+    need_login = force_login or not existing_acct
 
     if need_login:
         ui.note_box(t("gh_full_code_title"), [t("gh_full_code_line1"), t("gh_full_code_line2")])
@@ -239,13 +269,18 @@ def setup_github_full(data_dir: Path = REPO_ROOT) -> bool:
             ui.warn(t("gh_login_cancelled"))
             return False
 
-    with ui.Spinner(t("gh_configuring_git")):
+    with ui.Spinner(t("gh_configuring_git")) as sp:
+        sp.update(pct=20)
         pub_key = ensure_server_ssh_key(user, user_home, key_name="id_ed25519")
+        sp.update(pct=45)
         key_uploaded = _upload_ssh_key_via_gh(user, user_home, pub_key)
+        sp.update(pct=65)
         _run_as_user(user, user_home, ["gh", "config", "set", "git_protocol", "ssh", "-h", "github.com"], capture=True, timeout=8)
         _run_as_user(user, user_home, ["gh", "auth", "setup-git"], capture=True, timeout=8)
+        sp.update(pct=80)
         git_name, git_email = _sync_git_identity_from_gh(user, user_home)
         ssh_ok, ssh_user = _test_github_ssh(user, user_home)
+        sp.update(pct=100)
 
     acct = ssh_user or _get_gh_account(user, user_home) or existing_acct or "github.com"
     lines = [
@@ -259,6 +294,60 @@ def setup_github_full(data_dir: Path = REPO_ROOT) -> bool:
         lines.extend(["", t("gh_key_manual_fallback"), f"  {pub_key}"])
     ui.note_box(t("gh_done_title"), lines)
     return True
+
+
+def switch_github_account(data_dir: Path = REPO_ROOT) -> bool:
+    """Switch active gh account among already logged-in accounts and sync Git identity."""
+    actor = _resolve_actor(data_dir)
+    if not actor:
+        return False
+    user, user_home = actor
+    accts = list_gh_accounts(user, user_home)
+    if len(accts) < 2:
+        return False
+    opts = [(name, f"@{name}" + (f" · {t('gh_active_tag')}" if active else "")) for name, active in accts] + [("back", t("back"))]
+    picked = ui.select(t("gh_switch_prompt"), opts, allow_cancel=True)
+    if picked in (None, "back"):
+        return False
+    res = _run_as_user(user, user_home, ["gh", "auth", "switch", "-h", "github.com", "-u", picked], capture=True, timeout=10)
+    if res.returncode != 0:
+        ui.err((res.stderr or res.stdout or "").strip() or "Failed to switch GitHub account.")
+        return False
+    _run_as_user(user, user_home, ["gh", "auth", "setup-git"], capture=True, timeout=8)
+    _sync_git_identity_from_gh(user, user_home)
+    ui.ok(t("gh_switched_ok", account=picked))
+    return True
+
+
+def logout_github_account(data_dir: Path = REPO_ROOT) -> bool:
+    """Disconnect a logged-in GitHub account from this server."""
+    actor = _resolve_actor(data_dir)
+    if not actor:
+        return False
+    user, user_home = actor
+    accts = list_gh_accounts(user, user_home)
+    if not accts:
+        return False
+    target = accts[0][0]
+    if len(accts) > 1:
+        picked = ui.select(
+            t("gh_logout_pick"),
+            [(name, f"@{name}") for name, _ in accts] + [("back", t("back"))],
+            allow_cancel=True,
+        )
+        if picked in (None, "back"):
+            return False
+        target = picked
+    if not ui.confirm(t("gh_logout_confirm", account=target), default=False):
+        return False
+    res = _run_as_user(user, user_home, ["gh", "auth", "logout", "-h", "github.com", "-u", target], capture=True, timeout=10)
+    if res.returncode != 0:
+        res = _run_as_user(user, user_home, ["gh", "auth", "logout", "-h", "github.com"], capture=True, timeout=10)
+    if res.returncode == 0:
+        ui.ok(t("gh_logout_ok", account=target))
+        return True
+    ui.err((res.stderr or res.stdout or "").strip() or "Logout failed.")
+    return False
 
 
 def setup_github_ssh_manual(data_dir: Path = REPO_ROOT) -> bool:
@@ -333,20 +422,53 @@ def show_github_status(data_dir: Path = REPO_ROOT) -> None:
 
 
 def action_github_menu(data_dir: Path = REPO_ROOT) -> bool:
-    """Settings -> GitHub & Git access submenu."""
+    """State-aware GitHub & Git menu: shows active account, add/switch/logout, SSH & Deploy Key."""
     d_dir = data_dir or resolve_data_dir(REPO_ROOT)
     while True:
-        choice = ui.select(t("gh_menu_title"), [
-            ("full", t("gh_opt_full_title"), t("gh_opt_full_hint")),
-            ("ssh", t("gh_opt_ssh_title"), t("gh_opt_ssh_hint")),
-            ("deploy", t("gh_opt_deploy_title"), t("gh_opt_deploy_hint")),
-            ("status", t("gh_opt_status_title"), t("gh_opt_status_hint")),
-            ("back", t("back"), ""),
-        ], default=0, allow_cancel=True)
+        actor = _resolve_actor(d_dir)
+        accts: list[tuple[str, bool]] = []
+        git_name, git_email = "", ""
+        if actor:
+            user, user_home = actor
+            accts = list_gh_accounts(user, user_home)
+            git_name, git_email = _read_git_identity(user, user_home)
+            if accts:
+                active = next((n for n, a in accts if a), accts[0][0])
+                others = [f"@{n}" for n, a in accts if not a]
+                lines = [t("gh_status_acct", account=f"@{active}")]
+                if others:
+                    lines.append(t("gh_other_accts", accounts=", ".join(others)))
+                if git_name or git_email:
+                    lines.append(t("gh_status_git_id", name=git_name or "—", email=git_email or "—"))
+                ui.note_box(t("gh_menu_title"), lines)
+
+        opts: list[tuple[str, str, str]] = []
+        if accts:
+            opts.append(("add", t("gh_opt_add_title"), t("gh_opt_add_hint")))
+            if len(accts) > 1:
+                opts.append(("switch", t("gh_opt_switch_title"), ""))
+            opts.append(("sync", t("gh_opt_sync_title"), t("gh_opt_sync_hint")))
+            opts.append(("logout", t("gh_opt_logout_title"), ""))
+            opts.append(("status", t("gh_opt_status_title"), ""))
+        else:
+            opts.append(("full", t("gh_opt_full_title"), t("gh_opt_full_hint")))
+            opts.append(("ssh", t("gh_opt_ssh_title"), t("gh_opt_ssh_hint")))
+        opts.append(("deploy", t("gh_opt_deploy_title"), t("gh_opt_deploy_hint")))
+        opts.append(("back", t("back"), ""))
+
+        choice = ui.select(t("gh_menu_title"), opts, default=0, allow_cancel=True)
         if choice in (None, "back"):
             return False
         if choice == "full":
-            setup_github_full(d_dir)
+            setup_github_full(d_dir, force_login=True)
+        elif choice == "add":
+            setup_github_full(d_dir, force_login=True)
+        elif choice == "sync":
+            setup_github_full(d_dir, force_login=False)
+        elif choice == "switch":
+            switch_github_account(d_dir)
+        elif choice == "logout":
+            logout_github_account(d_dir)
         elif choice == "ssh":
             setup_github_ssh_manual(d_dir)
         elif choice == "deploy":

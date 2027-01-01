@@ -677,17 +677,14 @@ def run_onboard(
                     env_updates["EARLYOOM_AVOID_EXTRA"] = str(pf_decisions["earlyoom_avoid_extra"])
                 set_env_vars(env_path, env_updates, user=target_user)
 
-        with ui.Spinner(t("ob_step_harden")):
-            run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, capture=True, env=run_env)
+        run_cmd(["bash", str(repo_root / "system/harden.sh")], cwd=repo_root, env=run_env, progress=t("ob_step_harden"))
 
         if want_shell and target_user:
             shell_cmd = ["bash", str(repo_root / "system/shell.sh"), target_user, "--style", shell_style, "--folders", ",".join(folders), "--motd" if want_motd else "--no-motd"]
-            with ui.Spinner(t("ob_step_shell")):
-                run_cmd(shell_cmd, cwd=repo_root, capture=True)
+            run_cmd(shell_cmd, cwd=repo_root, progress=t("ob_step_shell"))
 
         if has_web:
-            with ui.Spinner(t("ob_step_docker")):
-                run_cmd(["bash", str(repo_root / "system/docker.sh")], cwd=repo_root, capture=True, env=run_env)
+            run_cmd(["bash", str(repo_root / "system/docker.sh")], cwd=repo_root, env=run_env, progress=t("ob_step_docker"))
             if chosen_engine == "openship":
                 with ui.Spinner(t("ob_step_engine", engine="Openship")):
                     start_openship_with_fallback(repo_root, data_dir, chosen_domain, acme_email, user=target_user)

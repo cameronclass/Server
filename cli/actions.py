@@ -66,7 +66,10 @@ def run_cmd(
     capture: bool = False,
     env: dict[str, str] | None = None,
     timeout: int | None = None,
+    progress: str = "",
 ) -> subprocess.CompletedProcess:
+    if progress:
+        return ui.run_progress(progress, cmd, cwd=cwd, env=env, check=check)
     res = subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=False, capture_output=capture, text=True, env=env, timeout=timeout)
     if check and res.returncode != 0:
         detail = (res.stderr or "").strip() or (res.stdout or "").strip() or f"Exit code {res.returncode}: {' '.join(cmd[:3])}"

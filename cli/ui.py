@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import getpass
 import os
 import re
 import select as _select
 import shutil
+import subprocess
 import sys
 import textwrap
 import threading
@@ -493,8 +495,35 @@ def pause() -> None:
         pass
 
 
+def _strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text)
+
+
+def _trim_detail(text: str, max_len: int = 0) -> str:
+    clean = " ".join(_strip_ansi(text).split())
+    limit = max_len or max(32, _term_width() - 12)
+    return (clean[: limit - 1] + "…") if len(clean) > limit else clean
+
+
+def _parse_progress_pct(line: str, current_pct: int | None) -> int | None:
+    m_step = re.search(r"\[(\d+)/(\d+)\]", line)
+    if m_step:
+        cur, tot = int(m_step.group(1)), int(m_step.group(2))
+        if 0 < cur <= tot:
+            return min(99, max(5, int((cur - 1) * 100 / tot) + 5))
+    m_pct = re.search(r"\b(\d{1,3})%", line)
+    if m_pct:
+        val = int(m_pct.group(1))
+        if 0 <= val <= 100:
+            return val
+    if line.lstrip().startswith("[+] "):
+        base = 5 if current_pct is None else current_pct
+        return min(95, base + 5)
+    return current_pct
+
+
 class Spinner:
-    """Single-line spinner with elapsed timer that settles cleanly into ✓ or ✕."""
+    """Single-line spinner with optional 0-100% bar & live dim detail line that settles into ✓ or ✕."""
 
     FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -503,7 +532,18 @@ class Spinner:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._tty = sys.stdout.isatty()
-        self._t0 = 0.0
+        self._t0 = time.monotonic()
+        self._lock = threading.Lock()
+        self._detail = ""
+        self._pct: int | None = None
+        self._lines = 0
+
+    def update(self, detail: str = "", pct: int | None = None) -> None:
+        with self._lock:
+            if detail:
+                self._detail = _trim_detail(detail)
+            if pct is not None:
+                self._pct = max(0, min(100, int(pct)))
 
     def __enter__(self) -> "Spinner":
         self._t0 = time.monotonic()
@@ -514,26 +554,76 @@ class Spinner:
             info(f"... {self.label}")
         return self
 
+    def _render_frame(self, frame_ch: str) -> None:
+        with self._lock:
+            detail, pct = self._detail, self._pct
+        elapsed = time.monotonic() - self._t0
+        bar_str = ""
+        if pct is not None:
+            filled = int(round(pct / 10))
+            bar_str = "  " + paint("[" + "█" * filled + "░" * (10 - filled) + f"] {pct}%", C.CYAN)
+        timer = paint(f" ({elapsed:.0f}s)", C.GRAY) if elapsed >= 1.5 else ""
+        out = [f"{bar()}  {paint(frame_ch, C.CYAN)} {self.label}{bar_str}{timer}"]
+        if detail:
+            out.append(f"{bar()}    {paint('└ ' + detail, C.DIM)}")
+        self._lines = _write_block(out, self._lines)
+
     def _spin(self) -> None:
         i = 0
         while not self._stop.is_set():
-            elapsed = time.monotonic() - self._t0
-            frame = paint(self.FRAMES[i % len(self.FRAMES)], C.CYAN)
-            timer = paint(f"({elapsed:.0f}s)", C.GRAY) if elapsed >= 2.0 else ""
-            sys.stdout.write(f"\r\033[2K{bar()}  {frame} {self.label} {timer}")
-            sys.stdout.flush()
+            self._render_frame(self.FRAMES[i % len(self.FRAMES)])
             i += 1
-            self._stop.wait(0.08)
+            self._stop.wait(0.1)
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=1.0)
         elapsed = time.monotonic() - self._t0
-        if self._tty:
-            sys.stdout.write("\r\033[2K")
+        if self._tty and self._lines > 0:
+            _clear_block(self._lines)
+            sys.stdout.flush()
         dur = paint(f" ({elapsed:.1f}s)", C.GRAY) if elapsed >= 1.0 else ""
         if exc_type is None:
             ok(f"{self.label}{dur}")
         else:
             err(f"{self.label}{dur}")
+
+
+def run_progress(
+    label: str,
+    cmd: list[str],
+    *,
+    cwd: Path | str | None = None,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess:
+    """Run a command while streaming live compact progress (0-100% + active line) under a spinner."""
+    lines_buf: list[str] = []
+    pct: int | None = 0
+    with Spinner(label) as sp:
+        sp.update(pct=0)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            lines_buf.append(raw)
+            stripped = raw.strip()
+            if stripped:
+                pct = _parse_progress_pct(stripped, pct)
+                sp.update(detail=stripped, pct=pct)
+        rc = proc.wait()
+        if rc == 0:
+            sp.update(pct=100)
+        elif check:
+            tail = "\n".join(l.rstrip() for l in lines_buf[-15:] if l.strip()) or f"Exit code {rc}: {' '.join(cmd[:3])}"
+            raise RuntimeError(tail)
+    return subprocess.CompletedProcess(cmd, rc, "".join(lines_buf), "")

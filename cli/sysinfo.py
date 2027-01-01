@@ -18,7 +18,6 @@ if _SYSINFO_REPO_ROOT not in sys.path:
 
 BENCHMARKS: dict[str, tuple[str, str]] = {
     "quick": ("bench.sh", "https://bench.sh"),
-    "full": ("YABS", "https://yabs.sh"),
 }
 
 

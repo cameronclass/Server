@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from cli import VERSION, ui
@@ -31,8 +32,8 @@ from cli.engines import (
     revoke_temp_panel_window,
     update_active_engine,
 )
-from cli.github import action_git_deploy_key, action_github_menu
-from cli.i18n import set_lang, t
+from cli.github import action_git_deploy_key, action_github_menu, get_github_badge
+from cli.i18n import get_lang, set_lang, t
 from cli.security import action_security_menu
 from cli.state import (
     REPO_ROOT,
@@ -130,12 +131,13 @@ def action_security_audit() -> None:
     if not require_root():
         return
     if not shutil.which("lynis"):
-        with ui.Spinner(t("lynis_installing")):
-            env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
-            run_cmd(["apt-get", "-o", "DPkg::Lock::Timeout=120", "update", "-y"], capture=True, env=env)
-            run_cmd(["apt-get", "-o", "DPkg::Lock::Timeout=120", "install", "-y", "lynis"], capture=True, env=env)
-    with ui.Spinner(t("lynis_running")):
-        res = run_cmd(["lynis", "audit", "system", "--quick", "--no-colors"], check=False, capture=True)
+        env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+        run_cmd(
+            ["bash", "-c", "echo '[1/2] Updating package lists...'; apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null; echo '[2/2] Installing lynis...'; apt-get -o DPkg::Lock::Timeout=120 install -y lynis >/dev/null"],
+            env=env,
+            progress=t("lynis_installing"),
+        )
+    res = run_cmd(["lynis", "audit", "system", "--quick", "--no-colors"], check=False, progress=t("lynis_running"))
     crowdsec_on = _is_crowdsec_active()
     score, suggestions = parse_lynis_summary(res.stdout, crowdsec_active=crowdsec_on)
     lines = [t("lynis_score", score=score or "?"), t("lynis_vps_norm")]
@@ -150,15 +152,8 @@ def action_security_audit() -> None:
 
 
 def action_benchmark() -> None:
-    choice = ui.select(t("bench_prompt"), [
-        ("quick", t("bench_quick_title"), t("bench_quick_hint")),
-        ("full", t("bench_full_title"), t("bench_full_hint")),
-        ("back", t("back")),
-    ], default=0, allow_cancel=True)
-    if choice not in ("quick", "full"):
-        return
     ui.step_header(t("bench_running"))
-    ui.ok(t("bench_done")) if run_benchmark(choice) == 0 else ui.warn(t("bench_failed"))
+    ui.ok(t("bench_done")) if run_benchmark("quick") == 0 else ui.warn(t("bench_failed"))
 
 
 def action_install_shell(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
@@ -210,8 +205,7 @@ def _apply_post_update_hardening(
     if user:
         run_env["SERVERUP_USER"] = user
 
-    with ui.Spinner(t("set_update_apply_os")):
-        run_cmd(["bash", str(harden_sh)], cwd=repo_root, capture=True, env=run_env)
+    run_cmd(["bash", str(harden_sh)], cwd=repo_root, env=run_env, progress=t("set_update_apply_os"))
 
     ssh_sh = repo_root / "system/ssh.sh"
     if user and ssh_sh.is_file() and sshd_config_path.is_file():
@@ -438,14 +432,20 @@ def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
     opts = [("doctor", t("health_doctor")), ("lynis", t("health_lynis")), ("bench", t("health_bench"))]
     if shutil.which("docker"):
         opts.extend([("stats", t("health_stats")), ("clean", t("health_clean"))])
-    opts.extend([("report", t("health_report")), ("back", t("back"))])
+    opts.append(("back", t("back")))
     choice = ui.select(t("health_menu"), opts, allow_cancel=True)
     if choice in (None, "back"):
         return False
     if choice == "doctor":
-        run_doctor(repo_root, d_dir)
+        if os.geteuid() != 0 and shutil.which("sudo"):
+            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "doctor"], check=False)
+        else:
+            run_doctor(repo_root, d_dir)
     elif choice == "lynis":
-        action_security_audit()
+        if os.geteuid() != 0 and shutil.which("sudo"):
+            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "--run-action", "lynis"], check=False)
+        else:
+            action_security_audit()
     elif choice == "bench":
         action_benchmark()
     elif choice == "stats":
@@ -453,34 +453,38 @@ def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
         print()
         run_cmd(["docker", "stats", "--no-stream", "--format", "table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}"], check=False)
     elif choice == "clean":
-        if require_root():
+        if os.geteuid() != 0 and shutil.which("sudo"):
+            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "hygiene"], check=False)
+        elif require_root():
             with ui.Spinner(t("health_clean")):
                 run_docker_hygiene(d_dir)
-    elif choice == "report":
-        ui.ok(t("report_saved", path=generate_redacted_report(d_dir)))
     return True
 
 
 def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
-    cur_tz = read_env(d_dir / ".env").get("TZ") or "UTC"
+    gh_acct = get_github_badge(d_dir)
+    gh_label = t("set_git_connected", account=gh_acct) if gh_acct else t("set_git_key")
     choice = ui.select(t("set_menu_title"), [
         ("security", t("set_security")),
+        ("git", gh_label),
         ("update", t("set_update")),
-        ("tz", t("set_tz", tz=cur_tz)),
         ("lang", t("set_lang")),
-        ("git", t("set_git_key")),
         ("back", t("back")),
     ], allow_cancel=True)
     if choice in (None, "back"):
         return False
     if choice == "security":
-        action_security_menu(repo_root, d_dir)
+        if os.geteuid() != 0 and shutil.which("sudo"):
+            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "--run-action", "security"], check=False)
+        else:
+            action_security_menu(repo_root, d_dir)
         return False
     if choice == "update":
-        action_self_update(repo_root)
-    elif choice == "tz":
-        action_change_timezone(d_dir)
+        if os.geteuid() != 0 and shutil.which("sudo"):
+            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "update"], check=False)
+        else:
+            action_self_update(repo_root)
     elif choice == "lang":
         new_lang = ui.select(t("lang_prompt"), [("en", "English"), ("ru", "Русский")])
         if new_lang:
@@ -489,7 +493,10 @@ def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
             cfg["lang"] = new_lang
             save_user_config(cfg)
     elif choice == "git":
-        action_github_menu(d_dir)
+        if os.geteuid() != 0 and not shutil.which("gh") and shutil.which("sudo"):
+            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "github"], check=False)
+        else:
+            action_github_menu(d_dir)
         return False
     return True
 

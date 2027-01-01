@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 _REPO_ROOT = Path(os.environ.get("SERVERUP_HOME") or Path(__file__).resolve().parents[1]).resolve()
@@ -26,10 +28,12 @@ from cli.i18n import get_lang, set_lang, t
 from cli.menus import (
     action_features_menu,
     action_health_menu,
+    action_security_audit,
     action_self_update,
     action_settings_menu,
     action_web_menu,
 )
+from cli.security import action_security_menu
 from cli.onboard import run_onboard
 from cli.remote import run_pc_dashboard
 from cli.state import (
@@ -159,10 +163,34 @@ def build_main_menu_options(data_dir: Path) -> list[tuple[str, str, str]]:
     return opts
 
 
+def _run_elevated_action(repo_root: Path, action_name: str) -> None:
+    if os.geteuid() != 0 and shutil.which("sudo"):
+        subprocess.run(
+            ["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "--run-action", action_name],
+            check=False,
+        )
+        return
+    data_dir = resolve_data_dir(repo_root)
+    if action_name == "web":
+        action_web_menu(repo_root, data_dir)
+    elif action_name == "ai":
+        action_agents_menu(repo_root, data_dir)
+    elif action_name == "features":
+        action_features_menu(repo_root, data_dir)
+    elif action_name == "lynis":
+        action_security_audit()
+    elif action_name == "security":
+        action_security_menu(repo_root, data_dir)
+
+
+def _elevate_exec_if_needed() -> None:
+    if os.geteuid() != 0 and shutil.which("sudo"):
+        os.execvp("sudo", ["sudo", sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
 def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
     try:
         data_dir = resolve_data_dir(repo_root)
     except PermissionError:
+        _elevate_exec_if_needed()
         ui.warn(t("perm_hint"))
         return 1
     except Exception as exc:
@@ -170,6 +198,7 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
         return 1
 
     if not is_server_configured(data_dir):
+        _elevate_exec_if_needed()
         return run_onboard(repo_root)
 
     while True:
@@ -177,6 +206,7 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
             subtitle = _server_status_banner(data_dir)
             opts = build_main_menu_options(data_dir)
         except PermissionError:
+            _elevate_exec_if_needed()
             ui.warn(t("perm_hint"))
             return 1
 
@@ -190,11 +220,20 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
                 show_access_card(repo_root, data_dir)
                 did_output = True
             elif choice == "web":
-                did_output = action_web_menu(repo_root, data_dir)
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    _run_elevated_action(repo_root, "web")
+                else:
+                    did_output = action_web_menu(repo_root, data_dir)
             elif choice == "ai":
-                action_agents_menu(repo_root, data_dir)
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    _run_elevated_action(repo_root, "ai")
+                else:
+                    action_agents_menu(repo_root, data_dir)
             elif choice == "features":
-                did_output = action_features_menu(repo_root, data_dir)
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    _run_elevated_action(repo_root, "features")
+                else:
+                    did_output = action_features_menu(repo_root, data_dir)
             elif choice == "health":
                 did_output = action_health_menu(repo_root, data_dir)
             elif choice == "settings":
@@ -227,6 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--code-only", action="store_true", help="Update serverup code only (skip re-applying host security updates)")
     p.add_argument("--non-interactive", action="store_true", help="Apply setup without prompts")
     p.add_argument("--internal", choices=("hygiene",), help=argparse.SUPPRESS)
+    p.add_argument("--run-action", choices=("web", "ai", "features", "lynis", "security"), help=argparse.SUPPRESS)
     p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status", "update", "github"), help="Direct command")
     return p
 
@@ -247,7 +287,13 @@ def _main_inner(argv: list[str] | None = None) -> int:
 
     _ensure_language(args.lang)
 
+    if args.run_action:
+        _run_elevated_action(REPO_ROOT, args.run_action)
+        return 0
+
     if args.command == "update":
+        if str(REPO_ROOT).startswith("/opt/") or not os.access(REPO_ROOT, os.W_OK):
+            _elevate_exec_if_needed()
         return action_self_update(REPO_ROOT, target_ref=args.target_ref, apply_system=not args.code_only)
 
     try:
@@ -257,18 +303,22 @@ def _main_inner(argv: list[str] | None = None) -> int:
         return 1
 
     if args.command == "github":
+        if os.geteuid() != 0 and not shutil.which("gh"):
+            _elevate_exec_if_needed()
         action_github_menu(data_dir)
         return 0
     if args.command == "urls":
         show_access_card(REPO_ROOT, data_dir)
         return 0
     if args.command == "doctor":
+        _elevate_exec_if_needed()
         return run_doctor(REPO_ROOT, data_dir)
     if args.command == "report":
         path = generate_redacted_report(data_dir)
         ui.ok(t("report_saved", path=path))
         return 0
     if args.command == "hygiene":
+        _elevate_exec_if_needed()
         if os.geteuid() != 0:
             ui.err(t("need_root"))
             return 1
@@ -280,6 +330,7 @@ def _main_inner(argv: list[str] | None = None) -> int:
         return 0
 
     if args.onboard:
+        _elevate_exec_if_needed()
         return run_onboard(
             REPO_ROOT,
             role=args.role,

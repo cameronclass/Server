@@ -2,6 +2,14 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.5.0] - 2027-01-01
+
+### Improved
+- **Live 0–100% progress & active status line (`cli/ui.py`, `cli/actions.py`):** long-running steps (system hardening, updates, Docker, shell, Lynis, `gh` install) now stream live compact progress (`[████░░░░░░] 40%` + active output line) under the spinner and settle into one clean line.
+- **Run plain `serverup` without `sudo` (`cli/main.py`, `cli/menus.py`):** opening `serverup` works directly without `sudo`, elevating via `sudo` automatically only when you run an admin action (prompting for your sudo password right at that step if required).
+- **State-aware GitHub hub (`cli/github.py`, `cli/menus.py`):** Settings shows the active account (`GitHub · @user`), and the GitHub menu displays current account status with add/switch/logout account controls.
+- **Minimalist menus (`cli/i18n.py`, `cli/menus.py`, `cli/sysinfo.py`):** removed `YABS` (one-click `bench.sh` only), removed safe-report & timezone items from menus, and stripped noisy parenthetical hints from menu labels.
+
 ## [5.4.0] - 2027-01-01
 
 ### Added
