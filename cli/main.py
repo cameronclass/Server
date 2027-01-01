@@ -162,39 +162,47 @@ def build_main_menu_options(data_dir: Path) -> list[tuple[str, str, str]]:
 
     opts: list[tuple[str, str, str]] = []
     if has_web or has_agents:
-        opts.append(("card", t("srv_act_card"), t("srv_act_card_hint")))
+        opts.append(("card", ui.ico("card", t("srv_act_card")), t("srv_act_card_hint")))
     if has_web:
-        opts.append(("web", t("srv_act_web"), t("srv_act_web_hint")))
+        opts.append(("web", ui.ico("web", t("srv_act_web")), t("srv_act_web_hint")))
     if has_agents:
-        opts.append(("ai", t("srv_act_ai"), t("srv_act_ai_hint")))
+        opts.append(("ai", ui.ico("ai", t("srv_act_ai")), t("srv_act_ai_hint")))
 
     opts.extend([
-        ("features", t("srv_act_features"), t("srv_act_features_hint")),
-        ("health", t("srv_act_health"), t("srv_act_health_hint")),
-        ("settings", t("srv_act_settings"), t("srv_act_settings_hint")),
-        ("exit", t("exit"), ""),
+        ("features", ui.ico("features", t("srv_act_features")), t("srv_act_features_hint")),
+        ("health", ui.ico("health", t("srv_act_health")), t("srv_act_health_hint")),
+        ("settings", ui.ico("settings", t("srv_act_settings")), t("srv_act_settings_hint")),
+        ("exit", ui.ico("exit", t("exit")), ""),
     ])
     return opts
 
 
+EXIT_QUIT = 42
+
+
 def _run_elevated_action(repo_root: Path, action_name: str) -> None:
     if os.geteuid() != 0 and shutil.which("sudo"):
-        subprocess.run(
+        res = subprocess.run(
             ["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "--run-action", action_name],
             check=False,
         )
+        if res.returncode == EXIT_QUIT:
+            raise ui.UserExit()
         return
     data_dir = resolve_data_dir(repo_root)
-    if action_name == "web":
-        action_web_menu(repo_root, data_dir)
-    elif action_name == "ai":
-        action_agents_menu(repo_root, data_dir)
-    elif action_name == "features":
-        action_features_menu(repo_root, data_dir)
-    elif action_name == "lynis":
-        action_security_audit()
-    elif action_name == "security":
-        action_security_menu(repo_root, data_dir)
+    try:
+        if action_name == "web":
+            action_web_menu(repo_root, data_dir)
+        elif action_name == "ai":
+            action_agents_menu(repo_root, data_dir)
+        elif action_name == "features":
+            action_features_menu(repo_root, data_dir)
+        elif action_name == "lynis":
+            action_security_audit()
+        elif action_name == "security":
+            action_security_menu(repo_root, data_dir)
+    except ui.GoBack:
+        return
 
 
 def _elevate_exec_if_needed() -> None:
@@ -217,6 +225,9 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
 
     while True:
         try:
+            st_cur = load_server_state(data_dir)
+            if st_cur.get("shell_style") == "plain":
+                ui.set_icon_mode("plain")
             box_title, box_lines = _dashboard_passport(data_dir)
             opts = build_main_menu_options(data_dir)
         except PermissionError:
@@ -253,6 +264,8 @@ def run_server_dashboard(repo_root: Path = REPO_ROOT) -> int:
                 did_output = action_health_menu(repo_root, data_dir)
             elif choice == "settings":
                 did_output = action_settings_menu(repo_root, data_dir)
+        except ui.GoBack:
+            did_output = False
         except KeyboardInterrupt:
             ui.warn(t("cancel"))
             did_output = True
@@ -288,9 +301,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = argv if argv is not None else sys.argv[1:]
     try:
         return _main_inner(argv)
     except ui.UserExit:
+        return EXIT_QUIT if "--run-action" in raw_argv else 0
+    except ui.GoBack:
         return 0
     except KeyboardInterrupt:
         print()

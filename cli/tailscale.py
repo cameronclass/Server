@@ -268,8 +268,8 @@ def action_tailscale_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = N
         if not status["installed"] or not status["running"]:
             ui.info(t("ts_optional_intro"))
             pick = ui.select(t("ts_menu_title"), [
-                ("install", t("ts_install_connect")),
-                ("back", t("back")),
+                ("install", ui.ico("network", t("ts_install_connect"))),
+                ("back", ui.ico("back", t("back"))),
             ], allow_cancel=True)
             if pick == "install" and install_cb is not None:
                 install_cb()
@@ -288,26 +288,29 @@ def action_tailscale_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = N
         for item in targets:
             lbl = str(item["label_ru"] if lang == "ru" else item["label_en"])
             port = int(item["port"])
-            badge = "[ON]" if item["active"] else "[OFF]"
+            dot = "●" if item["active"] else "○"
             hint = f"https://{dns}:{port}" if (item["active"] and https_ready) else f"127.0.0.1:{port}"
-            opts.append((f"toggle:{item['id']}:{port}:{1 if item['active'] else 0}", f"{lbl} {badge}", hint))
-        opts.append(("reconnect", t("ts_reconnect"), ""))
-        opts.append(("back", t("back"), ""))
+            opts.append((f"toggle:{item['id']}:{port}:{1 if item['active'] else 0}", f"{dot} {ui.ico('web', lbl)}", hint))
+        opts.append(("reconnect", ui.ico("update", t("ts_reconnect")), ""))
+        opts.append(("back", ui.ico("back", t("back")), ""))
 
         choice = ui.select(t("ts_serve_prompt"), opts, allow_cancel=True)
         if choice in (None, "back"):
             return
-        if choice == "reconnect" and install_cb is not None:
-            install_cb()
+        try:
+            if choice == "reconnect" and install_cb is not None:
+                install_cb()
+                continue
+            if choice.startswith("toggle:"):
+                _, tid, port_s, is_on = choice.split(":", 3)
+                port_i = int(port_s)
+                if is_on == "1":
+                    with ui.Spinner(t("ts_disabling", name=tid)):
+                        disable_serve_target(d_dir, target_id=tid, port=port_i, user=user, warn_only=False)
+                    ui.ok(t("ts_disabled", name=tid))
+                else:
+                    with ui.Spinner(t("ts_enabling", name=tid, port=port_i)):
+                        url = enable_serve_target(d_dir, tid, port_i, user=user)
+                    ui.ok(t("ts_enabled", url=url))
+        except ui.GoBack:
             continue
-        if choice.startswith("toggle:"):
-            _, tid, port_s, is_on = choice.split(":", 3)
-            port_i = int(port_s)
-            if is_on == "1":
-                with ui.Spinner(t("ts_disabling", name=tid)):
-                    disable_serve_target(d_dir, target_id=tid, port=port_i, user=user, warn_only=False)
-                ui.ok(t("ts_disabled", name=tid))
-            else:
-                with ui.Spinner(t("ts_enabling", name=tid, port=port_i)):
-                    url = enable_serve_target(d_dir, tid, port_i, user=user)
-                ui.ok(t("ts_enabled", url=url))

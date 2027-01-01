@@ -371,22 +371,39 @@ class CliUnitV5Tests(unittest.TestCase):
         self.assertEqual(ui._unpack_option(("a", "Title")), ("a", "Title", ""))
         self.assertEqual(ui._visible_len("\033[36mhello\033[0m"), 5)
 
-        # Pressing q or Esc in any selection prompt exits serverup cleanly; typing q in prompt_text stays literal
-        for exit_key in ("QUIT", "ESC"):
-            with patch.object(ui, "_interactive_tty", return_value=True), \
-                 patch.object(ui, "_read_key", return_value=exit_key):
-                with self.assertRaises(ui.UserExit):
-                    ui.select("Pick", [("a", "A")], allow_cancel=False)
-                with self.assertRaises(ui.UserExit):
-                    ui.select("Pick", [("a", "A")], allow_cancel=True)
-                with self.assertRaises(ui.UserExit):
-                    ui.multiselect("Pick", [("a", "A")])
-                with self.assertRaises(ui.UserExit):
-                    ui.confirm("Sure?")
+        # Pressing q exits serverup immediately; Esc returns None (allow_cancel=True) or raises GoBack one step
+        with patch.object(ui, "_interactive_tty", return_value=True), \
+             patch.object(ui, "_read_key", return_value="QUIT"):
+            with self.assertRaises(ui.UserExit):
+                ui.select("Pick", [("a", "A")], allow_cancel=False)
+            with self.assertRaises(ui.UserExit):
+                ui.select("Pick", [("a", "A")], allow_cancel=True)
+            with self.assertRaises(ui.UserExit):
+                ui.multiselect("Pick", [("a", "A")])
+            with self.assertRaises(ui.UserExit):
+                ui.confirm("Sure?")
+        with patch.object(ui, "_interactive_tty", return_value=True), \
+             patch.object(ui, "_read_key", return_value="ESC"):
+            self.assertIsNone(ui.select("Pick", [("a", "A")], allow_cancel=True))
+            with self.assertRaises(ui.GoBack):
+                ui.select("Pick", [("a", "A")], allow_cancel=False)
+            with self.assertRaises(ui.GoBack):
+                ui.multiselect("Pick", [("a", "A")])
+            with self.assertRaises(ui.GoBack):
+                ui.confirm("Sure?")
+        with patch("builtins.input", side_effect=KeyboardInterrupt()):
+            with self.assertRaises(ui.GoBack):
+                ui.prompt_text("Text")
         with patch("builtins.input", return_value="quit"):
             self.assertEqual(ui.prompt_text("Text"), "quit")
         with patch.object(main, "_main_inner", side_effect=ui.UserExit()):
             self.assertEqual(main.main([]), 0)
+            self.assertEqual(main.main(["--run-action", "ai"]), main.EXIT_QUIT)
+
+        # Esc on AI step 2 steps cleanly back to step 1 preserving selection
+        with patch.object(agents.ui, "multiselect", side_effect=[["codex"], ui.GoBack(), ["codex", "agy"], ["paseo"]]):
+            picked_back, _, _ = agents.prompt_ai_selection(quick=False)
+        self.assertEqual(picked_back, ["codex", "agy", "paseo"])
 
         # auto_start=True in _local_ssh_setup skips redundant ob_ssh_check confirmation for security role
         with patch.object(onboard, "_ssh_is_hardened", return_value=False), \

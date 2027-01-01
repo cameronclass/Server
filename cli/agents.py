@@ -519,30 +519,34 @@ def _prompt_speaches_openship_domain(data_dir: Path) -> str:
     free_dom, custom_dom = _suggest_speaches_domains(data_dir)
     opts: list[tuple[str, str]] = []
     if free_dom:
-        opts.append(("free", t("sp_dom_free", domain=free_dom)))
+        opts.append(("free", ui.ico("cloud", t("sp_dom_free", domain=free_dom))))
     if custom_dom:
-        opts.append(("suggested", t("sp_dom_suggested", domain=custom_dom)))
-    opts.append(("custom", t("sp_dom_custom")))
+        opts.append(("suggested", ui.ico("web", t("sp_dom_suggested", domain=custom_dom))))
+    opts.append(("custom", ui.ico("web", t("sp_dom_custom"))))
 
-    pick = ui.select(t("sp_dom_prompt"), opts, default=0) or "custom"
-    if pick == "free" and free_dom:
-        return free_dom
-    if pick == "suggested" and custom_dom:
+    while True:
+        pick = ui.select(t("sp_dom_prompt"), opts, default=0) or "custom"
+        if pick == "free" and free_dom:
+            return free_dom
+        if pick == "suggested" and custom_dom:
+            ip = detect_public_ipv4() or "<VPS_IP>"
+            ui.info(t("dom_dns_hint", ip=ip))
+            return custom_dom
         ip = detect_public_ipv4() or "<VPS_IP>"
         ui.info(t("dom_dns_hint", ip=ip))
-        return custom_dom
-    ip = detect_public_ipv4() or "<VPS_IP>"
-    ui.info(t("dom_dns_hint", ip=ip))
-    raw = ui.prompt_text(
-        t("sp_dom_enter"),
-        default=custom_dom or "",
-        validator=lambda v: (
-            t("dom_opsh_cloud_err")
-            if is_opsh_cloud_domain(v)
-            else (None if is_valid_domain(normalize_domain(v)) else t("dom_err"))
-        ),
-    )
-    return normalize_domain(raw)
+        try:
+            raw = ui.prompt_text(
+                t("sp_dom_enter"),
+                default=custom_dom or "",
+                validator=lambda v: (
+                    t("dom_opsh_cloud_err")
+                    if is_opsh_cloud_domain(v)
+                    else (None if is_valid_domain(normalize_domain(v)) else t("dom_err"))
+                ),
+            )
+            return normalize_domain(raw)
+        except ui.GoBack:
+            continue
 
 
 def _setup_speaches_for_openship(data_dir: Path, user: str) -> dict[str, str]:
@@ -599,16 +603,31 @@ def apply_ai_setup(
             continue
         title = tool.title_ru if get_lang() == "ru" else tool.title_en
         if tool_id == "speaches" and has_openship and interactive:
-            mode = ui.select(t("sp_mode_prompt"), [
-                ("local", t("sp_mode_local"), t("sp_mode_local_hint")),
-                ("openship", t("sp_mode_openship"), t("sp_mode_openship_hint")),
-            ], default=0) or "local"
-            if mode == "openship":
+            chosen_mode = ""
+            while True:
                 try:
-                    speaches_openship_info = _setup_speaches_for_openship(data_dir, user)
-                except Exception as exc:
-                    failed.append(tool_id)
-                    ui.warn(t("ai_tool_failed", name=title, err=str(exc).splitlines()[-1] if str(exc) else "error"))
+                    mode = ui.select(t("sp_mode_prompt"), [
+                        ("local", ui.ico("voice", t("sp_mode_local")), t("sp_mode_local_hint")),
+                        ("openship", ui.ico("web", t("sp_mode_openship")), t("sp_mode_openship_hint")),
+                    ], default=0) or "local"
+                except ui.GoBack:
+                    chosen_mode = "skip"
+                    break
+                if mode == "openship":
+                    try:
+                        speaches_openship_info = _setup_speaches_for_openship(data_dir, user)
+                        chosen_mode = "openship"
+                        break
+                    except ui.GoBack:
+                        continue
+                    except Exception as exc:
+                        failed.append(tool_id)
+                        ui.warn(t("ai_tool_failed", name=title, err=str(exc).splitlines()[-1] if str(exc) else "error"))
+                        chosen_mode = "skip"
+                        break
+                chosen_mode = "local"
+                break
+            if chosen_mode in ("openship", "skip"):
                 continue
         try:
             _run_agents_sh(repo_root, ["install", user, tool_id], progress=t("ai_installing_tool", name=title))
@@ -672,27 +691,47 @@ def prompt_ai_selection(
     *,
     quick: bool = False,
 ) -> tuple[list[str], str, bool]:
-    """2 crisp plain-language prompts covering agents, remote apps, local voice & SkillShare.
-    In onboarding (`quick=True`), auto-enables SkillShare and leaves Workspace to Customize details.
+    """2 crisp plain-language prompts with step-back support (Esc on step 2 returns to step 1).
+    In onboarding (`quick=True`), auto-enables SkillShare.
     Returns (selected_tool_ids, workspace_repo, needs_tailscale).
     """
     lang = get_lang()
     pre = set(preselected or [])
 
     cli_opts = [
-        (tool.id, tool.title_ru if lang == "ru" else tool.title_en, tool.hint_ru if lang == "ru" else tool.hint_en)
+        (tool.id, ui.ico("code", tool.title_ru if lang == "ru" else tool.title_en), tool.hint_ru if lang == "ru" else tool.hint_en)
         for tool in tools_by_layer("cli")
     ]
-    picked_cli = ui.multiselect(t("ai_pick_cli"), cli_opts, selected=[x for x in pre if x in {o[0] for o in cli_opts}])
-
     app_tools = tools_by_layer("ui") + [t_spec for t_spec in tools_by_layer("skills") if t_spec.id in ("speaches", "tinyasr")]
     if not quick:
         app_tools += [t_spec for t_spec in tools_by_layer("skills") if t_spec.id == "skillshare"]
+
+    def _app_icon(tid: str) -> str:
+        if tid in ("speaches", "tinyasr"):
+            return "voice"
+        if tid == "skillshare":
+            return "sync"
+        return "phone"
+
     app_opts = [
-        (tool.id, tool.title_ru if lang == "ru" else tool.title_en, tool.hint_ru if lang == "ru" else tool.hint_en)
+        (tool.id, ui.ico(_app_icon(tool.id), tool.title_ru if lang == "ru" else tool.title_en), tool.hint_ru if lang == "ru" else tool.hint_en)
         for tool in app_tools
     ]
-    picked_apps = ui.multiselect(t("ai_pick_apps"), app_opts, selected=[x for x in pre if x in {o[0] for o in app_opts}])
+
+    picked_cli = [x for x in pre if x in {o[0] for o in cli_opts}]
+    picked_apps = [x for x in pre if x in {o[0] for o in app_opts}]
+
+    step = 0
+    while step < 2:
+        if step == 0:
+            picked_cli = ui.multiselect(t("ai_pick_cli"), cli_opts, selected=picked_cli)
+            step = 1
+        else:
+            try:
+                picked_apps = ui.multiselect(t("ai_pick_apps"), app_opts, selected=picked_apps)
+                step = 2
+            except ui.GoBack:
+                step = 0
 
     ui_ids = {tool.id for tool in tools_by_layer("ui")}
     if (set(picked_apps) & ui_ids) and not picked_cli:
@@ -783,8 +822,10 @@ def action_manage_services(repo_root: Path, data_dir: Path, user: str) -> None:
             state_lbl = get_service_state(tool.id)
             title = tool.title_ru if lang == "ru" else tool.title_en
             port_info = f"127.0.0.1:{tool.service_port}" if tool.service_port else "loopback"
-            opts.append((tool.id, f"{title} [{state_lbl}]", t("ai_svc_hint", addr=port_info)))
-        opts.append(("back", t("back"), ""))
+            dot = "●" if state_lbl == "active" else "○"
+            ic_name = "voice" if tool.id in ("speaches", "tinyasr") else "service"
+            opts.append((tool.id, f"{dot} {ui.ico(ic_name, title)} · {state_lbl}", t("ai_svc_hint", addr=port_info)))
+        opts.append(("back", ui.ico("back", t("back")), ""))
 
         picked = ui.select(t("ai_svc_title"), opts, allow_cancel=True)
         if picked in (None, "back"):
@@ -792,48 +833,56 @@ def action_manage_services(repo_root: Path, data_dir: Path, user: str) -> None:
         tool_spec = get_tool(picked)
         tool_title = (tool_spec.title_ru if lang == "ru" else tool_spec.title_en) if tool_spec else picked
         cur = get_service_state(picked)
-        if cur == "active":
-            if ui.confirm(t("ai_svc_confirm_stop", name=tool_title), default=True):
-                with ui.Spinner(t("ai_svc_disabling", name=tool_title)):
-                    _run_agents_sh(repo_root, ["service", user, picked, "disable"], capture=True)
-                teardown_serve_for_ids(data_dir, [picked], user=user)
-                ui.ok(t("ai_svc_disabled", name=tool_title))
-        else:
-            with ui.Spinner(t("ai_svc_enabling", name=tool_title)):
-                _run_agents_sh(repo_root, ["service", user, picked, "enable"], capture=True)
-            ui.ok(t("ai_svc_enabled", name=tool_title))
+        try:
+            if cur == "active":
+                if ui.confirm(t("ai_svc_confirm_stop", name=tool_title), default=True):
+                    with ui.Spinner(t("ai_svc_disabling", name=tool_title)):
+                        _run_agents_sh(repo_root, ["service", user, picked, "disable"], capture=True)
+                    teardown_serve_for_ids(data_dir, [picked], user=user)
+                    ui.ok(t("ai_svc_disabled", name=tool_title))
+            else:
+                with ui.Spinner(t("ai_svc_enabling", name=tool_title)):
+                    _run_agents_sh(repo_root, ["service", user, picked, "enable"], capture=True)
+                ui.ok(t("ai_svc_enabled", name=tool_title))
+        except ui.GoBack:
+            continue
 
 
 def action_uninstall_tool(repo_root: Path, data_dir: Path, user: str) -> None:
     """Cleanly uninstall one AI tool and its systemd unit without deleting user data folders."""
-    user_home = get_user_home(user)
-    st = load_server_state(data_dir)
-    installed = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
-    lang = get_lang()
-    opts: list[tuple[str, str]] = [
-        (tool.id, tool.title_ru if lang == "ru" else tool.title_en)
-        for tool in AI_TOOLS if tool.id in installed
-    ]
-    if not opts:
-        ui.info(t("ai_none_installed"))
-        return
-    opts.append(("back", t("back")))
+    while True:
+        user_home = get_user_home(user)
+        st = load_server_state(data_dir)
+        installed = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
+        lang = get_lang()
+        opts: list[tuple[str, str]] = [
+            (tool.id, ui.ico("remove", tool.title_ru if lang == "ru" else tool.title_en))
+            for tool in AI_TOOLS if tool.id in installed
+        ]
+        if not opts:
+            ui.info(t("ai_none_installed"))
+            return
+        opts.append(("back", ui.ico("back", t("back"))))
 
-    picked = ui.select(t("ai_remove_prompt"), opts, allow_cancel=True)
-    if picked in (None, "back"):
+        picked = ui.select(t("ai_remove_prompt"), opts, allow_cancel=True)
+        if picked in (None, "back"):
+            return
+        tool_spec = get_tool(picked)
+        tool_title = (tool_spec.title_ru if lang == "ru" else tool_spec.title_en) if tool_spec else picked
+        proj_dir = str(get_security_settings(data_dir)["projects_dir"])
+        try:
+            if not ui.confirm(t("ai_remove_confirm", name=tool_title, projects_dir=proj_dir), default=False):
+                continue
+        except ui.GoBack:
+            continue
+        with ui.Spinner(t("ai_removing_tool", name=tool_title)):
+            _run_agents_sh(repo_root, ["uninstall", user, picked], capture=True)
+        teardown_serve_for_ids(data_dir, [picked], user=user)
+        st = load_server_state(data_dir)
+        st["ai_tools"] = [x for x in st.get("ai_tools", []) if x != picked]
+        save_server_state(data_dir, st, user=user)
+        ui.ok(t("ai_removed_ok", name=tool_title))
         return
-    tool_spec = get_tool(picked)
-    tool_title = (tool_spec.title_ru if lang == "ru" else tool_spec.title_en) if tool_spec else picked
-    proj_dir = str(get_security_settings(data_dir)["projects_dir"])
-    if not ui.confirm(t("ai_remove_confirm", name=tool_title, projects_dir=proj_dir), default=False):
-        return
-    with ui.Spinner(t("ai_removing_tool", name=tool_title)):
-        _run_agents_sh(repo_root, ["uninstall", user, picked], capture=True)
-    teardown_serve_for_ids(data_dir, [picked], user=user)
-    st = load_server_state(data_dir)
-    st["ai_tools"] = [x for x in st.get("ai_tools", []) if x != picked]
-    save_server_state(data_dir, st, user=user)
-    ui.ok(t("ai_removed_ok", name=tool_title))
 
 
 def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
@@ -857,64 +906,67 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
         bg_active = sum(1 for tool in bg_found if get_service_state(tool.id) == "active")
 
         opts: list[tuple[str, str]] = [
-            ("install", f"{'●' if found else '○'} {t('ai_menu_install')} · {t('st_count', count=len(found)) if found else t('st_off')}"),
+            ("install", f"{'●' if found else '○'} {ui.ico('install', t('ai_menu_install'))} · {t('st_count', count=len(found)) if found else t('st_off')}"),
         ]
         if ui_found:
             shell_names = ", ".join({"t3code": "T3 Code", "paseo": "Paseo", "orca": "Orca"}[s] for s in ui_found)
-            opts.append(("pair", f"● {t('ai_menu_pair')} · {shell_names}"))
+            opts.append(("pair", f"● {ui.ico('pair', t('ai_menu_pair'))} · {shell_names}"))
         if bg_found:
-            opts.append(("services", f"{'●' if bg_active else '○'} {t('ai_menu_services')} · {bg_active}/{len(bg_found)}"))
+            opts.append(("services", f"{'●' if bg_active else '○'} {ui.ico('service', t('ai_menu_services'))} · {bg_active}/{len(bg_found)}"))
         if "skillshare" in found:
-            opts.append(("sync", f"● {t('ai_menu_sync')}"))
+            opts.append(("sync", f"● {ui.ico('sync', t('ai_menu_sync'))}"))
         if found:
-            opts.append(("status", t("ai_menu_status")))
-            opts.append(("remove", t("ai_menu_remove")))
-        opts.append(("back", t("back")))
+            opts.append(("status", ui.ico("status", t("ai_menu_status"))))
+            opts.append(("remove", ui.ico("remove", t("ai_menu_remove"))))
+        opts.append(("back", ui.ico("back", t("back"))))
 
         choice = ui.select(t("ai_menu_title"), opts, allow_cancel=True)
         if choice in (None, "back"):
             return
-        if choice == "install":
-            st = load_server_state(data_dir)
-            picked, _, _ = prompt_ai_selection(preselected=st.get("ai_tools", []), quick=False)
-            if picked:
-                apply_ai_setup(
-                    repo_root, data_dir, user, picked,
-                    interactive=True, tailscale_cb=install_tailscale,
-                )
-                ui.ok(t("ai_updated"))
+        try:
+            if choice == "install":
+                st = load_server_state(data_dir)
+                picked, _, _ = prompt_ai_selection(preselected=st.get("ai_tools", []), quick=False)
+                if picked:
+                    apply_ai_setup(
+                        repo_root, data_dir, user, picked,
+                        interactive=True, tailscale_cb=install_tailscale,
+                    )
+                    ui.ok(t("ai_updated"))
+                    connect_lines = agent_connect_lines(data_dir, user)
+                    if connect_lines:
+                        ui.note_box(t("ai_connect_title"), connect_lines)
+            elif choice == "pair":
+                st = load_server_state(data_dir)
+                user_home = get_user_home(user)
+                found = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
+                ui_ids = [tid for tid in ("t3code", "paseo", "orca") if tid in found]
+                cli_ids = [tool.id for tool in tools_by_layer("cli") if tool.id in found]
+                if not ui_ids:
+                    ui.info(t("ai_pair_none"))
+                else:
+                    if cli_ids:
+                        configure_agent_logins(user, cli_ids)
+                    voice_backend = "speaches" if "speaches" in found else ("tinyasr" if "tinyasr" in found else "")
+                    configure_installed_shells(
+                        repo_root, data_dir, user, ui_ids,
+                        voice_backend=voice_backend,
+                        ask_first=False,
+                        tailscale_cb=install_tailscale,
+                    )
+            elif choice == "services":
+                action_manage_services(repo_root, data_dir, user)
+            elif choice == "sync":
+                with ui.Spinner(t("ai_skillshare_syncing")):
+                    _run_agents_sh(repo_root, ["skillshare-sync", user], capture=True)
+                ui.ok(t("ai_skillshare_synced"))
+            elif choice == "remove":
+                action_uninstall_tool(repo_root, data_dir, user)
+            elif choice == "status":
+                lines = agent_usage_lines(data_dir, user, with_status=True)
+                ui.note_box(t("ai_status_title"), lines or [t("ai_none_installed")])
                 connect_lines = agent_connect_lines(data_dir, user)
                 if connect_lines:
                     ui.note_box(t("ai_connect_title"), connect_lines)
-        elif choice == "pair":
-            st = load_server_state(data_dir)
-            user_home = get_user_home(user)
-            found = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
-            ui_ids = [tid for tid in ("t3code", "paseo", "orca") if tid in found]
-            cli_ids = [tool.id for tool in tools_by_layer("cli") if tool.id in found]
-            if not ui_ids:
-                ui.info(t("ai_pair_none"))
-            else:
-                if cli_ids:
-                    configure_agent_logins(user, cli_ids)
-                voice_backend = "speaches" if "speaches" in found else ("tinyasr" if "tinyasr" in found else "")
-                configure_installed_shells(
-                    repo_root, data_dir, user, ui_ids,
-                    voice_backend=voice_backend,
-                    ask_first=False,
-                    tailscale_cb=install_tailscale,
-                )
-        elif choice == "services":
-            action_manage_services(repo_root, data_dir, user)
-        elif choice == "sync":
-            with ui.Spinner(t("ai_skillshare_syncing")):
-                _run_agents_sh(repo_root, ["skillshare-sync", user], capture=True)
-            ui.ok(t("ai_skillshare_synced"))
-        elif choice == "remove":
-            action_uninstall_tool(repo_root, data_dir, user)
-        elif choice == "status":
-            lines = agent_usage_lines(data_dir, user, with_status=True)
-            ui.note_box(t("ai_status_title"), lines or [t("ai_none_installed")])
-            connect_lines = agent_connect_lines(data_dir, user)
-            if connect_lines:
-                ui.note_box(t("ai_connect_title"), connect_lines)
+        except ui.GoBack:
+            continue

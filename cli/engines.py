@@ -144,20 +144,24 @@ def prompt_domain_choice(current_domain: str = "", *, allow_local: bool = True) 
     temp_dom = ip_to_sslip(pub_ip) if pub_ip else ""
     opts: list[tuple[str, str, str]] = []
     if temp_dom:
-        opts.append(("temp", t("dom_temp_title", temp=temp_dom), t("dom_temp_hint")))
-    opts.append(("custom", t("dom_custom_title"), t("dom_custom_hint", ip=pub_ip or "VPS_IP")))
+        opts.append(("temp", ui.ico("cloud", t("dom_temp_title", temp=temp_dom)), t("dom_temp_hint")))
+    opts.append(("custom", ui.ico("web", t("dom_custom_title")), t("dom_custom_hint", ip=pub_ip or "VPS_IP")))
     if allow_local:
-        opts.append(("local", t("dom_local_title"), t("dom_local_hint")))
-    pick = ui.select(t("ob_step_domain"), opts, default=0)
-    if pick == "temp" and temp_dom:
-        return temp_dom
-    if pick == "local":
-        return LOCAL_DOMAIN_SENTINEL
-    if pub_ip:
-        ui.dim(t("dom_dns_hint", ip=pub_ip))
-    default_dom = current_domain if (is_valid_domain(current_domain) and not is_opsh_cloud_domain(current_domain)) else ""
-    entered = ui.prompt_text(t("dom_enter"), default=default_dom, validator=_validate_selfhosted_domain)
-    return normalize_domain(entered)
+        opts.append(("local", ui.ico("lock", t("dom_local_title")), t("dom_local_hint")))
+    while True:
+        pick = ui.select(t("ob_step_domain"), opts, default=0)
+        if pick == "temp" and temp_dom:
+            return temp_dom
+        if pick == "local":
+            return LOCAL_DOMAIN_SENTINEL
+        if pub_ip:
+            ui.dim(t("dom_dns_hint", ip=pub_ip))
+        default_dom = current_domain if (is_valid_domain(current_domain) and not is_opsh_cloud_domain(current_domain)) else ""
+        try:
+            entered = ui.prompt_text(t("dom_enter"), default=default_dom, validator=_validate_selfhosted_domain)
+            return normalize_domain(entered)
+        except ui.GoBack:
+            continue
 
 
 def _strict_ipv4(raw: str) -> str:
@@ -716,59 +720,74 @@ def action_switch_engine_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None
     has_existing = current != "none" or bool(st.get("web_enabled"))
     lang = get_lang()
 
-    if has_existing:
-        cur_lbl = _engine_display_name(current, lang) if current != "none" else ("Чистый Docker" if lang == "ru" else "Clean Docker")
-        ui.info(t("eng_current", engine=cur_lbl))
+    while True:
+        st = load_server_state(d_dir)
+        current = get_deploy_engine(d_dir)
+        has_existing = current != "none" or bool(st.get("web_enabled"))
 
-    opts: list[tuple[str, str, str]] = []
-    for spec in ENGINE_SPECS:
-        title = spec.title_ru if lang == "ru" else spec.title_en
-        hint = spec.hint_ru if lang == "ru" else spec.hint_en
-        is_active = has_existing and spec.id == current
-        prefix = "● " if is_active else "○ "
-        opts.append((f"eng:{spec.id}", f"{prefix}{title}", hint))
-    opts.append(("back", t("back"), ""))
+        if has_existing:
+            cur_lbl = _engine_display_name(current, lang) if current != "none" else ("Чистый Docker" if lang == "ru" else "Clean Docker")
+            ui.info(t("eng_current", engine=cur_lbl))
 
-    choice = ui.select(t("eng_menu_title"), opts, allow_cancel=True)
-    if choice in (None, "back") or not choice.startswith("eng:"):
+        opts: list[tuple[str, str, str]] = []
+        for spec in ENGINE_SPECS:
+            title = spec.title_ru if lang == "ru" else spec.title_en
+            hint = spec.hint_ru if lang == "ru" else spec.hint_en
+            is_active = has_existing and spec.id == current
+            prefix = "● " if is_active else "○ "
+            ic_name = "docker" if spec.id == "none" else "web"
+            opts.append((f"eng:{spec.id}", f"{prefix}{ui.ico(ic_name, title)}", hint))
+        opts.append(("back", ui.ico("back", t("back")), ""))
+
+        choice = ui.select(t("eng_menu_title"), opts, allow_cancel=True)
+        if choice in (None, "back") or not choice.startswith("eng:"):
+            return
+        target = choice.split(":", 1)[1]
+        target_lbl = _engine_display_name(target, lang) if target != "none" else ("Чистый Docker" if lang == "ru" else "Clean Docker")
+        if has_existing and target == current:
+            ui.info(t("eng_already", engine=target_lbl))
+            continue
+        try:
+            spec = get_engine(target)
+            ram_mb = detect_ram_mb()
+            if spec and ram_mb > 0 and ram_mb < spec.min_ram_mb:
+                ui.warn(t("eng_low_ram", engine=target_lbl, ram=ram_mb, min_ram=spec.min_ram_mb))
+                if not ui.confirm(t("eng_low_ram_continue", engine=target_lbl), default=False):
+                    continue
+
+            if not has_existing:
+                if not ui.confirm(t("eng_install_confirm", engine=target_lbl), default=True):
+                    continue
+            else:
+                old_lbl = _engine_display_name(current, lang) if current != "none" else ("Чистый Docker" if lang == "ru" else "Clean Docker")
+                if not ui.confirm(t("eng_switch_confirm", old=old_lbl, new=target_lbl), default=True):
+                    continue
+
+            domain, email = "", ""
+            if target == "openship":
+                cur_env = read_env(d_dir / ".env")
+                cur_dom = normalize_domain(cur_env.get("SERVER_DOMAIN", ""))
+                if is_valid_domain(cur_dom) and not is_opsh_cloud_domain(cur_dom):
+                    domain = cur_dom
+                    email = cur_env.get("ACME_EMAIL", "").strip() or f"admin@{domain}"
+                else:
+                    while True:
+                        domain = prompt_domain_choice()
+                        default_mail = "admin@openship.local" if domain == LOCAL_DOMAIN_SENTINEL else f"admin@{domain}"
+                        try:
+                            email = ui.prompt_text(
+                                t("ob_email_prompt"),
+                                default=default_mail,
+                                validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
+                            )
+                            break
+                        except ui.GoBack:
+                            continue
+        except ui.GoBack:
+            continue
+
+        switch_engine(repo_root, d_dir, target, user=user, interactive=False, domain=domain, email=email)
+        ui.ok(t("eng_switched", engine=target_lbl))
+        from cli.actions import show_access_card
+        show_access_card(repo_root, d_dir)
         return
-    target = choice.split(":", 1)[1]
-    target_lbl = _engine_display_name(target, lang) if target != "none" else ("Чистый Docker" if lang == "ru" else "Clean Docker")
-    if has_existing and target == current:
-        ui.info(t("eng_already", engine=target_lbl))
-        return
-    spec = get_engine(target)
-    ram_mb = detect_ram_mb()
-    if spec and ram_mb > 0 and ram_mb < spec.min_ram_mb:
-        ui.warn(t("eng_low_ram", engine=target_lbl, ram=ram_mb, min_ram=spec.min_ram_mb))
-        if not ui.confirm(t("eng_low_ram_continue", engine=target_lbl), default=False):
-            return
-
-    if not has_existing:
-        if not ui.confirm(t("eng_install_confirm", engine=target_lbl), default=True):
-            return
-    else:
-        old_lbl = _engine_display_name(current, lang) if current != "none" else ("Чистый Docker" if lang == "ru" else "Clean Docker")
-        if not ui.confirm(t("eng_switch_confirm", old=old_lbl, new=target_lbl), default=True):
-            return
-
-    domain, email = "", ""
-    if target == "openship":
-        cur_env = read_env(d_dir / ".env")
-        cur_dom = normalize_domain(cur_env.get("SERVER_DOMAIN", ""))
-        if is_valid_domain(cur_dom) and not is_opsh_cloud_domain(cur_dom):
-            domain = cur_dom
-            email = cur_env.get("ACME_EMAIL", "").strip() or f"admin@{domain}"
-        else:
-            domain = prompt_domain_choice()
-            default_mail = "admin@openship.local" if domain == LOCAL_DOMAIN_SENTINEL else f"admin@{domain}"
-            email = ui.prompt_text(
-                t("ob_email_prompt"),
-                default=default_mail,
-                validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
-            )
-
-    switch_engine(repo_root, d_dir, target, user=user, interactive=False, domain=domain, email=email)
-    ui.ok(t("eng_switched", engine=target_lbl))
-    from cli.actions import show_access_card
-    show_access_card(repo_root, d_dir)

@@ -205,12 +205,18 @@ def format_passport_lines(info: dict[str, object], lang: str = "en", *, include_
     lbl_dsk = "Диск   " if ru else "Disk   "
     lbl_net = "Сеть   " if ru else "Network"
 
+    from cli import ui
+    ic_os = ui.icon("server")
+    ic_cpu = ui.icon("cpu")
+    ic_ram = ui.icon("ram")
+    ic_dsk = ui.icon("disk")
+    ic_net = ui.icon("web")
     lines = [
-        f"◆ {lbl_os}  {os_str} · {kernel} ({meta})",
-        f"◆ {lbl_cpu}  {cores} vCPU · {cpu_model}",
-        f"◆ {lbl_ram}  {ram_row}",
-        f"◆ {lbl_dsk}  {disk_row}",
-        f"◆ {lbl_net}  {net_row}",
+        f"{ic_os}  {lbl_os}  {os_str} · {kernel} ({meta})",
+        f"{ic_cpu}  {lbl_cpu}  {cores} vCPU · {cpu_model}",
+        f"{ic_ram}  {lbl_ram}  {ram_row}",
+        f"{ic_dsk}  {lbl_dsk}  {disk_row}",
+        f"{ic_net}  {lbl_net}  {net_row}",
     ]
     if include_hint and 0 < ram_tot < 3000:
         lines.append("")
@@ -346,32 +352,41 @@ def format_dashboard_passport(
     if up_str != "—":
         net_parts.append(f"{'аптайм' if ru else 'uptime'} {up_str}")
 
+    from cli import ui
+    ic_os = ui.icon("server")
+    ic_cpu = ui.icon("cpu")
+    ic_ram = ui.icon("ram")
+    ic_dsk = ui.icon("disk")
+    ic_net = ui.icon("web")
+    ic_sec = ui.icon("shield")
+    ic_act = ui.icon("features")
+
     if ru:
         rows = [
-            f"◆ Система     {sys_val}",
-            f"◆ Процессор   {cores} vCPU · {cpu_model}{load_str}",
-            f"◆ Память      {ram_row}",
-            f"◆ Диск        {disk_row}",
-            f"◆ Сеть        {' · '.join(net_parts) if net_parts else host}",
+            f"{ic_os}  Система     {sys_val}",
+            f"{ic_cpu}  Процессор   {cores} vCPU · {cpu_model}{load_str}",
+            f"{ic_ram}  Память      {ram_row}",
+            f"{ic_dsk}  Диск        {disk_row}",
+            f"{ic_net}  Сеть        {' · '.join(net_parts) if net_parts else host}",
         ]
         if security_summary:
-            rows.append(f"◆ Защита      {security_summary}")
+            rows.append(f"{ic_sec}  Защита      {security_summary}")
         if active_summary:
-            rows.append(f"◆ Активно     {active_summary}")
+            rows.append(f"{ic_act}  Активно     {active_summary}")
         if reboot_required:
             rows.extend(["", "▲ Нужна перезагрузка для нового ядра: sudo reboot"])
     else:
         rows = [
-            f"◆ System      {sys_val}",
-            f"◆ CPU         {cores} vCPU · {cpu_model}{load_str}",
-            f"◆ RAM         {ram_row}",
-            f"◆ Disk        {disk_row}",
-            f"◆ Network     {' · '.join(net_parts) if net_parts else host}",
+            f"{ic_os}  System      {sys_val}",
+            f"{ic_cpu}  CPU         {cores} vCPU · {cpu_model}{load_str}",
+            f"{ic_ram}  RAM         {ram_row}",
+            f"{ic_dsk}  Disk        {disk_row}",
+            f"{ic_net}  Network     {' · '.join(net_parts) if net_parts else host}",
         ]
         if security_summary:
-            rows.append(f"◆ Security    {security_summary}")
+            rows.append(f"{ic_sec}  Security    {security_summary}")
         if active_summary:
-            rows.append(f"◆ Active      {active_summary}")
+            rows.append(f"{ic_act}  Active      {active_summary}")
         if reboot_required:
             rows.extend(["", "▲ Reboot required for updated kernel: sudo reboot"])
     return title, rows

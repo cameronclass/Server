@@ -152,47 +152,50 @@ def _local_ssh_setup(repo_root: Path, default_user: str = "", *, auto_start: boo
 
     while True:
         mode = ui.select(t("ob_ssh_key_mode"), [
-            ("github", t("ob_ssh_mode_gh"), t("ob_ssh_mode_gh_hint")),
-            ("create", t("ob_ssh_mode_create"), t("ob_ssh_mode_create_hint")),
-            ("tailscale", t("ob_ssh_mode_ts"), t("ob_ssh_mode_ts_hint")),
-            ("password", t("ob_ssh_mode_pw"), t("ob_ssh_mode_pw_hint")),
+            ("github", ui.ico("github", t("ob_ssh_mode_gh")), t("ob_ssh_mode_gh_hint")),
+            ("create", ui.ico("key", t("ob_ssh_mode_create")), t("ob_ssh_mode_create_hint")),
+            ("tailscale", ui.ico("network", t("ob_ssh_mode_ts")), t("ob_ssh_mode_ts_hint")),
+            ("password", ui.ico("lock", t("ob_ssh_mode_pw")), t("ob_ssh_mode_pw_hint")),
         ], default=0) or "github"
 
         provision_args = ["bash", str(repo_root / "system/ssh.sh"), "provision", user]
         unix_pw, sudo_mode = "", "nopasswd"
 
-        if mode == "github":
-            gh = ui.prompt_text(t("rem_gh_prompt"), validator=lambda v: None if is_valid_github_user(v) else t("rem_gh_err"))
-            try:
-                with ui.Spinner(t("rem_fetching_keys", gh=gh)):
-                    keys = fetch_github_keys(gh)
-                if not keys:
-                    ui.err(t("rem_no_keys", gh=gh))
+        try:
+            if mode == "github":
+                gh = ui.prompt_text(t("rem_gh_prompt"), validator=lambda v: None if is_valid_github_user(v) else t("rem_gh_err"))
+                try:
+                    with ui.Spinner(t("rem_fetching_keys", gh=gh)):
+                        keys = fetch_github_keys(gh)
+                    if not keys:
+                        ui.err(t("rem_no_keys", gh=gh))
+                        continue
+                    ui.ok(t("rem_keys_found", count=len(keys), gh=gh))
+                except Exception as exc:
+                    ui.error_box(t("err_title"), str(exc))
                     continue
-                ui.ok(t("rem_keys_found", count=len(keys), gh=gh))
-            except Exception as exc:
-                ui.error_box(t("err_title"), str(exc))
-                continue
-            provision_args += ["--github", gh]
-        elif mode == "create":
-            ui.note_box(t("ob_ssh_create_title"), [t("ob_ssh_create_line1"), "  ssh-keygen -t ed25519 && cat ~/.ssh/id_ed25519.pub", t("ob_ssh_create_line2")])
-            pubkey = ui.prompt_text(t("ob_ssh_paste_prompt"), validator=lambda v: None if is_valid_ssh_pubkey(v) else t("ob_ssh_paste_err"))
-            provision_args += ["--key", pubkey]
-        elif mode == "tailscale":
-            provision_args += ["--no-key"]
-        elif mode == "password":
-            ui.warn(t("ob_ssh_pw_warn"))
-            unix_pw, sudo_mode = _prompt_unix_password("ob_pw_prompt"), "password"
-            provision_args += ["--password-stdin"]
-
-        if mode != "password":
-            sudo_mode = ui.select(t("ob_sudo_prompt"), [
-                ("nopasswd", t("ob_sudo_nopass"), t("ob_sudo_nopass_hint")),
-                ("password", t("ob_sudo_pass"), t("ob_sudo_pass_hint")),
-            ], default=0) or "nopasswd"
-            if sudo_mode == "password":
-                unix_pw = _prompt_unix_password("ob_sudo_pw_prompt")
+                provision_args += ["--github", gh]
+            elif mode == "create":
+                ui.note_box(t("ob_ssh_create_title"), [t("ob_ssh_create_line1"), "  ssh-keygen -t ed25519 && cat ~/.ssh/id_ed25519.pub", t("ob_ssh_create_line2")])
+                pubkey = ui.prompt_text(t("ob_ssh_paste_prompt"), validator=lambda v: None if is_valid_ssh_pubkey(v) else t("ob_ssh_paste_err"))
+                provision_args += ["--key", pubkey]
+            elif mode == "tailscale":
+                provision_args += ["--no-key"]
+            elif mode == "password":
+                ui.warn(t("ob_ssh_pw_warn"))
+                unix_pw, sudo_mode = _prompt_unix_password("ob_pw_prompt"), "password"
                 provision_args += ["--password-stdin"]
+
+            if mode != "password":
+                sudo_mode = ui.select(t("ob_sudo_prompt"), [
+                    ("nopasswd", ui.ico("check", t("ob_sudo_nopass")), t("ob_sudo_nopass_hint")),
+                    ("password", ui.ico("lock", t("ob_sudo_pass")), t("ob_sudo_pass_hint")),
+                ], default=0) or "nopasswd"
+                if sudo_mode == "password":
+                    unix_pw = _prompt_unix_password("ob_sudo_pw_prompt")
+                    provision_args += ["--password-stdin"]
+        except ui.GoBack:
+            continue
 
         with ui.Spinner(t("rem_provisioning", user=user)):
             _run_provision_with_stdin(repo_root, provision_args + ["--sudo-mode", sudo_mode], unix_pw)
@@ -260,15 +263,19 @@ def _local_ssh_setup(repo_root: Path, default_user: str = "", *, auto_start: boo
 
 
 def _prompt_projects_dir() -> str:
-    pick = ui.select(t("ob_proj_dir_prompt"), [
-        ("Github", "~/Github", t("ob_proj_dir_gh_hint")),
-        ("Gitlab", "~/Gitlab", t("ob_proj_dir_gl_hint")),
-        ("Projects", "~/Projects", t("ob_proj_dir_gen_hint")),
-        ("__custom__", t("ob_proj_dir_custom"), t("ob_proj_dir_custom_hint")),
-    ], default=0) or "Github"
-    if pick != "__custom__":
-        return pick
-    return ui.prompt_text(t("ob_proj_dir_enter"), default="Projects", validator=lambda v: None if is_valid_folder_name(v) else t("ob_proj_dir_err"))
+    while True:
+        pick = ui.select(t("ob_proj_dir_prompt"), [
+            ("Github", ui.ico("folder", "~/Github"), t("ob_proj_dir_gh_hint")),
+            ("Gitlab", ui.ico("folder", "~/Gitlab"), t("ob_proj_dir_gl_hint")),
+            ("Projects", ui.ico("folder", "~/Projects"), t("ob_proj_dir_gen_hint")),
+            ("__custom__", ui.ico("folder", t("ob_proj_dir_custom")), t("ob_proj_dir_custom_hint")),
+        ], default=0) or "Github"
+        if pick != "__custom__":
+            return pick
+        try:
+            return ui.prompt_text(t("ob_proj_dir_enter"), default="Projects", validator=lambda v: None if is_valid_folder_name(v) else t("ob_proj_dir_err"))
+        except ui.GoBack:
+            continue
 
 
 def _resolve_target_user(*, provisioned_user: str, cli_user: str | None, role: str, non_interactive: bool) -> str:
@@ -306,13 +313,19 @@ def _folders_for_role(role: str, has_workspace: bool, projects_dir: str = "Githu
 
 def _prompt_deploy_engine(ram_mb: int) -> str:
     lang = get_lang()
-    opts = [(s.id, s.title_ru if lang == "ru" else s.title_en, s.hint_ru if lang == "ru" else s.hint_en) for s in ENGINE_SPECS]
+    opts = [
+        (s.id, ui.ico("docker" if s.id == "none" else "web", s.title_ru if lang == "ru" else s.title_en), s.hint_ru if lang == "ru" else s.hint_en)
+        for s in ENGINE_SPECS
+    ]
     while True:
         picked = ui.select(t("ob_engine_prompt"), opts, default=0) or "openship"
         spec = get_engine(picked)
         if spec and ram_mb > 0 and ram_mb < spec.min_ram_mb:
             ui.warn(t("eng_low_ram", engine=picked, ram=ram_mb, min_ram=spec.min_ram_mb))
-            if not ui.confirm(t("eng_low_ram_continue", engine=picked), default=False):
+            try:
+                if not ui.confirm(t("eng_low_ram_continue", engine=picked), default=False):
+                    continue
+            except ui.GoBack:
                 continue
         return picked
 
@@ -320,9 +333,9 @@ def _prompt_deploy_engine(ram_mb: int) -> str:
 def _prompt_terminal_style() -> tuple[bool, str, bool]:
     """Single compact prompt replacing 3 separate terminal/font/MOTD questions."""
     pick = ui.select(t("ob_term_prompt"), [
-        ("nerd", t("ob_term_nerd_title", glyph="\uf07c"), t("ob_term_nerd_hint")),
-        ("plain", t("ob_term_plain_title"), t("ob_term_plain_hint")),
-        ("no", t("ob_term_no_title"), t("ob_term_no_hint")),
+        ("nerd", ui.ico("terminal", t("ob_term_nerd_title", glyph="\uf07c")), t("ob_term_nerd_hint")),
+        ("plain", ui.ico("terminal", t("ob_term_plain_title")), t("ob_term_plain_hint")),
+        ("no", ui.ico("cancel", t("ob_term_no_title")), t("ob_term_no_hint")),
     ], default=0) or "nerd"
     if pick == "no":
         return False, "none", False
@@ -349,27 +362,27 @@ def _build_tune_options(
     ru = get_lang() == "ru"
 
     opts: list[tuple[str, str]] = [
-        ("ips", t("plan_tune_ips", ips="CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban")),
+        ("ips", ui.ico("shield", t("plan_tune_ips", ips="CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban"))),
     ]
     tags: list[str] = ["CrowdSec"]
 
     if chosen_role != "security":
-        opts.append(("proj", t("plan_tune_proj", folder=projects_dir)))
+        opts.append(("proj", ui.ico("folder", t("plan_tune_proj", folder=projects_dir))))
         tags.append("папка" if ru else "folder")
     if has_web and chosen_engine == "openship":
-        opts.append(("email", t("plan_tune_email", email=acme_email)))
+        opts.append(("email", ui.ico("mail", t("plan_tune_email", email=acme_email))))
         tags.append("email")
     if has_agents:
         has_ss = "skillshare" in ai_tools
-        opts.append(("skillshare", t("plan_tune_skillshare", state=t("sec_on") if has_ss else t("sec_off"))))
+        opts.append(("skillshare", ui.ico("sync", t("plan_tune_skillshare", state=t("sec_on") if has_ss else t("sec_off")))))
         tags.append("SkillShare")
         if not ssh_tailscale_only:
-            opts.append(("ts", t("plan_tune_ts", state=t("sec_on") if want_tailscale else t("sec_off"))))
+            opts.append(("ts", ui.ico("network", t("plan_tune_ts", state=t("sec_on") if want_tailscale else t("sec_off")))))
             tags.append("Tailscale")
     if want_shell:
-        opts.append(("motd", t("sec_toggle_motd", state=t("sec_on") if want_motd else t("sec_off"))))
+        opts.append(("motd", ui.ico("terminal", t("sec_toggle_motd", state=t("sec_on") if want_motd else t("sec_off")))))
         tags.append("MOTD")
-    opts.append(("back", t("back")))
+    opts.append(("back", ui.ico("back", t("back"))))
     return opts, tags
 
 
@@ -427,145 +440,250 @@ def run_onboard(
             ui.warn(t("cancel"))
             return 0
 
-        # Step 1: Role
-        if not chosen_role:
-            chosen_role = ui.select(t("ob_role_prompt"), [
-                ("security", t("role_security_title"), t("role_security_hint")),
-                ("web", t("role_web_title"), t("role_web_hint")),
-                ("agents", t("role_agents_title"), t("role_agents_hint")),
-                ("full", t("role_full_title"), t("role_full_hint")),
-            ], default=0) or "security"
+        # Reversible interactive wizard: Esc / Ctrl+C steps back cleanly to the previous shown screen
+        cli_role_fixed = bool(chosen_role)
+        cli_engine_fixed = bool(chosen_engine)
+        cli_domain_fixed = bool(chosen_domain)
+        ssh_done = False
+        history: list[str] = []
+        step = "role"
 
-        has_web, has_agents = chosen_role in ("web", "full"), chosen_role in ("agents", "full")
+        def _go_back() -> str | None:
+            return history.pop() if history else None
 
-        # SSH setup ONLY when SSH is not already hardened (auto-starts directly for security-only role)
-        ssh_res = (
-            {"changed": False, "user": "", "auth_mode": "key", "ssh_port": ssh_port, "sudo_mode": "nopasswd", "tailscale_only": False}
-            if pf_decisions.get("keep_ssh_config")
-            else _local_ssh_setup(
-                repo_root,
-                default_user=user or get_server_user() or "admin",
-                auto_start=(chosen_role == "security"),
-            )
-        )
-        ssh_changed, ssh_auth_mode, ssh_port = bool(ssh_res["changed"]), str(ssh_res["auth_mode"]), int(ssh_res["ssh_port"])
-        sudo_mode, ssh_tailscale_only = str(ssh_res["sudo_mode"]), bool(ssh_res["tailscale_only"])
-        target_user = _resolve_target_user(provisioned_user=str(ssh_res["user"]), cli_user=user, role=chosen_role, non_interactive=False)
+        while step != "done":
+            if step == "role":
+                if cli_role_fixed:
+                    step = "ssh"
+                    continue
+                try:
+                    chosen_role = ui.select(t("ob_role_prompt"), [
+                        ("security", ui.ico("shield", t("role_security_title")), t("role_security_hint")),
+                        ("web", ui.ico("web", t("role_web_title")), t("role_web_hint")),
+                        ("agents", ui.ico("ai", t("role_agents_title")), t("role_agents_hint")),
+                        ("full", ui.ico("features", t("role_full_title")), t("role_full_hint")),
+                    ], default=0) or "security"
+                except ui.GoBack:
+                    ui.warn(t("cancel"))
+                    return 0
+                history.append("role")
+                step = "ssh"
 
-        # Step 2: Single hosting platform + address (only for web / full)
-        if has_web:
-            if pf_decisions.get("prefer_no_web_engine"):
-                chosen_engine = "none"
-            elif not chosen_engine:
-                chosen_engine = _prompt_deploy_engine(ram_mb)
-            if chosen_engine == "openship":
-                if not chosen_domain:
-                    chosen_domain = prompt_domain_choice()
-                if chosen_domain == LOCAL_DOMAIN_SENTINEL:
-                    chosen_domain = ""
-                    acme_email = "admin@openship.local"
-                elif is_temp_domain(chosen_domain):
-                    acme_email = f"admin@{chosen_domain}"
-                else:
-                    acme_email = ui.prompt_text(
-                        t("ob_email_prompt"),
-                        default=f"admin@{chosen_domain}",
-                        validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
+            elif step == "ssh":
+                has_web, has_agents = chosen_role in ("web", "full"), chosen_role in ("agents", "full")
+                if ssh_done or pf_decisions.get("keep_ssh_config"):
+                    if not target_user:
+                        target_user = _resolve_target_user(provisioned_user="", cli_user=user, role=chosen_role, non_interactive=False)
+                    step = "web"
+                    continue
+                try:
+                    ssh_res = _local_ssh_setup(
+                        repo_root,
+                        default_user=user or get_server_user() or "admin",
+                        auto_start=(chosen_role == "security"),
                     )
+                    ssh_changed, ssh_auth_mode, ssh_port = bool(ssh_res["changed"]), str(ssh_res["auth_mode"]), int(ssh_res["ssh_port"])
+                    sudo_mode, ssh_tailscale_only = str(ssh_res["sudo_mode"]), bool(ssh_res["tailscale_only"])
+                    target_user = _resolve_target_user(provisioned_user=str(ssh_res["user"]), cli_user=user, role=chosen_role, non_interactive=False)
+                    ssh_done = True
+                    if not _ssh_is_hardened():
+                        history.append("ssh")
+                    step = "web"
+                except ui.GoBack:
+                    prev = _go_back()
+                    if prev is None:
+                        ui.warn(t("cancel"))
+                        return 0
+                    step = prev
 
-        # Step 3: AI Agents (2 crisp prompts for agents / full)
-        if has_agents:
-            ai_tools, workspace_repo, needs_private_net = prompt_ai_selection(quick=True)
-            if needs_private_net and not want_tailscale and not ssh_tailscale_only:
-                want_tailscale = ui.confirm(t("ai_tailscale_offer"), default=False)
-
-        # Step 4: One-question clean terminal setup (only for web / agents / full)
-        if chosen_role != "security":
-            want_shell, shell_style, want_motd = _prompt_terminal_style()
-
-        # Final Plan Card with optional fine-tune submenu (zero extra screens by default)
-        while True:
-            folders = _folders_for_role(chosen_role, bool(workspace_repo), projects_dir)
-            ips_lbl = "CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban"
-            auth_lbl = t(f"plan_auth_{ssh_auth_mode}") if ssh_auth_mode in ("key", "password", "tailscale") else ssh_auth_mode
-            ssh_lbl = f"{auth_lbl} ({t('plan_port', port=ssh_port)})" + (f" · {t('plan_ts_only')}" if ssh_tailscale_only else "")
-            plan_lines = [
-                f"{t('plan_role')}:    {t(f'role_{chosen_role}_title')}",
-                f"{t('plan_user')}:    {target_user or t('plan_user_root')}",
-                f"{t('plan_security')}: {ssh_lbl} · {ips_lbl}",
-                f"{t('plan_folders')}: {', '.join('~/' + f for f in folders) if target_user else str(repo_root)}",
-            ]
-            if want_shell:
-                sh_style_lbl = t("plan_shell_nerd") if shell_style == "nerd" else t("plan_shell_plain")
-                motd_suffix = f" + {t('plan_shell_motd')}" if want_motd else ""
-                plan_lines.append(f"{t('plan_shell')}:  zsh + Starship ({sh_style_lbl}{motd_suffix})")
-            if has_web:
-                eng_spec = get_engine(chosen_engine)
-                eng_lbl = (eng_spec.title_ru if get_lang() == "ru" else eng_spec.title_en) if eng_spec else chosen_engine
-                plan_lines.append(f"{t('plan_web')}:    {eng_lbl}")
-                if chosen_engine == "openship" and chosen_domain:
-                    plan_lines.append(f"{t('plan_domain')}:   https://{chosen_domain}")
-                    plan_lines.append(f"Email:      {acme_email}")
-            if has_agents:
-                ai_labels = [
-                    (sp.title_ru if get_lang() == "ru" else sp.title_en) if (sp := get_tool(tid)) else tid
-                    for tid in ai_tools
-                ]
-                plan_lines.append(f"{t('plan_ai')}:      {', '.join(ai_labels) if ai_labels else t('plan_ai_base')}")
-                if workspace_repo:
-                    plan_lines.append(f"{t('plan_ws')}:     {workspace_repo}")
-            if want_tailscale and not ssh_tailscale_only:
-                plan_lines.append(t("plan_ts_extra"))
-            ui.note_box(t("plan_title"), plan_lines)
-
-            tune_opts, tune_tags = _build_tune_options(
-                chosen_role=chosen_role,
-                chosen_engine=chosen_engine,
-                ips_engine=ips_engine,
-                projects_dir=projects_dir,
-                acme_email=acme_email,
-                ai_tools=ai_tools,
-                workspace_repo=workspace_repo,
-                want_tailscale=want_tailscale,
-                ssh_tailscale_only=ssh_tailscale_only,
-                want_shell=want_shell,
-                want_motd=want_motd,
-            )
-
-            action = ui.select(t("plan_action_prompt"), [
-                ("go", t("plan_start")),
-                ("tune", t("plan_tune", items=", ".join(tune_tags))),
-                ("cancel", t("plan_cancel")),
-            ], default=0, allow_cancel=True)
-            if action == "go":
-                break
-            if action != "tune":
-                ui.warn(t("cancel"))
-                return 0
-
-            t_pick = ui.select(t("plan_tune_title"), tune_opts, default=0, allow_cancel=True)
-            if t_pick == "ips":
-                ips_engine = ui.select(t("ob_ips_prompt"), [
-                    ("fail2ban", t("ob_ips_f2b_title"), t("ob_ips_f2b_hint")),
-                    ("crowdsec", t("ob_ips_cs_title"), t("ob_ips_cs_hint")),
-                ], default=0 if ips_engine == "fail2ban" else 1) or "fail2ban"
-            elif t_pick == "proj":
-                projects_dir = _prompt_projects_dir()
-            elif t_pick == "email":
-                acme_email = ui.prompt_text(
-                    t("ob_email_prompt"),
-                    default=acme_email,
-                    validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
-                )
-            elif t_pick == "skillshare":
-                if "skillshare" in ai_tools:
-                    ai_tools = [x for x in ai_tools if x != "skillshare"]
+            elif step == "web":
+                has_web = chosen_role in ("web", "full")
+                if not has_web:
+                    step = "agents"
+                    continue
+                if pf_decisions.get("prefer_no_web_engine"):
+                    chosen_engine = "none"
+                    step = "agents"
+                    continue
+                w_step = 0
+                backed_out = False
+                while w_step < 3:
+                    try:
+                        if w_step == 0:
+                            if not cli_engine_fixed:
+                                chosen_engine = _prompt_deploy_engine(ram_mb)
+                            w_step = 1 if chosen_engine == "openship" else 3
+                        elif w_step == 1:
+                            if not cli_domain_fixed:
+                                chosen_domain = prompt_domain_choice()
+                            if chosen_domain == LOCAL_DOMAIN_SENTINEL:
+                                chosen_domain = ""
+                                acme_email = "admin@openship.local"
+                                w_step = 3
+                            elif is_temp_domain(chosen_domain):
+                                acme_email = f"admin@{chosen_domain}"
+                                w_step = 3
+                            else:
+                                w_step = 2
+                        elif w_step == 2:
+                            acme_email = ui.prompt_text(
+                                t("ob_email_prompt"),
+                                default=acme_email or f"admin@{chosen_domain}",
+                                validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
+                            )
+                            w_step = 3
+                    except ui.GoBack:
+                        if w_step == 2:
+                            w_step = 1 if not cli_domain_fixed else (0 if not cli_engine_fixed else -1)
+                        elif w_step == 1:
+                            w_step = 0 if not cli_engine_fixed else -1
+                        else:
+                            w_step = -1
+                        if w_step < 0:
+                            backed_out = True
+                            break
+                if backed_out:
+                    prev = _go_back()
+                    if prev is None:
+                        ui.warn(t("cancel"))
+                        return 0
+                    step = prev
                 else:
-                    ai_tools = [*ai_tools, "skillshare"]
-            elif t_pick == "ts":
-                want_tailscale = not want_tailscale
-            elif t_pick == "motd":
-                want_motd = not want_motd
+                    history.append("web")
+                    step = "agents"
+
+            elif step == "agents":
+                has_agents = chosen_role in ("agents", "full")
+                if not has_agents:
+                    step = "shell"
+                    continue
+                try:
+                    ai_tools, workspace_repo, needs_private_net = prompt_ai_selection(preselected=ai_tools, quick=True)
+                    if needs_private_net and not want_tailscale and not ssh_tailscale_only:
+                        want_tailscale = ui.confirm(t("ai_tailscale_offer"), default=False)
+                    history.append("agents")
+                    step = "shell"
+                except ui.GoBack:
+                    prev = _go_back()
+                    if prev is None:
+                        ui.warn(t("cancel"))
+                        return 0
+                    step = prev
+
+            elif step == "shell":
+                if chosen_role == "security":
+                    want_shell, shell_style, want_motd = False, "none", False
+                    step = "plan"
+                    continue
+                try:
+                    want_shell, shell_style, want_motd = _prompt_terminal_style()
+                    if shell_style == "plain":
+                        ui.set_icon_mode("plain")
+                    elif shell_style == "nerd":
+                        ui.set_icon_mode("nerd")
+                    history.append("shell")
+                    step = "plan"
+                except ui.GoBack:
+                    prev = _go_back()
+                    if prev is None:
+                        ui.warn(t("cancel"))
+                        return 0
+                    step = prev
+
+            elif step == "plan":
+                has_web, has_agents = chosen_role in ("web", "full"), chosen_role in ("agents", "full")
+                folders = _folders_for_role(chosen_role, bool(workspace_repo), projects_dir)
+                ips_lbl = "CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban"
+                auth_lbl = t(f"plan_auth_{ssh_auth_mode}") if ssh_auth_mode in ("key", "password", "tailscale") else ssh_auth_mode
+                ssh_lbl = f"{auth_lbl} ({t('plan_port', port=ssh_port)})" + (f" · {t('plan_ts_only')}" if ssh_tailscale_only else "")
+                plan_lines = [
+                    f"{t('plan_role')}:    {t(f'role_{chosen_role}_title')}",
+                    f"{t('plan_user')}:    {target_user or t('plan_user_root')}",
+                    f"{t('plan_security')}: {ssh_lbl} · {ips_lbl}",
+                    f"{t('plan_folders')}: {', '.join('~/' + f for f in folders) if target_user else str(repo_root)}",
+                ]
+                if want_shell:
+                    sh_style_lbl = t("plan_shell_nerd") if shell_style == "nerd" else t("plan_shell_plain")
+                    motd_suffix = f" + {t('plan_shell_motd')}" if want_motd else ""
+                    plan_lines.append(f"{t('plan_shell')}:  zsh + Starship ({sh_style_lbl}{motd_suffix})")
+                if has_web:
+                    eng_spec = get_engine(chosen_engine)
+                    eng_lbl = (eng_spec.title_ru if get_lang() == "ru" else eng_spec.title_en) if eng_spec else chosen_engine
+                    plan_lines.append(f"{t('plan_web')}:    {eng_lbl}")
+                    if chosen_engine == "openship" and chosen_domain:
+                        plan_lines.append(f"{t('plan_domain')}:   https://{chosen_domain}")
+                        plan_lines.append(f"Email:      {acme_email}")
+                if has_agents:
+                    ai_labels = [
+                        (sp.title_ru if get_lang() == "ru" else sp.title_en) if (sp := get_tool(tid)) else tid
+                        for tid in ai_tools
+                    ]
+                    plan_lines.append(f"{t('plan_ai')}:      {', '.join(ai_labels) if ai_labels else t('plan_ai_base')}")
+                if want_tailscale and not ssh_tailscale_only:
+                    plan_lines.append(t("plan_ts_extra"))
+                ui.note_box(t("plan_title"), plan_lines)
+
+                tune_opts, tune_tags = _build_tune_options(
+                    chosen_role=chosen_role,
+                    chosen_engine=chosen_engine,
+                    ips_engine=ips_engine,
+                    projects_dir=projects_dir,
+                    acme_email=acme_email,
+                    ai_tools=ai_tools,
+                    workspace_repo=workspace_repo,
+                    want_tailscale=want_tailscale,
+                    ssh_tailscale_only=ssh_tailscale_only,
+                    want_shell=want_shell,
+                    want_motd=want_motd,
+                )
+
+                try:
+                    action = ui.select(t("plan_action_prompt"), [
+                        ("go", ui.ico("play", t("plan_start"))),
+                        ("tune", ui.ico("tune", t("plan_tune", items=", ".join(tune_tags)))),
+                        ("cancel", ui.ico("cancel", t("plan_cancel"))),
+                    ], default=0, allow_cancel=False)
+                except ui.GoBack:
+                    prev = _go_back()
+                    if prev is None:
+                        ui.warn(t("cancel"))
+                        return 0
+                    step = prev
+                    continue
+
+                if action == "go":
+                    step = "done"
+                    continue
+                if action != "tune":
+                    ui.warn(t("cancel"))
+                    return 0
+
+                t_pick = ui.select(t("plan_tune_title"), tune_opts, default=0, allow_cancel=True)
+                try:
+                    if t_pick == "ips":
+                        ips_engine = ui.select(t("ob_ips_prompt"), [
+                            ("fail2ban", ui.ico("shield", t("ob_ips_f2b_title")), t("ob_ips_f2b_hint")),
+                            ("crowdsec", ui.ico("shield", t("ob_ips_cs_title")), t("ob_ips_cs_hint")),
+                        ], default=0 if ips_engine == "fail2ban" else 1) or "fail2ban"
+                    elif t_pick == "proj":
+                        projects_dir = _prompt_projects_dir()
+                    elif t_pick == "email":
+                        acme_email = ui.prompt_text(
+                            t("ob_email_prompt"),
+                            default=acme_email,
+                            validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
+                        )
+                    elif t_pick == "skillshare":
+                        if "skillshare" in ai_tools:
+                            ai_tools = [x for x in ai_tools if x != "skillshare"]
+                        else:
+                            ai_tools = [*ai_tools, "skillshare"]
+                    elif t_pick == "ts":
+                        want_tailscale = not want_tailscale
+                    elif t_pick == "motd":
+                        want_motd = not want_motd
+                except ui.GoBack:
+                    continue
     else:
         chosen_role = chosen_role or "web"
         if chosen_role in ("web", "full"):

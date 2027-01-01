@@ -213,9 +213,9 @@ def harden_ssh_interactive(repo_root: Path, data_dir: Path, user: str = "") -> b
         ui.err(t("ai_no_user"))
         return False
     mode = ui.select(t("sec_ssh_mode_prompt"), [
-        ("key", t("sec_ssh_mode_key"), t("sec_ssh_mode_key_hint")),
-        ("password", t("sec_ssh_mode_pw"), t("sec_ssh_mode_pw_hint")),
-        ("back", t("back"), ""),
+        ("key", ui.ico("key", t("sec_ssh_mode_key")), t("sec_ssh_mode_key_hint")),
+        ("password", ui.ico("lock", t("sec_ssh_mode_pw")), t("sec_ssh_mode_pw_hint")),
+        ("back", ui.ico("back", t("back")), ""),
     ], default=0, allow_cancel=True)
     if mode not in ("key", "password"):
         return False
@@ -263,45 +263,48 @@ def action_security_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         root_closed, pw_closed = _live_ssh_flags()
 
         if root_closed and pw_closed:
-            ssh_lbl = f"● {t('sec_ssh_key_locked')}"
+            ssh_lbl = f"● {ui.ico('lock', t('sec_ssh_key_locked'))}"
         elif root_closed:
-            ssh_lbl = f"● {t('sec_ssh_pw_locked')}"
+            ssh_lbl = f"● {ui.ico('lock', t('sec_ssh_pw_locked'))}"
         else:
-            ssh_lbl = f"○ {t('sec_ssh_root_open')}"
+            ssh_lbl = f"○ {ui.ico('lock', t('sec_ssh_root_open'))}"
 
         ips_lbl = "CrowdSec" if cur_ips == "crowdsec" else "Fail2Ban"
         other_lbl = "CrowdSec" if other_ips == "crowdsec" else "Fail2Ban"
         choice = ui.select(t("sec_menu_title"), [
             ("ssh", ssh_lbl),
-            ("ips", f"● {t('sec_switch_ips', current=ips_lbl, target=other_lbl)}"),
-            ("port", f"● {t('sec_change_port', port=cur_port)}"),
-            ("mail", f"{'●' if mail_on else '○'} {t('sec_toggle_mail', state=t('sec_on') if mail_on else t('sec_off'))}"),
-            ("motd", f"{'●' if motd_on else '○'} {t('sec_toggle_motd', state=t('sec_on') if motd_on else t('sec_off'))}"),
-            ("back", t("back")),
+            ("ips", f"● {ui.ico('shield', t('sec_switch_ips', current=ips_lbl, target=other_lbl))}"),
+            ("port", f"● {ui.ico('port', t('sec_change_port', port=cur_port))}"),
+            ("mail", f"{'●' if mail_on else '○'} {ui.ico('mail', t('sec_toggle_mail', state=t('sec_on') if mail_on else t('sec_off')))}"),
+            ("motd", f"{'●' if motd_on else '○'} {ui.ico('terminal', t('sec_toggle_motd', state=t('sec_on') if motd_on else t('sec_off')))}"),
+            ("back", ui.ico("back", t("back"))),
         ], allow_cancel=True)
 
         if choice in (None, "back"):
             return
-        if choice == "ssh":
-            harden_ssh_interactive(repo_root, d_dir, user=user)
-        elif choice == "ips":
-            with ui.Spinner(t("sec_switching_ips", target=other_ips)):
-                actual = switch_ips_engine(repo_root, d_dir, other_ips, user=user)
-            if actual == other_ips:
-                ui.ok(t("sec_ips_done", engine=actual))
-        elif choice == "port":
-            raw = ui.prompt_text(
-                t("ob_ssh_port_prompt"),
-                default="2222" if cur_port == 22 else "22",
-                validator=lambda v: None if is_valid_custom_ssh_port(v) else t("ob_ssh_port_err"),
-            )
-            change_ssh_port_safe(repo_root, d_dir, int(raw), user=user)
-        elif choice == "mail":
-            with ui.Spinner(t("sec_updating_mail")):
-                changed = toggle_mail_ports(repo_root, d_dir, not mail_on, user=user)
-            if changed:
-                ui.ok(t("sec_mail_done", state=t("sec_on") if not mail_on else t("sec_off")))
-        elif choice == "motd":
-            with ui.Spinner(t("sec_updating_motd")):
-                toggle_motd_banner(repo_root, d_dir, not motd_on, user=user)
-            ui.ok(t("sec_motd_done", state=t("sec_on") if not motd_on else t("sec_off")))
+        try:
+            if choice == "ssh":
+                harden_ssh_interactive(repo_root, d_dir, user=user)
+            elif choice == "ips":
+                with ui.Spinner(t("sec_switching_ips", target=other_ips)):
+                    actual = switch_ips_engine(repo_root, d_dir, other_ips, user=user)
+                if actual == other_ips:
+                    ui.ok(t("sec_ips_done", engine=actual))
+            elif choice == "port":
+                raw = ui.prompt_text(
+                    t("ob_ssh_port_prompt"),
+                    default="2222" if cur_port == 22 else "22",
+                    validator=lambda v: None if is_valid_custom_ssh_port(v) else t("ob_ssh_port_err"),
+                )
+                change_ssh_port_safe(repo_root, d_dir, int(raw), user=user)
+            elif choice == "mail":
+                with ui.Spinner(t("sec_updating_mail")):
+                    changed = toggle_mail_ports(repo_root, d_dir, not mail_on, user=user)
+                if changed:
+                    ui.ok(t("sec_mail_done", state=t("sec_on") if not mail_on else t("sec_off")))
+            elif choice == "motd":
+                with ui.Spinner(t("sec_updating_motd")):
+                    toggle_motd_banner(repo_root, d_dir, not motd_on, user=user)
+                ui.ok(t("sec_motd_done", state=t("sec_on") if not motd_on else t("sec_off")))
+        except ui.GoBack:
+            continue

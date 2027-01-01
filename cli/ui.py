@@ -28,7 +28,99 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 class UserExit(BaseException):
-    """Raised when the user presses q or Esc during a selection prompt to exit serverup."""
+    """Raised when the user presses q during a selection prompt to exit serverup."""
+
+
+class GoBack(Exception):
+    """Raised when the user presses Esc (or Ctrl+C in text input) to return one step back."""
+
+
+_ICON_MODE = "plain" if os.environ.get("SERVERUP_ICONS", "").lower() == "plain" else "nerd"
+
+# Universal FontAwesome 4.x Nerd Font glyphs (work across Nerd Fonts v2 & v3, zero color emojis)
+# paired with crisp plain geometric fallbacks for non-Nerd terminals.
+ICONS: dict[str, tuple[str, str]] = {
+    "card":     ("\uf084", "◆"),
+    "web":      ("\uf0ac", "◎"),
+    "ai":       ("\uf135", "▸"),
+    "features": ("\uf12e", "+"),
+    "health":   ("\uf21e", "♥"),
+    "settings": ("\uf013", "⚙"),
+    "exit":     ("\uf08b", "×"),
+    "back":     ("\uf060", "←"),
+    "shield":   ("\uf132", "◆"),
+    "lock":     ("\uf023", "◆"),
+    "port":     ("\uf0ec", "⇄"),
+    "mail":     ("\uf0e0", "✉"),
+    "terminal": ("\uf120", ">"),
+    "github":   ("\uf09b", "◆"),
+    "update":   ("\uf021", "↻"),
+    "lang":     ("\uf1ab", "A"),
+    "network":  ("\uf0e8", "◈"),
+    "docker":   ("\uf1b2", "▣"),
+    "speed":    ("\uf0e4", "»"),
+    "clean":    ("\uf1f8", "⌫"),
+    "check":    ("\uf058", "✓"),
+    "install":  ("\uf019", "↓"),
+    "pair":     ("\uf029", "⊞"),
+    "service":  ("\uf085", "⚙"),
+    "sync":     ("\uf079", "↻"),
+    "folder":   ("\uf07c", "▸"),
+    "user":     ("\uf007", "◆"),
+    "voice":    ("\uf130", "◎"),
+    "code":     ("\uf121", "<>"),
+    "phone":    ("\uf10b", "▯"),
+    "tune":     ("\uf1de", "≡"),
+    "play":     ("\uf04b", "▶"),
+    "server":   ("\uf233", "◆"),
+    "cpu":      ("\uf2db", "◆"),
+    "ram":      ("\uf0ae", "◆"),
+    "disk":     ("\uf0a0", "◆"),
+    "key":      ("\uf084", "◆"),
+    "cancel":   ("\uf00d", "×"),
+    "plus":     ("\uf067", "+"),
+    "logout":   ("\uf08b", "×"),
+    "status":   ("\uf05a", "i"),
+    "remove":   ("\uf1f8", "×"),
+    "cloud":    ("\uf0c2", "◎"),
+}
+
+
+def set_icon_mode(mode: str) -> None:
+    global _ICON_MODE
+    _ICON_MODE = "plain" if mode == "plain" else "nerd"
+
+
+def icon(name: str) -> str:
+    pair = ICONS.get(name)
+    if not pair:
+        return ""
+    return pair[1] if _ICON_MODE == "plain" else pair[0]
+
+
+def ico(name: str, text: str) -> str:
+    glyph = icon(name)
+    if not glyph:
+        return text
+    spacer = "  " if _ICON_MODE == "nerd" else " "
+    return f"{glyph}{spacer}{text}"
+
+
+def _strip_icon(text: str) -> str:
+    if text and 0xE000 <= ord(text[0]) <= 0xF8FF:
+        return text[1:].lstrip()
+    return text
+
+
+def _paint_icon_label(text: str, text_style: tuple[str, ...], selected: bool) -> str:
+    if text and 0xE000 <= ord(text[0]) <= 0xF8FF:
+        ic = text[0]
+        rest = text[1:]
+        gap = "  " if rest.startswith("  ") else (" " if rest.startswith(" ") else "")
+        rest = rest[len(gap):]
+        ic_color = (C.CYAN, C.BOLD) if selected else (C.CYAN,)
+        return f"{paint(ic, *ic_color)}{gap}{paint(rest, *text_style)}"
+    return paint(text, *text_style)
 
 
 def _use_color() -> bool:
@@ -268,8 +360,10 @@ def select(
                 return items[idx][0]
             if raw.lower() in ("q", "й"):
                 raise UserExit()
-            if allow_cancel and raw == "0":
-                return None
+            if raw == "0":
+                if allow_cancel:
+                    return None
+                raise GoBack()
             if raw.isdigit() and 1 <= int(raw) <= len(items):
                 return items[int(raw) - 1][0]
             warn(t("invalid_choice"))
@@ -280,11 +374,22 @@ def select(
 
     def _paint_label(text: str, selected: bool) -> str:
         text_style = (C.BOLD, C.WHITE) if selected else (C.DIM,)
-        if text.startswith("● "):
-            return f"{paint('●', C.GREEN)} {paint(text[2:], *text_style)}"
-        if text.startswith("○ "):
-            return f"{paint('○', C.GRAY)} {paint(text[2:], *text_style)}"
-        return paint(text, *text_style)
+        prefix_out = ""
+        rest = text
+        if rest.startswith("● "):
+            prefix_out += f"{paint('●', C.GREEN)} "
+            rest = rest[2:]
+        elif rest.startswith("○ "):
+            prefix_out += f"{paint('○', C.GRAY)} "
+            rest = rest[2:]
+        if rest and 0xE000 <= ord(rest[0]) <= 0xF8FF:
+            ic = rest[0]
+            rest = rest[1:]
+            gap = "  " if rest.startswith("  ") else (" " if rest.startswith(" ") else "")
+            rest = rest[len(gap):]
+            ic_color = (C.CYAN, C.BOLD) if selected else (C.CYAN,)
+            prefix_out += f"{paint(ic, *ic_color)}{gap}"
+        return f"{prefix_out}{paint(rest, *text_style)}"
 
     def render() -> None:
         nonlocal rendered
@@ -326,10 +431,16 @@ def select(
                 sys.stdout.write(f"{bar()}\n")
                 sys.stdout.flush()
                 return items[idx][0]
-            elif key in ("QUIT", "ESC"):
+            elif key == "QUIT":
                 _clear_block(rendered)
                 sys.stdout.flush()
                 raise UserExit()
+            elif key == "ESC":
+                _clear_block(rendered)
+                sys.stdout.flush()
+                if allow_cancel:
+                    return None
+                raise GoBack()
     finally:
         sys.stdout.write("\033[?25h")
         sys.stdout.flush()
@@ -374,19 +485,19 @@ def multiselect(
         for i, (val, label, hint) in enumerate(items):
             dot = paint("●", C.GREEN) if val in chosen else paint("○", C.GRAY)
             if inline_hints:
-                pad = " " * max(2, col_w - len(label))
+                pad = " " * max(2, col_w - _visible_len(label))
                 hint_str = f"{pad}{paint(hint, C.DIM if i == idx else C.GRAY)}" if hint else ""
                 if i == idx:
-                    out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {dot} {paint(label, C.BOLD, C.WHITE)}{hint_str}")
+                    out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {dot} {_paint_icon_label(label, (C.BOLD, C.WHITE), True)}{hint_str}")
                 else:
-                    out.append(f"{bar()}    {dot} {paint(label, C.DIM)}{hint_str}")
+                    out.append(f"{bar()}    {dot} {_paint_icon_label(label, (C.DIM,), False)}{hint_str}")
             else:
                 if i == idx:
-                    out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {dot} {paint(label, C.BOLD, C.WHITE)}")
+                    out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {dot} {_paint_icon_label(label, (C.BOLD, C.WHITE), True)}")
                     if hint:
                         out.append(f"{bar()}        {paint(hint, C.DIM)}")
                 else:
-                    out.append(f"{bar()}    {dot} {paint(label, C.DIM)}")
+                    out.append(f"{bar()}    {dot} {_paint_icon_label(label, (C.DIM,), False)}")
                     if hint:
                         out.append(f"{bar()}        {paint(hint, C.GRAY)}")
                 if has_hints and i < len(items) - 1:
@@ -410,13 +521,17 @@ def multiselect(
                 val = items[idx][0]
                 chosen.remove(val) if val in chosen else chosen.add(val)
                 render()
-            elif key in ("QUIT", "ESC"):
+            elif key == "QUIT":
                 _clear_block(rendered)
                 sys.stdout.flush()
                 raise UserExit()
+            elif key == "ESC":
+                _clear_block(rendered)
+                sys.stdout.flush()
+                raise GoBack()
             elif key == "ENTER":
                 ordered = [v for v, _, _ in items if v in chosen]
-                labels = [lbl for v, lbl, _ in items if v in chosen]
+                labels = [_strip_icon(lbl) for v, lbl, _ in items if v in chosen]
                 summary = ", ".join(labels) if labels else "—"
                 _clear_block(rendered)
                 sys.stdout.write(f"{paint('◆', C.GREEN)}  {paint(title, C.BOLD)}\n")
@@ -449,6 +564,8 @@ def confirm(title: str, default: bool = True) -> bool:
             f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}",
             bar(),
             f"{bar()}  {yes_lbl}   {paint('/', C.GRAY)}   {no_lbl}",
+            bar(),
+            f"{bar()}  {paint(t('confirm_hint'), C.GRAY)}",
         ]
         rendered = _write_block(out, rendered)
 
@@ -466,10 +583,14 @@ def confirm(title: str, default: bool = True) -> bool:
             elif key in ("n", "N", "н", "Н"):
                 val = False
                 render()
-            elif key in ("QUIT", "ESC"):
+            elif key == "QUIT":
                 _clear_block(rendered)
                 sys.stdout.flush()
                 raise UserExit()
+            elif key == "ESC":
+                _clear_block(rendered)
+                sys.stdout.flush()
+                raise GoBack()
             elif key == "ENTER":
                 _clear_block(rendered)
                 chosen_text = t("yes") if val else t("no")
@@ -496,8 +617,9 @@ def prompt_text(
         print(bar())
         try:
             val = (getpass.getpass(f"{bar()}  › ") if secret else input(f"{bar()}  › ")).strip()
-        except EOFError:
-            raise KeyboardInterrupt
+        except (KeyboardInterrupt, EOFError):
+            print()
+            raise GoBack()
         if not val and default:
             val = default
         if validator is not None:

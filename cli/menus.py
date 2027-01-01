@@ -165,11 +165,16 @@ def action_install_shell(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
     if not user:
         ui.err(t("ai_no_user"))
         return
-    style = ui.select(t("ob_shell_style_prompt", glyph="\uf07c"), [
-        ("nerd", t("ob_shell_nerd_title"), t("ob_shell_nerd_hint")),
-        ("plain", t("ob_shell_plain_title"), t("ob_shell_plain_hint")),
-    ], default=0) or "nerd"
-    want_motd = ui.confirm(t("ob_shell_motd_ask"), default=True)
+    while True:
+        style = ui.select(t("ob_shell_style_prompt", glyph="\uf07c"), [
+            ("nerd", ui.ico("terminal", t("ob_shell_nerd_title")), t("ob_shell_nerd_hint")),
+            ("plain", ui.ico("terminal", t("ob_shell_plain_title")), t("ob_shell_plain_hint")),
+        ], default=0) or "nerd"
+        try:
+            want_motd = ui.confirm(t("ob_shell_motd_ask"), default=True)
+            break
+        except ui.GoBack:
+            continue
     cmd = ["bash", str(repo_root / "system/shell.sh"), user, "--style", style, "--motd" if want_motd else "--no-motd"]
     with ui.Spinner(t("ob_step_shell")):
         run_cmd(cmd, cwd=repo_root, capture=True)
@@ -374,55 +379,60 @@ def build_web_menu_options(data_dir: Path) -> list[tuple[str, str, str]]:
     opts: list[tuple[str, str, str]] = []
     if engine == "openship":
         opts.extend([
-            ("update", t("web_act_update_openship"), ""),
-            ("domain", t("web_act_domain"), ""),
-            ("reset_pw", t("web_act_reset_pw"), ""),
+            ("update", ui.ico("update", t("web_act_update_openship")), ""),
+            ("domain", ui.ico("web", t("web_act_domain")), ""),
+            ("reset_pw", ui.ico("lock", t("web_act_reset_pw")), ""),
         ])
     elif engine in ("dokploy", "coolify"):
         if sec["panel_expose_active"]:
-            opts.append(("panel_close", t("eng_panel_close"), t("card_panel_window", until=sec["panel_expose_until_utc"], port=3000 if engine == "dokploy" else 8000)))
+            opts.append(("panel_close", ui.ico("lock", t("eng_panel_close")), t("card_panel_window", until=sec["panel_expose_until_utc"], port=3000 if engine == "dokploy" else 8000)))
         elif sec["firewall_mode"] == "ufw":
-            opts.append(("panel_open", t("eng_panel_open"), t("eng_panel_open_hint")))
-        opts.append(("update", t("web_act_update_paas", engine=engine.title()), ""))
+            opts.append(("panel_open", ui.ico("key", t("eng_panel_open")), t("eng_panel_open_hint")))
+        opts.append(("update", ui.ico("update", t("web_act_update_paas", engine=engine.title())), ""))
     elif engine == "caddy":
-        opts.append(("update", t("web_act_update_caddy"), ""))
-    opts.extend([("switch", t("feat_engine"), ""), ("back", t("back"), "")])
+        opts.append(("update", ui.ico("update", t("web_act_update_caddy")), ""))
+    opts.extend([("switch", ui.ico("port", t("feat_engine")), ""), ("back", ui.ico("back", t("back")), "")])
     return opts
 
 
 def action_web_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
     user = get_server_user(d_dir)
-    choice = ui.select(t("web_menu_title"), build_web_menu_options(d_dir), allow_cancel=True)
-    if choice in (None, "back"):
-        return False
-    if choice == "switch":
-        action_switch_engine_menu(repo_root, d_dir)
-    elif choice == "update":
-        if require_root():
-            update_active_engine(repo_root, d_dir, user=user)
-    elif choice == "domain":
-        if require_root():
-            dom = openship_change_domain(repo_root, d_dir, user=user)
-            ui.ok(t("domain_switched", domain=dom))
-            show_access_card(repo_root, d_dir)
-    elif choice == "reset_pw":
-        if require_root():
-            openship_reset_password(repo_root, d_dir)
-    elif choice == "panel_open":
-        if require_root():
-            client_ip = _detect_ssh_client_ipv4()
-            if not client_ip and not ui.confirm(t("eng_panel_any_ip_confirm"), default=False):
-                return False
-            with ui.Spinner(t("eng_panel_opening")):
-                until = enable_temp_panel_window(repo_root, d_dir, user=user, minutes=20, src_ip=client_ip)
-            ui.ok(t("eng_panel_opened", until=until))
-    elif choice == "panel_close":
-        if require_root():
-            with ui.Spinner(t("eng_panel_closing")):
-                revoke_temp_panel_window(repo_root, d_dir, user=user)
-            ui.ok(t("eng_panel_closed"))
-    return True
+    while True:
+        choice = ui.select(t("web_menu_title"), build_web_menu_options(d_dir), allow_cancel=True)
+        if choice in (None, "back"):
+            return False
+        try:
+            if choice == "switch":
+                action_switch_engine_menu(repo_root, d_dir)
+                continue
+            elif choice == "update":
+                if require_root():
+                    update_active_engine(repo_root, d_dir, user=user)
+            elif choice == "domain":
+                if require_root():
+                    dom = openship_change_domain(repo_root, d_dir, user=user)
+                    ui.ok(t("domain_switched", domain=dom))
+                    show_access_card(repo_root, d_dir)
+            elif choice == "reset_pw":
+                if require_root():
+                    openship_reset_password(repo_root, d_dir)
+            elif choice == "panel_open":
+                if require_root():
+                    client_ip = _detect_ssh_client_ipv4()
+                    if not client_ip and not ui.confirm(t("eng_panel_any_ip_confirm"), default=False):
+                        continue
+                    with ui.Spinner(t("eng_panel_opening")):
+                        until = enable_temp_panel_window(repo_root, d_dir, user=user, minutes=20, src_ip=client_ip)
+                    ui.ok(t("eng_panel_opened", until=until))
+            elif choice == "panel_close":
+                if require_root():
+                    with ui.Spinner(t("eng_panel_closing")):
+                        revoke_temp_panel_window(repo_root, d_dir, user=user)
+                    ui.ok(t("eng_panel_closed"))
+            return True
+        except ui.GoBack:
+            continue
 
 
 def _detect_tailscale_ip() -> str:
@@ -434,143 +444,172 @@ def _detect_tailscale_ip() -> str:
         return ""
 
 
-def _status_dot(active: bool, label: str, detail: str = "") -> str:
+def _status_dot(active: bool, label: str, detail: str = "", icon_name: str = "") -> str:
     dot = "●" if active else "○"
-    return f"{dot} {label} · {detail}" if detail else f"{dot} {label}"
+    body = ui.ico(icon_name, label) if icon_name else label
+    return f"{dot} {body} · {detail}" if detail else f"{dot} {body}"
 
 
 def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
-    st = load_server_state(d_dir)
-    engine = get_deploy_engine(d_dir)
-    eng_active = engine != "none" or bool(st.get("web_enabled"))
-    eng_detail = engine.title() if engine != "none" else ("Docker" if st.get("web_enabled") else t("st_off"))
-
-    ai_tools = list(st.get("ai_tools") or [])
-    ai_active = bool(st.get("agents_enabled")) or bool(ai_tools)
-    ai_detail = t("st_count", count=len(ai_tools)) if ai_tools else (t("st_on") if ai_active else t("st_off"))
-
-    shell_active = bool(st.get("shell")) or bool(shutil.which("starship"))
-    sh_style = str(st.get("shell_style") or "nerd")
-    sh_detail = (t("plan_shell_nerd") if sh_style == "nerd" else t("plan_shell_plain")) if shell_active else t("st_off")
-
-    ts_ip = _detect_tailscale_ip()
-    ts_active = bool(ts_ip)
-    ts_detail = ts_ip if ts_active else (t("st_installed_off") if shutil.which("tailscale") else t("st_off"))
-
-    choice = ui.select(t("feat_menu_title"), [
-        ("engine", _status_dot(eng_active, t("feat_engine"), eng_detail)),
-        ("ai", _status_dot(ai_active, t("feat_ai"), ai_detail)),
-        ("shell", _status_dot(shell_active, t("feat_shell"), sh_detail)),
-        ("ts", _status_dot(ts_active, t("feat_tailscale"), ts_detail)),
-        ("back", t("back")),
-    ], allow_cancel=True)
-    if choice in (None, "back"):
-        return False
-    if choice == "engine":
-        action_switch_engine_menu(repo_root, d_dir)
-    elif choice == "ai":
-        if not require_root():
-            return True
-        user = get_server_user(d_dir)
-        if not user:
-            ui.err(t("ai_no_user"))
-            return True
+    while True:
         st = load_server_state(d_dir)
-        picked, ws_repo, needs_ts = prompt_ai_selection(preselected=st.get("ai_tools", []))
-        apply_ai_setup(repo_root, d_dir, user, picked, ws_repo, interactive=True)
-        if needs_ts and ui.confirm(t("ai_tailscale_offer"), default=False):
-            install_tailscale()
-        show_access_card(repo_root, d_dir)
-    elif choice == "shell":
-        action_install_shell(repo_root, d_dir)
-    elif choice == "ts":
-        action_tailscale_menu(repo_root, d_dir, install_cb=install_tailscale)
-        return False
-    return True
+        engine = get_deploy_engine(d_dir)
+        eng_active = engine != "none" or bool(st.get("web_enabled"))
+        eng_detail = engine.title() if engine != "none" else ("Docker" if st.get("web_enabled") else t("st_off"))
+
+        ai_tools = list(st.get("ai_tools") or [])
+        ai_active = bool(st.get("agents_enabled")) or bool(ai_tools)
+        ai_detail = t("st_count", count=len(ai_tools)) if ai_tools else (t("st_on") if ai_active else t("st_off"))
+
+        shell_active = bool(st.get("shell")) or bool(shutil.which("starship"))
+        sh_style = str(st.get("shell_style") or "nerd")
+        sh_detail = (t("plan_shell_nerd") if sh_style == "nerd" else t("plan_shell_plain")) if shell_active else t("st_off")
+
+        ts_ip = _detect_tailscale_ip()
+        ts_active = bool(ts_ip)
+        ts_detail = ts_ip if ts_active else (t("st_installed_off") if shutil.which("tailscale") else t("st_off"))
+
+        choice = ui.select(t("feat_menu_title"), [
+            ("engine", _status_dot(eng_active, t("feat_engine"), eng_detail, "web")),
+            ("ai", _status_dot(ai_active, t("feat_ai"), ai_detail, "ai")),
+            ("shell", _status_dot(shell_active, t("feat_shell"), sh_detail, "terminal")),
+            ("ts", _status_dot(ts_active, t("feat_tailscale"), ts_detail, "network")),
+            ("back", ui.ico("back", t("back"))),
+        ], allow_cancel=True)
+        if choice in (None, "back"):
+            return False
+        try:
+            if choice == "engine":
+                action_switch_engine_menu(repo_root, d_dir)
+                continue
+            elif choice == "ai":
+                if not require_root():
+                    return True
+                user = get_server_user(d_dir)
+                if not user:
+                    ui.err(t("ai_no_user"))
+                    return True
+                st = load_server_state(d_dir)
+                picked, ws_repo, needs_ts = prompt_ai_selection(preselected=st.get("ai_tools", []))
+                apply_ai_setup(repo_root, d_dir, user, picked, ws_repo, interactive=True)
+                if needs_ts and ui.confirm(t("ai_tailscale_offer"), default=False):
+                    install_tailscale()
+                show_access_card(repo_root, d_dir)
+                return True
+            elif choice == "shell":
+                action_install_shell(repo_root, d_dir)
+                return True
+            elif choice == "ts":
+                action_tailscale_menu(repo_root, d_dir, install_cb=install_tailscale)
+                continue
+        except ui.GoBack:
+            continue
 
 
 def action_health_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
-    opts = [("doctor", t("health_doctor")), ("lynis", t("health_lynis")), ("bench", t("health_bench"))]
-    if shutil.which("docker"):
-        opts.extend([("stats", t("health_stats")), ("clean", t("health_clean"))])
-    opts.append(("back", t("back")))
-    choice = ui.select(t("health_menu"), opts, allow_cancel=True)
-    if choice in (None, "back"):
-        return False
-    if choice == "doctor":
-        if os.geteuid() != 0 and shutil.which("sudo"):
-            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "doctor"], check=False)
-        else:
-            run_doctor(repo_root, d_dir)
-    elif choice == "lynis":
-        if os.geteuid() != 0 and shutil.which("sudo"):
-            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "--run-action", "lynis"], check=False)
-        else:
-            action_security_audit()
-    elif choice == "bench":
-        action_benchmark()
-    elif choice == "stats":
-        run_cmd(["docker", "ps", "--format", "table {{.Names}}\t{{.Status}}\t{{.Ports}}"], check=False)
-        print()
-        run_cmd(["docker", "stats", "--no-stream", "--format", "table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}"], check=False)
-    elif choice == "clean":
-        if os.geteuid() != 0 and shutil.which("sudo"):
-            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "hygiene"], check=False)
-        elif require_root():
-            with ui.Spinner(t("health_clean")):
-                run_docker_hygiene(d_dir)
-    return True
+    while True:
+        opts = [
+            ("doctor", ui.ico("check", t("health_doctor"))),
+            ("lynis", ui.ico("shield", t("health_lynis"))),
+            ("bench", ui.ico("speed", t("health_bench"))),
+        ]
+        if shutil.which("docker"):
+            opts.extend([
+                ("stats", ui.ico("docker", t("health_stats"))),
+                ("clean", ui.ico("clean", t("health_clean"))),
+            ])
+        opts.append(("back", ui.ico("back", t("back"))))
+        choice = ui.select(t("health_menu"), opts, allow_cancel=True)
+        if choice in (None, "back"):
+            return False
+        try:
+            if choice == "doctor":
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "doctor"], check=False)
+                else:
+                    run_doctor(repo_root, d_dir)
+            elif choice == "lynis":
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    res = subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "--run-action", "lynis"], check=False)
+                    if res.returncode == 42:
+                        raise ui.UserExit()
+                else:
+                    action_security_audit()
+            elif choice == "bench":
+                action_benchmark()
+            elif choice == "stats":
+                run_cmd(["docker", "ps", "--format", "table {{.Names}}\t{{.Status}}\t{{.Ports}}"], check=False)
+                print()
+                run_cmd(["docker", "stats", "--no-stream", "--format", "table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}"], check=False)
+            elif choice == "clean":
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "hygiene"], check=False)
+                elif require_root():
+                    with ui.Spinner(t("health_clean")):
+                        run_docker_hygiene(d_dir)
+            return True
+        except ui.GoBack:
+            continue
 
 
 def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> bool:
     d_dir = data_dir or resolve_data_dir(repo_root)
-    sec = get_security_settings(d_dir)
-    ips_lbl = "CrowdSec" if sec.get("ips_engine") == "crowdsec" else "Fail2Ban"
-    ssh_port = int(sec.get("ssh_port") or 22)
-    sec_label = _status_dot(True, t("set_security"), f"{ips_lbl} · {t('plan_port', port=ssh_port)}")
+    while True:
+        sec = get_security_settings(d_dir)
+        ips_lbl = "CrowdSec" if sec.get("ips_engine") == "crowdsec" else "Fail2Ban"
+        ssh_port = int(sec.get("ssh_port") or 22)
+        sec_label = _status_dot(True, t("set_security"), f"{ips_lbl} · {t('plan_port', port=ssh_port)}", "shield")
 
-    gh_acct = get_github_badge(d_dir)
-    gh_label = _status_dot(bool(gh_acct), t("set_git_key"), f"@{gh_acct}" if gh_acct else t("st_not_connected"))
+        gh_acct = get_github_badge(d_dir)
+        gh_label = _status_dot(bool(gh_acct), t("set_git_key"), f"@{gh_acct}" if gh_acct else t("st_not_connected"), "github")
 
-    cur_ver = _read_repo_version(repo_root)
-    lang_lbl = "Русский" if get_lang() == "ru" else "English"
+        cur_ver = _read_repo_version(repo_root)
+        lang_lbl = "Русский" if get_lang() == "ru" else "English"
 
-    choice = ui.select(t("set_menu_title"), [
-        ("security", sec_label),
-        ("git", gh_label),
-        ("update", f"{t('set_update')} · v{cur_ver}"),
-        ("lang", f"{t('set_lang')} · {lang_lbl}"),
-        ("back", t("back")),
-    ], allow_cancel=True)
-    if choice in (None, "back"):
-        return False
-    if choice == "security":
-        if os.geteuid() != 0 and shutil.which("sudo"):
-            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "--run-action", "security"], check=False)
-        else:
-            action_security_menu(repo_root, d_dir)
-        return False
-    if choice == "update":
-        if os.geteuid() != 0 and shutil.which("sudo"):
-            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "update"], check=False)
-        else:
-            action_self_update(repo_root)
-    elif choice == "lang":
-        new_lang = ui.select(t("lang_prompt"), [("en", "English"), ("ru", "Русский")])
-        if new_lang:
-            set_lang(new_lang)
-            cfg = load_user_config()
-            cfg["lang"] = new_lang
-            save_user_config(cfg)
-    elif choice == "git":
-        if os.geteuid() != 0 and not shutil.which("gh") and shutil.which("sudo"):
-            subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "github"], check=False)
-        else:
-            action_github_menu(d_dir)
-        return False
-    return True
+        choice = ui.select(t("set_menu_title"), [
+            ("security", sec_label),
+            ("git", gh_label),
+            ("update", ui.ico("update", f"{t('set_update')} · v{cur_ver}")),
+            ("lang", ui.ico("lang", f"{t('set_lang')} · {lang_lbl}")),
+            ("back", ui.ico("back", t("back"))),
+        ], allow_cancel=True)
+        if choice in (None, "back"):
+            return False
+        try:
+            if choice == "security":
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    res = subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "--run-action", "security"], check=False)
+                    if res.returncode == 42:
+                        raise ui.UserExit()
+                else:
+                    action_security_menu(repo_root, d_dir)
+                continue
+            if choice == "update":
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "update"], check=False)
+                else:
+                    action_self_update(repo_root)
+                return True
+            elif choice == "lang":
+                new_lang = ui.select(t("lang_prompt"), [("en", "English"), ("ru", "Русский")], allow_cancel=True)
+                if new_lang:
+                    set_lang(new_lang)
+                    cfg = load_user_config()
+                    cfg["lang"] = new_lang
+                    save_user_config(cfg)
+                continue
+            elif choice == "git":
+                if os.geteuid() != 0 and not shutil.which("gh") and shutil.which("sudo"):
+                    res = subprocess.run(["sudo", sys.executable, str(repo_root / "cli/main.py"), "--lang", get_lang(), "github"], check=False)
+                    if res.returncode == 42:
+                        raise ui.UserExit()
+                else:
+                    action_github_menu(d_dir)
+                continue
+        except ui.GoBack:
+            continue
 
 
 def action_ship_local_image(default_target: str = "", port: int = 22) -> None:

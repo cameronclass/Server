@@ -444,35 +444,38 @@ def action_github_menu(data_dir: Path = REPO_ROOT) -> bool:
 
         opts: list[tuple[str, str, str]] = []
         if accts:
-            opts.append(("add", t("gh_opt_add_title"), t("gh_opt_add_hint")))
+            opts.append(("add", ui.ico("plus", t("gh_opt_add_title")), t("gh_opt_add_hint")))
             if len(accts) > 1:
-                opts.append(("switch", t("gh_opt_switch_title"), ""))
-            opts.append(("sync", t("gh_opt_sync_title"), t("gh_opt_sync_hint")))
-            opts.append(("logout", t("gh_opt_logout_title"), ""))
-            opts.append(("status", t("gh_opt_status_title"), ""))
+                opts.append(("switch", ui.ico("port", t("gh_opt_switch_title")), ""))
+            opts.append(("sync", ui.ico("sync", t("gh_opt_sync_title")), t("gh_opt_sync_hint")))
+            opts.append(("logout", ui.ico("logout", t("gh_opt_logout_title")), ""))
+            opts.append(("status", ui.ico("check", t("gh_opt_status_title")), ""))
         else:
-            opts.append(("full", t("gh_opt_full_title"), t("gh_opt_full_hint")))
-            opts.append(("ssh", t("gh_opt_ssh_title"), t("gh_opt_ssh_hint")))
-        opts.append(("deploy", t("gh_opt_deploy_title"), t("gh_opt_deploy_hint")))
-        opts.append(("back", t("back"), ""))
+            opts.append(("full", ui.ico("github", t("gh_opt_full_title")), t("gh_opt_full_hint")))
+            opts.append(("ssh", ui.ico("key", t("gh_opt_ssh_title")), t("gh_opt_ssh_hint")))
+        opts.append(("deploy", ui.ico("lock", t("gh_opt_deploy_title")), t("gh_opt_deploy_hint")))
+        opts.append(("back", ui.ico("back", t("back")), ""))
 
         choice = ui.select(t("gh_menu_title"), opts, default=0, allow_cancel=True)
         if choice in (None, "back"):
             return False
-        if choice == "full":
-            setup_github_full(d_dir, force_login=True)
-        elif choice == "add":
-            setup_github_full(d_dir, force_login=True)
-        elif choice == "sync":
-            setup_github_full(d_dir, force_login=False)
-        elif choice == "switch":
-            switch_github_account(d_dir)
-        elif choice == "logout":
-            logout_github_account(d_dir)
-        elif choice == "ssh":
-            setup_github_ssh_manual(d_dir)
-        elif choice == "deploy":
-            action_git_deploy_key(d_dir)
-        elif choice == "status":
-            show_github_status(d_dir)
-        ui.pause()
+        try:
+            if choice == "full":
+                setup_github_full(d_dir, force_login=True)
+            elif choice == "add":
+                setup_github_full(d_dir, force_login=True)
+            elif choice == "sync":
+                setup_github_full(d_dir, force_login=False)
+            elif choice == "switch":
+                switch_github_account(d_dir)
+            elif choice == "logout":
+                logout_github_account(d_dir)
+            elif choice == "ssh":
+                setup_github_ssh_manual(d_dir)
+            elif choice == "deploy":
+                action_git_deploy_key(d_dir)
+            elif choice == "status":
+                show_github_status(d_dir)
+            ui.pause()
+        except ui.GoBack:
+            continue
