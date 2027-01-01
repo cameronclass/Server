@@ -531,17 +531,6 @@ def register_this_server(repo_root: Path, data_dir: Path) -> bool:
 
     st = load_server_state(data_dir)
     default_repo = str(st.get("fleet_repo") or "").strip()
-    if not default_repo:
-        if (user_home / "Github/ssh-servers/.git").is_dir():
-            origin = _run_as_user(
-                user, user_home,
-                ["git", "-C", str(user_home / "Github/ssh-servers"), "remote", "get-url", "origin"],
-                capture=True, timeout=5,
-            ).stdout.strip()
-            m = re.search(r"github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?$", origin)
-            default_repo = m.group(1) if m else (f"{gh_acct}/ssh-servers" if gh_acct else "")
-        elif gh_acct:
-            default_repo = f"{gh_acct}/ssh-servers"
 
     repo_spec = ui.prompt_text(
         t("fl_repo_prompt"),
