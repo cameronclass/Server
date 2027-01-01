@@ -2,6 +2,12 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.2.1] - 2027-01-01
+
+### Fixed
+- **Plan Card tune button label (`cli/onboard.py`, `cli/i18n.py`):** dynamically generates the preview list inside **Customize details (...)** from the options actually active for the selected role (so choosing **Basic security only** displays `Customize details (CrowdSec)` instead of promising folder/email/Workspace/RTK/MOTD).
+- **Versionless Quick Start (`README.md`, `README.ru.md`):** removed the long `--version` command from the main Quick Start so the single default command always installs the latest release from `main`.
+
 ## [5.2.0] - 2027-01-01
 
 ### Changed & Added (Focused 3-Shell Lineup + Immediate Interactive Setup & Pairing)

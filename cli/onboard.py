@@ -327,6 +327,53 @@ def _prompt_terminal_style() -> tuple[bool, str, bool]:
     return True, pick, True
 
 
+def _build_tune_options(
+    *,
+    chosen_role: str,
+    chosen_engine: str,
+    ips_engine: str,
+    projects_dir: str,
+    acme_email: str,
+    ai_tools: list[str],
+    workspace_repo: str,
+    want_tailscale: bool,
+    ssh_tailscale_only: bool,
+    want_shell: bool,
+    want_motd: bool,
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Build optional Plan Card tune entries AND matching button preview labels (never advertises hidden items)."""
+    has_web = chosen_role in ("web", "full")
+    has_agents = chosen_role in ("agents", "full")
+    ru = get_lang() == "ru"
+
+    opts: list[tuple[str, str]] = [
+        ("ips", t("plan_tune_ips", ips="CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban")),
+    ]
+    tags: list[str] = ["CrowdSec"]
+
+    if chosen_role != "security":
+        opts.append(("proj", t("plan_tune_proj", folder=projects_dir)))
+        tags.append("папка" if ru else "folder")
+    if has_web and chosen_engine == "openship":
+        opts.append(("email", t("plan_tune_email", email=acme_email)))
+        tags.append("email")
+    if has_agents:
+        has_ss = "skillshare" in ai_tools
+        has_rtk = "rtk" in ai_tools
+        opts.append(("skillshare", t("plan_tune_skillshare", state=t("sec_on") if has_ss else t("sec_off"))))
+        opts.append(("rtk", t("plan_tune_rtk", state=t("sec_on") if has_rtk else t("sec_off"))))
+        opts.append(("ws", t("plan_tune_ws", repo=workspace_repo or "—")))
+        tags.extend(["Workspace", "RTK"])
+        if not ssh_tailscale_only:
+            opts.append(("ts", t("plan_tune_ts", state=t("sec_on") if want_tailscale else t("sec_off"))))
+            tags.append("Tailscale")
+    if want_shell:
+        opts.append(("motd", t("sec_toggle_motd", state=t("sec_on") if want_motd else t("sec_off"))))
+        tags.append("MOTD")
+    opts.append(("back", t("back")))
+    return opts, tags
+
+
 def run_onboard(
     repo_root: Path = REPO_ROOT,
     role: str | None = None,
@@ -456,9 +503,23 @@ def run_onboard(
                 plan_lines.append("+ Tailscale (opt-in)")
             ui.note_box(t("plan_title"), plan_lines)
 
+            tune_opts, tune_tags = _build_tune_options(
+                chosen_role=chosen_role,
+                chosen_engine=chosen_engine,
+                ips_engine=ips_engine,
+                projects_dir=projects_dir,
+                acme_email=acme_email,
+                ai_tools=ai_tools,
+                workspace_repo=workspace_repo,
+                want_tailscale=want_tailscale,
+                ssh_tailscale_only=ssh_tailscale_only,
+                want_shell=want_shell,
+                want_motd=want_motd,
+            )
+
             action = ui.select(t("plan_action_prompt"), [
                 ("go", t("plan_start")),
-                ("tune", t("plan_tune")),
+                ("tune", t("plan_tune", items=", ".join(tune_tags))),
                 ("cancel", t("plan_cancel")),
             ], default=0, allow_cancel=True)
             if action == "go":
@@ -467,24 +528,6 @@ def run_onboard(
                 ui.warn(t("cancel"))
                 return 0
 
-            tune_opts: list[tuple[str, str]] = [
-                ("ips", t("plan_tune_ips", ips="CrowdSec" if ips_engine == "crowdsec" else "Fail2Ban")),
-            ]
-            if chosen_role != "security":
-                tune_opts.append(("proj", t("plan_tune_proj", folder=projects_dir)))
-            if has_web and chosen_engine == "openship":
-                tune_opts.append(("email", t("plan_tune_email", email=acme_email)))
-            if has_agents:
-                has_ss = "skillshare" in ai_tools
-                has_rtk = "rtk" in ai_tools
-                tune_opts.append(("skillshare", t("plan_tune_skillshare", state=t("sec_on") if has_ss else t("sec_off"))))
-                tune_opts.append(("rtk", t("plan_tune_rtk", state=t("sec_on") if has_rtk else t("sec_off"))))
-                tune_opts.append(("ws", t("plan_tune_ws", repo=workspace_repo or "—")))
-                if not ssh_tailscale_only:
-                    tune_opts.append(("ts", t("plan_tune_ts", state=t("sec_on") if want_tailscale else t("sec_off"))))
-            if want_shell:
-                tune_opts.append(("motd", t("sec_toggle_motd", state=t("sec_on") if want_motd else t("sec_off"))))
-            tune_opts.append(("back", t("back")))
             t_pick = ui.select(t("plan_tune_title"), tune_opts, default=0, allow_cancel=True)
             if t_pick == "ips":
                 ips_engine = ui.select(t("ob_ips_prompt"), [

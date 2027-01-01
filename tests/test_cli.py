@@ -23,7 +23,7 @@ _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2704\u2708-
 
 class CliUnitV5Tests(unittest.TestCase):
     def test_version_and_i18n_en_ru_parity_placeholders_and_zero_emojis(self):
-        self.assertEqual(VERSION, "5.2.0")
+        self.assertEqual(VERSION, "5.2.1")
         en_keys = set(i18n.STRINGS["en"])
         ru_keys = set(i18n.STRINGS["ru"])
         self.assertEqual(en_keys, ru_keys, f"Key mismatch: en-ru={en_keys - ru_keys}, ru-en={ru_keys - en_keys}")
@@ -157,6 +157,24 @@ class CliUnitV5Tests(unittest.TestCase):
                 ["service", "alice", "orca", "enable"],
             ])
             self.assertEqual(svc_calls[1][1]["ORCA_BIND_IP"], "100.64.1.20")
+
+            # Plan Card tune button preview only advertises items actually available for the chosen role
+            i18n.set_lang("ru")
+            sec_opts, sec_tags = onboard._build_tune_options(
+                chosen_role="security", chosen_engine="none", ips_engine="fail2ban", projects_dir="Github",
+                acme_email="", ai_tools=[], workspace_repo="", want_tailscale=False,
+                ssh_tailscale_only=False, want_shell=False, want_motd=False,
+            )
+            self.assertEqual([k for k, _ in sec_opts], ["ips", "back"])
+            self.assertEqual(sec_tags, ["CrowdSec"])
+
+            full_opts, full_tags = onboard._build_tune_options(
+                chosen_role="full", chosen_engine="openship", ips_engine="fail2ban", projects_dir="Github",
+                acme_email="a@b.org", ai_tools=["skillshare"], workspace_repo="", want_tailscale=False,
+                ssh_tailscale_only=False, want_shell=True, want_motd=True,
+            )
+            self.assertEqual([k for k, _ in full_opts], ["ips", "proj", "email", "skillshare", "rtk", "ws", "ts", "motd", "back"])
+            self.assertEqual(full_tags, ["CrowdSec", "папка", "email", "Workspace", "RTK", "Tailscale", "MOTD"])
 
     def test_ram_guardrails_math_and_data_dir_fail_closed(self):
         g2 = state.compute_ram_guardrails(1968, 2048, cpu_count=2)
