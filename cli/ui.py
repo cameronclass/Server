@@ -365,22 +365,32 @@ def multiselect(
     rendered = 0
 
     has_hints = any(h for _, _, h in items)
+    inline_hints = has_hints and all(len(h) <= 36 for _, _, h in items)
+    col_w = max((len(lbl) for _, lbl, _ in items), default=12) + 2
 
     def render() -> None:
         nonlocal rendered
         out = [f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}", bar()]
         for i, (val, label, hint) in enumerate(items):
             dot = paint("●", C.GREEN) if val in chosen else paint("○", C.GRAY)
-            if i == idx:
-                out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {dot} {paint(label, C.BOLD, C.WHITE)}")
-                if hint:
-                    out.append(f"{bar()}        {paint(hint, C.DIM)}")
+            if inline_hints:
+                pad = " " * max(2, col_w - len(label))
+                hint_str = f"{pad}{paint(hint, C.DIM if i == idx else C.GRAY)}" if hint else ""
+                if i == idx:
+                    out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {dot} {paint(label, C.BOLD, C.WHITE)}{hint_str}")
+                else:
+                    out.append(f"{bar()}    {dot} {paint(label, C.DIM)}{hint_str}")
             else:
-                out.append(f"{bar()}    {dot} {paint(label, C.DIM)}")
-                if hint:
-                    out.append(f"{bar()}        {paint(hint, C.GRAY)}")
-            if has_hints and i < len(items) - 1:
-                out.append(bar())
+                if i == idx:
+                    out.append(f"{bar()}  {paint('❯', C.CYAN, C.BOLD)} {dot} {paint(label, C.BOLD, C.WHITE)}")
+                    if hint:
+                        out.append(f"{bar()}        {paint(hint, C.DIM)}")
+                else:
+                    out.append(f"{bar()}    {dot} {paint(label, C.DIM)}")
+                    if hint:
+                        out.append(f"{bar()}        {paint(hint, C.GRAY)}")
+                if has_hints and i < len(items) - 1:
+                    out.append(bar())
         out.append(bar())
         out.append(f"{bar()}  {paint(t('multi_hint'), C.GRAY)}")
         rendered = _write_block(out, rendered)

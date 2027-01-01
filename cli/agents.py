@@ -42,9 +42,12 @@ def _run_agents_sh(
     *,
     capture: bool = True,
     env: dict[str, str] | None = None,
+    progress: str = "",
 ) -> subprocess.CompletedProcess:
     cmd = ["bash", str(repo_root / "system/agents.sh"), *args]
-    res = subprocess.run(cmd, cwd=str(repo_root), capture_output=capture, text=True, check=False, env=env)
+    if progress:
+        return ui.run_progress(progress, cmd, cwd=repo_root, env=env)
+    res = subprocess.run(cmd, cwd=str(repo_root), stdin=subprocess.DEVNULL if capture else None, capture_output=capture, text=True, check=False, env=env)
     if res.returncode != 0:
         detail = (res.stderr or "").strip() or (res.stdout or "").strip() or f"Exit code {res.returncode}"
         raise RuntimeError(detail)
@@ -337,11 +340,9 @@ def apply_ai_setup(
     guard_env = dict(os.environ, SERVERUP_DATA_DIR=str(data_dir), SERVER_ENV_FILE=str(data_dir / ".env"))
     if st_cur.get("earlyoom_avoid_extra"):
         guard_env["EARLYOOM_AVOID_EXTRA"] = str(st_cur["earlyoom_avoid_extra"])
-    with ui.Spinner(t("ai_step_foundation")):
-        _run_agents_sh(repo_root, ["foundation", user, "--projects-dir", projects_dir], capture=True)
+    _run_agents_sh(repo_root, ["foundation", user, "--projects-dir", projects_dir], progress=t("ai_step_foundation"))
 
-    with ui.Spinner(t("ai_step_guardrails")):
-        _run_agents_sh(repo_root, ["guardrails", user], capture=True, env=guard_env)
+    _run_agents_sh(repo_root, ["guardrails", user], env=guard_env, progress=t("ai_step_guardrails"))
 
     installed: list[str] = []
     failed: list[str] = []
@@ -351,8 +352,7 @@ def apply_ai_setup(
             continue
         title = tool.title_ru if get_lang() == "ru" else tool.title_en
         try:
-            with ui.Spinner(t("ai_installing_tool", name=title)):
-                _run_agents_sh(repo_root, ["install", user, tool_id], capture=True)
+            _run_agents_sh(repo_root, ["install", user, tool_id], progress=t("ai_installing_tool", name=title))
             installed.append(tool_id)
         except Exception as exc:
             failed.append(tool_id)
@@ -577,16 +577,31 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
     from cli.menus import install_tailscale
 
     while True:
-        choice = ui.select(t("ai_menu_title"), [
-            ("install", t("ai_menu_install"), t("ai_menu_install_hint")),
-            ("pair", t("ai_menu_pair"), t("ai_menu_pair_hint")),
-            ("services", t("ai_menu_services"), t("ai_menu_services_hint")),
-            ("sync", t("ai_menu_sync"), t("ai_menu_sync_hint")),
-            ("workspace", t("ai_menu_ws"), t("ai_menu_ws_hint")),
-            ("remove", t("ai_menu_remove"), t("ai_menu_remove_hint")),
-            ("status", t("ai_menu_status"), t("ai_menu_status_hint")),
-            ("back", t("back")),
-        ], allow_cancel=True)
+        st = load_server_state(data_dir)
+        user_home = get_user_home(user)
+        found = set(detect_installed_tools(user_home)) | set(st.get("ai_tools", []))
+        ui_found = [tid for tid in ("t3code", "paseo", "orca") if tid in found]
+        bg_found = [tool for tool in background_tools() if tool.id in found]
+        bg_active = sum(1 for tool in bg_found if get_service_state(tool.id) == "active")
+        ws_repo_cur = str(st.get("workspace_repo") or "")
+
+        opts: list[tuple[str, str]] = [
+            ("install", f"{'●' if found else '○'} {t('ai_menu_install')} · {t('st_count', count=len(found)) if found else t('st_off')}"),
+        ]
+        if ui_found:
+            shell_names = ", ".join({"t3code": "T3 Code", "paseo": "Paseo", "orca": "Orca"}[s] for s in ui_found)
+            opts.append(("pair", f"● {t('ai_menu_pair')} · {shell_names}"))
+        if bg_found:
+            opts.append(("services", f"{'●' if bg_active else '○'} {t('ai_menu_services')} · {bg_active}/{len(bg_found)}"))
+        if "skillshare" in found:
+            opts.append(("sync", f"● {t('ai_menu_sync')}"))
+        opts.append(("workspace", f"{'●' if ws_repo_cur else '○'} {t('ai_menu_ws')} · {ws_repo_cur or t('st_not_connected')}"))
+        if found:
+            opts.append(("status", t("ai_menu_status")))
+            opts.append(("remove", t("ai_menu_remove")))
+        opts.append(("back", t("back")))
+
+        choice = ui.select(t("ai_menu_title"), opts, allow_cancel=True)
         if choice in (None, "back"):
             return
         if choice == "install":

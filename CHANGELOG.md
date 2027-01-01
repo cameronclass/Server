@@ -2,6 +2,11 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.8.1] - 2027-01-01
+
+### Improved
+- **Compact 1-line AI tool picker & clean AI menu (`cli/ui.py`, `cli/catalog.py`, `cli/agents.py`, `cli/i18n.py`):** stripped verbose multi-line descriptions and parentheses from all AI agents, remote shells, TinyASR, assistants, and hosting platforms; `ui.multiselect` now aligns short tags into a clean 2-column single-line list; AI menu shows live `●`/`○` indicators (tool counts, active 24/7 services, Workspace state) and hides irrelevant actions; AI tool installation now streams live progress (`0-100%` + active output line).
+
 ## [5.8.0] - 2027-01-01
 
 ### Improved
