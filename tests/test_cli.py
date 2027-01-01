@@ -23,7 +23,7 @@ _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2704\u2708-
 
 class CliUnitV5Tests(unittest.TestCase):
     def test_version_and_i18n_en_ru_parity_placeholders_and_zero_emojis(self):
-        self.assertEqual(VERSION, "5.7.1")
+        self.assertEqual(VERSION, "5.7.2")
         en_keys = set(i18n.STRINGS["en"])
         ru_keys = set(i18n.STRINGS["ru"])
         self.assertEqual(en_keys, ru_keys, f"Key mismatch: en-ru={en_keys - ru_keys}, ru-en={ru_keys - en_keys}")

@@ -2,6 +2,11 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.7.2] - 2027-01-01
+
+### Added
+- **Day-2 SSH lockdown control (`cli/security.py`):** **Settings -> Security & SSH** now shows live SSH status (`root open — lock down`, `key only, root disabled`, or `password, root disabled`) and lets you close `root` & password login cleanly in one click if SSH locking was skipped during initial setup.
+
 ## [5.7.1] - 2027-01-01
 
 ### Improved

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -17,6 +18,7 @@ from cli.state import (
     get_deploy_engine,
     get_security_settings,
     get_server_user,
+    get_user_home,
     load_server_state,
     read_env,
     resolve_data_dir,
@@ -194,6 +196,56 @@ def toggle_mail_ports(repo_root: Path, data_dir: Path, enable: bool, user: str =
     return True
 
 
+def _live_ssh_flags() -> tuple[bool, bool]:
+    """Return (root_closed, password_closed) from effective `sshd -T` output."""
+    try:
+        out = subprocess.check_output(["sshd", "-T"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        lines = set(out.splitlines())
+        return ("permitrootlogin no" in lines, "passwordauthentication no" in lines)
+    except Exception:
+        return (False, False)
+
+
+def harden_ssh_interactive(repo_root: Path, data_dir: Path, user: str = "") -> bool:
+    """Lock down SSH (close root & optionally passwords) safely from Day-2 Security menu."""
+    target_user = user or get_server_user(data_dir)
+    if not target_user:
+        ui.err(t("ai_no_user"))
+        return False
+    mode = ui.select(t("sec_ssh_mode_prompt"), [
+        ("key", t("sec_ssh_mode_key"), t("sec_ssh_mode_key_hint")),
+        ("password", t("sec_ssh_mode_pw"), t("sec_ssh_mode_pw_hint")),
+        ("back", t("back"), ""),
+    ], default=0, allow_cancel=True)
+    if mode not in ("key", "password"):
+        return False
+
+    if mode == "key":
+        uhome = get_user_home(target_user)
+        auth_keys = (uhome / ".ssh/authorized_keys") if uhome else None
+        if not auth_keys or not auth_keys.is_file() or not auth_keys.read_text(encoding="utf-8", errors="ignore").strip():
+            ui.err(t("sec_ssh_no_keys", user=target_user))
+            return False
+        if os.environ.get("SUDO_USER") != target_user:
+            if not ui.confirm(t("sec_ssh_confirm_key", user=target_user), default=False):
+                return False
+
+    sec = get_security_settings(data_dir)
+    cmd = ["bash", str(repo_root / "system/ssh.sh"), "harden", target_user, "--auth-mode", mode, "--verified"]
+    if sec.get("ssh_port"):
+        cmd.extend(["--port", str(sec["ssh_port"])])
+    if sec.get("ssh_tailscale_only"):
+        cmd.append("--tailscale-only")
+    with ui.Spinner(t("rem_hardening_ssh")):
+        run_cmd(cmd, cwd=repo_root, capture=True)
+
+    st = load_server_state(data_dir)
+    st["ssh_auth_mode"] = mode
+    save_server_state(data_dir, st, user=target_user)
+    ui.ok(t("ob_ssh_locked_ok") if mode == "key" else t("ob_ssh_pw_locked_ok"))
+    return True
+
+
 def action_security_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None) -> None:
     """Day-2 Settings -> Security & SSH submenu."""
     if not require_root():
@@ -208,10 +260,19 @@ def action_security_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         cur_port = _detect_live_ssh_port(d_dir)
         motd_on = bool(sec["motd_enabled"])
         mail_on = bool(sec["open_mail_ports"])
+        root_closed, pw_closed = _live_ssh_flags()
+
+        if root_closed and pw_closed:
+            ssh_lbl = f"● {t('sec_ssh_key_locked')}"
+        elif root_closed:
+            ssh_lbl = f"● {t('sec_ssh_pw_locked')}"
+        else:
+            ssh_lbl = f"○ {t('sec_ssh_root_open')}"
 
         ips_lbl = "CrowdSec" if cur_ips == "crowdsec" else "Fail2Ban"
         other_lbl = "CrowdSec" if other_ips == "crowdsec" else "Fail2Ban"
         choice = ui.select(t("sec_menu_title"), [
+            ("ssh", ssh_lbl),
             ("ips", f"● {t('sec_switch_ips', current=ips_lbl, target=other_lbl)}"),
             ("port", f"● {t('sec_change_port', port=cur_port)}"),
             ("mail", f"{'●' if mail_on else '○'} {t('sec_toggle_mail', state=t('sec_on') if mail_on else t('sec_off'))}"),
@@ -221,7 +282,9 @@ def action_security_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
 
         if choice in (None, "back"):
             return
-        if choice == "ips":
+        if choice == "ssh":
+            harden_ssh_interactive(repo_root, d_dir, user=user)
+        elif choice == "ips":
             with ui.Spinner(t("sec_switching_ips", target=other_ips)):
                 actual = switch_ips_engine(repo_root, d_dir, other_ips, user=user)
             if actual == other_ips:

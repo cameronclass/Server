@@ -590,6 +590,16 @@ STRINGS: dict[str, dict[str, str]] = {
 
         # Day-2 Security & SSH
         "sec_menu_title": "Security & SSH",
+        "sec_ssh_key_locked": "SSH login · key only, root disabled",
+        "sec_ssh_pw_locked": "SSH login · password, root disabled",
+        "sec_ssh_root_open": "SSH login · root open — lock down",
+        "sec_ssh_mode_prompt": "Choose SSH login policy",
+        "sec_ssh_mode_key": "SSH key only (disable root & passwords)",
+        "sec_ssh_mode_key_hint": "Recommended: closes root and password login.",
+        "sec_ssh_mode_pw": "Keep password login (disable root only)",
+        "sec_ssh_mode_pw_hint": "Closes root login while allowing user passwords.",
+        "sec_ssh_no_keys": "No SSH keys found for {user}. Add a key first before disabling passwords.",
+        "sec_ssh_confirm_key": "Have you confirmed SSH key login as {user} works? Lock root & passwords now?",
         "sec_switch_ips": "Attack guard · {current} -> {target}",
         "sec_switching_ips": "Switching attack guard to {target}",
         "sec_ips_done": "Active attack guard: {engine}.",
@@ -1182,6 +1192,16 @@ STRINGS: dict[str, dict[str, str]] = {
 
         # Day-2 Security & SSH
         "sec_menu_title": "Безопасность и SSH",
+        "sec_ssh_key_locked": "Доступ SSH · только ключ, root закрыт",
+        "sec_ssh_pw_locked": "Доступ SSH · пароль, root закрыт",
+        "sec_ssh_root_open": "Доступ SSH · root открыт — закрыть",
+        "sec_ssh_mode_prompt": "Как разрешить вход по SSH?",
+        "sec_ssh_mode_key": "Только по SSH-ключу (закрыть root и пароли)",
+        "sec_ssh_mode_key_hint": "Рекомендуемый вариант: самый надёжный вход.",
+        "sec_ssh_mode_pw": "Оставить вход по паролю (закрыть только root)",
+        "sec_ssh_mode_pw_hint": "Убирает вход под root, но оставляет вход по паролю пользователя.",
+        "sec_ssh_no_keys": "У пользователя {user} нет SSH-ключей. Сначала добавьте ключ, чтобы не потерять доступ.",
+        "sec_ssh_confirm_key": "Вы уже проверили вход по ключу как {user}? Закрыть root и пароли сейчас?",
         "sec_switch_ips": "Защита от атак · {current} -> {target}",
         "sec_switching_ips": "Переключаем защиту на {target}",
         "sec_ips_done": "Сейчас работает защита: {engine}.",
