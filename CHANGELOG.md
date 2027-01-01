@@ -2,6 +2,11 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.7.1] - 2027-01-01
+
+### Improved
+- **Fast smart `serverup update` (`cli/menus.py`, `cli/main.py`):** compares SHA-256 hashes of `system/harden.sh`, `system/ssh.sh`, and `system/shell.sh` before and after updating — skips OS/firewall/SSH re-runs completely when only CLI/UI code changed (2-second updates), automatically applies only the system script that actually changed, and supports `serverup update --full` when you explicitly want to force an OS/security refresh.
+
 ## [5.7.0] - 2027-01-01
 
 ### Improved

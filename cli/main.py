@@ -279,6 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--user", help="Target non-root Linux username for --onboard")
     p.add_argument("--to", dest="target_ref", default="", help="Target git tag or branch for `serverup update`")
     p.add_argument("--code-only", action="store_true", help="Update serverup code only (skip re-applying host security updates)")
+    p.add_argument("--full", action="store_true", help="Force re-applying OS updates & security hardening during `serverup update`")
     p.add_argument("--non-interactive", action="store_true", help="Apply setup without prompts")
     p.add_argument("--internal", choices=("hygiene",), help=argparse.SUPPRESS)
     p.add_argument("--run-action", choices=("web", "ai", "features", "lynis", "security"), help=argparse.SUPPRESS)
@@ -309,7 +310,12 @@ def _main_inner(argv: list[str] | None = None) -> int:
     if args.command == "update":
         if str(REPO_ROOT).startswith("/opt/") or not os.access(REPO_ROOT, os.W_OK):
             _elevate_exec_if_needed()
-        return action_self_update(REPO_ROOT, target_ref=args.target_ref, apply_system=not args.code_only)
+        return action_self_update(
+            REPO_ROOT,
+            target_ref=args.target_ref,
+            apply_system=not args.code_only,
+            force_system=args.full,
+        )
 
     try:
         data_dir = resolve_data_dir(REPO_ROOT)

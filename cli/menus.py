@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -190,30 +191,42 @@ def _read_repo_version(repo_root: Path) -> str:
     return VERSION
 
 
+def _file_sha256(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def _apply_post_update_hardening(
     repo_root: Path,
     data_dir: Path,
     *,
     sshd_config_path: Path = Path("/etc/ssh/sshd_config"),
+    run_harden: bool = True,
+    run_ssh: bool = True,
+    run_motd: bool = True,
 ) -> bool:
-    """Apply updated OS hardening and safely refresh serverup-managed SSH directives on a configured VPS."""
-    harden_sh = repo_root / "system/harden.sh"
-    if not harden_sh.is_file():
+    """Apply changed OS hardening, MOTD, or serverup-managed SSH directives on a configured VPS."""
+    if not (run_harden or run_ssh or run_motd):
         return False
+    applied = False
     user = get_server_user(data_dir)
-    run_env = _data_env(data_dir)
-    if user:
-        run_env["SERVERUP_USER"] = user
-
-    run_cmd(["bash", str(harden_sh)], cwd=repo_root, env=run_env, progress=t("set_update_apply_os"))
+    harden_sh = repo_root / "system/harden.sh"
+    if run_harden and harden_sh.is_file():
+        run_env = _data_env(data_dir)
+        if user:
+            run_env["SERVERUP_USER"] = user
+        run_cmd(["bash", str(harden_sh)], cwd=repo_root, env=run_env, progress=t("set_update_apply_os"))
+        applied = True
 
     # Refresh SSH MOTD cleanly (silences default Ubuntu MOTD spam if MOTD is enabled)
     shell_sh = repo_root / "system/shell.sh"
-    if user and shell_sh.is_file() and load_server_state(data_dir).get("motd_enabled"):
+    if run_motd and user and shell_sh.is_file() and load_server_state(data_dir).get("motd_enabled"):
         run_cmd(["bash", str(shell_sh), user, "--motd", "--motd-only"], cwd=repo_root, check=False, capture=True)
+        applied = True
 
     ssh_sh = repo_root / "system/ssh.sh"
-    if user and ssh_sh.is_file() and sshd_config_path.is_file():
+    if run_ssh and user and ssh_sh.is_file() and sshd_config_path.is_file():
         cfg_text = sshd_config_path.read_text(encoding="utf-8", errors="ignore")
         block_match = re.search(
             r"# BEGIN server(?:up|-template) hardening\n(.*?)# END server(?:up|-template) hardening",
@@ -240,9 +253,10 @@ def _apply_post_update_hardening(
             try:
                 with ui.Spinner(t("set_update_apply_ssh")):
                     run_cmd(harden_cmd, cwd=repo_root, capture=True)
+                applied = True
             except Exception as exc:
                 ui.warn(t("set_update_ssh_skipped", err=str(exc)))
-    return True
+    return applied
 
 
 def action_self_update(
@@ -250,8 +264,9 @@ def action_self_update(
     target_ref: str = "",
     *,
     apply_system: bool = True,
+    force_system: bool = False,
 ) -> int:
-    """Update code in /opt/serverup or ~/.serverup and re-apply host security hardening on configured VPS."""
+    """Update code in /opt/serverup or ~/.serverup; re-apply system scripts ONLY when they changed (or --full)."""
     needs_root = str(repo_root).startswith("/opt/") or not os.access(repo_root, os.W_OK)
     if needs_root and not require_root():
         return 1
@@ -264,6 +279,9 @@ def action_self_update(
         return 1
 
     old_ver = _read_repo_version(repo_root)
+    old_harden = _file_sha256(repo_root / "system/harden.sh")
+    old_ssh = _file_sha256(repo_root / "system/ssh.sh")
+    old_shell = _file_sha256(repo_root / "system/shell.sh")
     code_items = (
         "cli", "system", "stack", "compose.yml", ".env.example", "install.sh",
         "README.md", "README.ru.md", "ADR.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE",
@@ -321,7 +339,16 @@ def action_self_update(
 
     if apply_system and os.geteuid() == 0:
         data_dir = resolve_data_dir(repo_root)
-        if is_server_configured(data_dir) and _apply_post_update_hardening(repo_root, data_dir):
+        run_harden = force_system or (old_harden != _file_sha256(repo_root / "system/harden.sh"))
+        run_ssh = force_system or (old_ssh != _file_sha256(repo_root / "system/ssh.sh"))
+        run_motd = force_system or (old_shell != _file_sha256(repo_root / "system/shell.sh"))
+        if is_server_configured(data_dir) and _apply_post_update_hardening(
+            repo_root,
+            data_dir,
+            run_harden=run_harden,
+            run_ssh=run_ssh,
+            run_motd=run_motd,
+        ):
             ui.ok(t("set_update_full_done"))
             if Path("/var/run/reboot-required").is_file():
                 ui.warn(t("reboot_needed"))
