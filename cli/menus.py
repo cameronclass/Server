@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import socket
 import subprocess
 import tempfile
 
@@ -32,11 +31,11 @@ from cli.engines import (
     revoke_temp_panel_window,
     update_active_engine,
 )
+from cli.github import action_git_deploy_key, action_github_menu
 from cli.i18n import set_lang, t
 from cli.security import action_security_menu
 from cli.state import (
     REPO_ROOT,
-    atomic_write_text,
     get_deploy_engine,
     get_security_settings,
     get_server_user,
@@ -342,49 +341,6 @@ def action_change_timezone(data_dir: Path = REPO_ROOT) -> None:
     ui.ok(t("set_tz_done", tz=tz))
 
 
-def action_git_deploy_key(data_dir: Path = REPO_ROOT) -> None:
-    key_name = ui.prompt_text("Deploy key name", default="serverup", validator=lambda v: None if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", v) else "Invalid key name.")
-    user = get_server_user(data_dir)
-    user_home = get_user_home(user) if user else None
-    comment = f"serverup-{key_name}-{socket.gethostname()}"
-
-    if os.geteuid() == 0 and user and user_home:
-        script = (
-            'set -euo pipefail; '
-            'ssh_dir="$HOME/.ssh"; '
-            '[ ! -L "$ssh_dir" ] || { echo "Refusing symlink: $ssh_dir" >&2; exit 1; }; '
-            'mkdir -p "$ssh_dir" && chmod 700 "$ssh_dir"; '
-            'key="$ssh_dir/$1"; pub="${key}.pub"; '
-            '[ ! -L "$key" ] && [ ! -L "$pub" ] || { echo "Refusing symlink: $key" >&2; exit 1; }; '
-            'if [ ! -e "$key" ]; then ssh-keygen -q -t ed25519 -C "$2" -f "$key" -N ""; chmod 600 "$key"; fi; '
-            'ssh-keygen -y -P "" -f "$key" > "${pub}.tmp" && chmod 644 "${pub}.tmp" && mv "${pub}.tmp" "$pub"; '
-            'cat "$pub"'
-        )
-        res = run_cmd([
-            "runuser", "-u", user, "--", "env", "-i",
-            f"HOME={user_home}", f"USER={user}", "PATH=/usr/local/bin:/usr/bin:/bin",
-            "bash", "-c", script, "--", key_name, comment,
-        ], capture=True)
-        pub = res.stdout.strip()
-    else:
-        ssh_dir = (user_home or Path.home()) / ".ssh"
-        if ssh_dir.is_symlink():
-            ui.err(f"Refusing symlink: {ssh_dir}")
-            return
-        ssh_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(ssh_dir, 0o700)
-        key_path, pub_path = ssh_dir / key_name, ssh_dir / f"{key_name}.pub"
-        if key_path.is_symlink() or pub_path.is_symlink():
-            ui.err(f"Refusing symlink: {key_path}")
-            return
-        if not key_path.exists():
-            run_cmd(["ssh-keygen", "-t", "ed25519", "-C", comment, "-f", str(key_path), "-N", ""], capture=True)
-            os.chmod(key_path, 0o600)
-        pub = subprocess.check_output(["ssh-keygen", "-y", "-P", "", "-f", str(key_path)], text=True).strip()
-        atomic_write_text(pub_path, pub + "\n", mode=0o644, chown_owner=False)
-    ui.note_box("Read-only GitHub Deploy Key", [pub, "", "GitHub -> Repo -> Settings -> Deploy keys (keep write access OFF)."])
-
-
 def build_web_menu_options(data_dir: Path) -> list[tuple[str, str, str]]:
     """Build strictly engine-filtered hosting menu options (zero 20m window duplication)."""
     engine = get_deploy_engine(data_dir)
@@ -533,7 +489,8 @@ def action_settings_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
             cfg["lang"] = new_lang
             save_user_config(cfg)
     elif choice == "git":
-        action_git_deploy_key(d_dir)
+        action_github_menu(d_dir)
+        return False
     return True
 
 

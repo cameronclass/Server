@@ -43,6 +43,7 @@ from cli.catalog import (
     normalize_domain,
 )
 from cli.engines import start_openship_with_fallback
+from cli.github import is_github_authenticated, setup_github_full
 from cli.i18n import get_lang, t
 from cli.menus import install_tailscale
 from cli.preflight import collect_preflight, evaluate_hard_blocks, resolve_preflight_interactive
@@ -714,6 +715,10 @@ def run_onboard(
                 repo_root, data_dir, target_user, ai_tools, workspace_repo,
                 interactive=(not non_interactive), tailscale_cb=install_tailscale,
             )
+
+        if not non_interactive and target_user and chosen_role in ("web", "agents", "full"):
+            if not is_github_authenticated(target_user) and ui.confirm(t("gh_onboard_offer"), default=False):
+                setup_github_full(data_dir)
     except Exception as exc:
         ui.error_box(t("err_title"), str(exc))
         return 1

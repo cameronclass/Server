@@ -21,6 +21,7 @@ from cli.actions import (
 )
 from cli.agents import action_agents_menu
 from cli.catalog import DEPLOY_ENGINES
+from cli.github import action_github_menu
 from cli.i18n import get_lang, set_lang, t
 from cli.menus import (
     action_features_menu,
@@ -226,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--code-only", action="store_true", help="Update serverup code only (skip re-applying host security updates)")
     p.add_argument("--non-interactive", action="store_true", help="Apply setup without prompts")
     p.add_argument("--internal", choices=("hygiene",), help=argparse.SUPPRESS)
-    p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status", "update"), help="Direct command")
+    p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status", "update", "github"), help="Direct command")
     return p
 
 
@@ -255,6 +256,9 @@ def _main_inner(argv: list[str] | None = None) -> int:
         ui.error_box(t("err_title"), str(exc))
         return 1
 
+    if args.command == "github":
+        action_github_menu(data_dir)
+        return 0
     if args.command == "urls":
         show_access_card(REPO_ROOT, data_dir)
         return 0

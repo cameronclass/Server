@@ -2,6 +2,14 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.4.0] - 2027-01-01
+
+### Added
+- **Full GitHub & Git access hub (`cli/github.py`, `sudo serverup github`, Settings -> GitHub & Git access, and onboarding prompt):**
+  - **Full GitHub access (20-sec browser device code):** installs official GitHub CLI (`gh`) if missing, signs in via `gh auth login --web` (compatible with Ubuntu's `gh 2.45+` and newer), generates a dedicated per-server `~/.ssh/id_ed25519` key (symlink-safe, `chmod 600`), pins GitHub's official Ed25519 host key, automatically uploads the key to GitHub (`gh ssh-key add`), enables both SSH (`git_protocol=ssh`) and HTTPS (`gh auth setup-git`) clone/push, auto-populates global Git `user.name` and `noreply` `user.email` from your GitHub profile, and verifies live SSH auth.
+  - **Manual write SSH key (no GitHub token):** generates & displays the server key, configures Git commit identity, and verifies live SSH access.
+  - **Read-only Deploy Key & live status check:** scoped single-repo pull key and one-click GitHub connection diagnostics.
+
 ## [5.3.0] - 2027-01-01
 
 ### Improved

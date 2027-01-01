@@ -16,14 +16,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from cli import VERSION, actions, agents, catalog, i18n, main, menus, onboard, remote, state, sysinfo, ui
+from cli import VERSION, actions, agents, catalog, github, i18n, main, menus, onboard, remote, state, sysinfo, ui
 
 _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2704\u2708-\u270D\u2728\u274C\u2753-\u2755\u2757]")
 
 
 class CliUnitV5Tests(unittest.TestCase):
     def test_version_and_i18n_en_ru_parity_placeholders_and_zero_emojis(self):
-        self.assertEqual(VERSION, "5.3.0")
+        self.assertEqual(VERSION, "5.4.0")
         en_keys = set(i18n.STRINGS["en"])
         ru_keys = set(i18n.STRINGS["ru"])
         self.assertEqual(en_keys, ru_keys, f"Key mismatch: en-ru={en_keys - ru_keys}, ru-en={ru_keys - en_keys}")
@@ -207,6 +207,8 @@ class CliUnitV5Tests(unittest.TestCase):
         self.assertEqual((a1.engine, a1.domain, a1.non_interactive), ("openship", "server.demo.example", True))
         a2 = parser.parse_args(["update", "--to", "v5.0.0", "--code-only"])
         self.assertEqual((a2.command, a2.target_ref, a2.code_only), ("update", "v5.0.0", True))
+        a3 = parser.parse_args(["github"])
+        self.assertEqual(a3.command, "github")
 
     def test_engine_aware_role_inference_main_menu_and_per_engine_web_menu(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -456,6 +458,58 @@ class CliUnitV5Tests(unittest.TestCase):
             with patch.object(ui, "prompt_text", side_effect=fake_prompt):
                 self.assertEqual(prompt_fn(), "1234")
             self.assertTrue(seen_validators)
+
+        # GitHub full setup uses gh 2.45-compatible flags (no --skip-ssh-key), uploads key once, sets ssh + git identity
+        with tempfile.TemporaryDirectory() as tmp:
+            gh_home = Path(tmp) / "alice"
+            gh_home.mkdir()
+            (gh_home / ".ssh").mkdir(mode=0o700)
+            pub_sample = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestServerKeyBlob1234567890 serverup-test"
+            (gh_home / ".ssh/id_ed25519.pub").write_text(pub_sample + "\n", encoding="utf-8")
+
+            gh_calls = []
+
+            def fake_user_run(_user, _home, cmd, **_kw):
+                gh_calls.append(cmd)
+                if cmd[:3] == ["gh", "auth", "status"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "")
+                if cmd[:3] == ["gh", "auth", "login"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:3] == ["gh", "ssh-key", "list"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:3] == ["gh", "ssh-key", "add"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:2] == ["gh", "api"]:
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps({"id": 42, "login": "octocat", "name": "Octo Cat"}), "")
+                if cmd[:3] == ["git", "config", "--global"] and "--get" in cmd:
+                    return subprocess.CompletedProcess(cmd, 1, "", "")
+                if cmd[0] == "ssh":
+                    return subprocess.CompletedProcess(cmd, 1, "", "Hi octocat! You've successfully authenticated, but GitHub does not provide shell access.\n")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with patch.object(github, "_resolve_actor", return_value=("alice", gh_home)), \
+                 patch.object(github, "ensure_gh_installed", return_value=True), \
+                 patch.object(github, "ensure_server_ssh_key", return_value=pub_sample), \
+                 patch.object(github, "_run_as_user", side_effect=fake_user_run), \
+                 patch.object(github.ui, "note_box"):
+                self.assertTrue(github.setup_github_full(gh_home))
+
+            login_cmd = next(c for c in gh_calls if c[:3] == ["gh", "auth", "login"])
+            self.assertNotIn("--skip-ssh-key", login_cmd)
+            self.assertIn("admin:public_key,workflow", login_cmd)
+            self.assertIn(["gh", "config", "set", "git_protocol", "ssh", "-h", "github.com"], gh_calls)
+            self.assertIn(["gh", "auth", "setup-git"], gh_calls)
+            self.assertIn(["git", "config", "--global", "user.name", "Octo Cat"], gh_calls)
+            self.assertIn(["git", "config", "--global", "user.email", "42+octocat@users.noreply.github.com"], gh_calls)
+            self.assertTrue(any(c[:3] == ["gh", "ssh-key", "add"] for c in gh_calls))
+
+            # Refuses symlinked ~/.ssh in ensure_server_ssh_key
+            sym_home = Path(tmp) / "symuser"
+            sym_home.mkdir()
+            (sym_home / ".ssh").symlink_to(gh_home / ".ssh")
+            with patch.object(github.os, "geteuid", return_value=1000):
+                with self.assertRaises(RuntimeError):
+                    github.ensure_server_ssh_key("symuser", sym_home)
 
 
 if __name__ == "__main__":
