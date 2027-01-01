@@ -595,6 +595,10 @@ cmd_service() {
         if [[ ! "$sp_host" =~ ^(127\.0\.0\.1|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
           sp_host="127.0.0.1"
         fi
+        if [ "${SERVERUP_NO_RESTART_ACTIVE:-0}" = "1" ] && [ "$(docker inspect -f '{{.State.Running}}' serverup-speaches 2>/dev/null || true)" = "true" ]; then
+          echo "OK kept active serverup-speaches running (zero disruption)"
+          return 0
+        fi
         docker rm -f serverup-speaches >/dev/null 2>&1 || true
         docker run -d \
           --name serverup-speaches \
@@ -671,7 +675,11 @@ cmd_service() {
       chmod 644 "$unit_path"
       if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
-        systemctl enable --now "$unit_name"
+        systemctl enable "$unit_name" >/dev/null 2>&1 || true
+        if [ "${SERVERUP_NO_RESTART_ACTIVE:-0}" = "1" ] && systemctl is-active --quiet "$unit_name" 2>/dev/null; then
+          echo "OK updated unit ${unit_name} without restarting active sessions"
+          return 0
+        fi
         systemctl restart "$unit_name"
       fi
       echo "OK enabled 24/7 loopback service ${unit_name}"

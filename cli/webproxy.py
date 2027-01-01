@@ -1397,13 +1397,21 @@ def rebind_all_web_services_after_engine_switch(repo_root: Path, data_dir: Path,
         api_key = creds.get("api_key", "")
         if not (domain and username and password):
             continue
+        prev_bind = creds.get("bind_host", "127.0.0.1")
         email = read_env(data_dir / ".env").get("ACME_EMAIL", "").strip() or f"admin@{domain}"
         certified_domain, bind_host = _deploy_proxy_for_service(
             spec, edge_mode, data_dir, domain, username, password, email, target_user, api_key=api_key,
         )
-        _ensure_backend_running(
-            repo_root, target_user, user_home, spec, bind_host, origin_url=f"https://{certified_domain}",
+        # Zero-disruption: skip restarting an already-running backend if its bind host & origin did not change
+        needs_backend_restart = (
+            not is_web_service_running(sid)
+            or bind_host != prev_bind
+            or (bool(spec.origin_env_var) and certified_domain != domain)
         )
+        if needs_backend_restart:
+            _ensure_backend_running(
+                repo_root, target_user, user_home, spec, bind_host, origin_url=f"https://{certified_domain}",
+            )
         save_service_credentials(
             data_dir, sid,
             domain=certified_domain, username=username, password=password,

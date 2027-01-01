@@ -344,6 +344,9 @@ def _reconcile_active_agent_services(repo_root: Path, data_dir: Path, systemd_di
                 env["SKILLSHARE_UI_HOST"] = m_host.group(1)
             if m_orig:
                 env["SKILLSHARE_UI_ORIGIN"] = m_orig.group(1)
+        # Never interrupt live interactive AI sessions during routine `serverup update`
+        if tool_id in ("orca", "paseo", "t3code", "opencode"):
+            env["SERVERUP_NO_RESTART_ACTIVE"] = "1"
         r = subprocess.run(
             ["bash", str(agents_sh), "service", user, tool_id, "enable"],
             cwd=str(repo_root), stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, env=env,
