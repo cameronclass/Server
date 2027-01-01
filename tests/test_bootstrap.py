@@ -71,8 +71,25 @@ class BootstrapV5Tests(unittest.TestCase):
             (root / "config").write_text(header + f"\nInclude {root}/cloud.conf\nHostKey {root}/key\n")
             result = subprocess.run([shutil.which("sshd"), "-T", "-f", str(root / "config")], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for expected in ["passwordauthentication no", "permitrootlogin no", "authenticationmethods publickey", "port 2222"]:
+            for expected in [
+                "passwordauthentication no",
+                "permitrootlogin no",
+                "permitemptypasswords no",
+                "authenticationmethods publickey",
+                "loglevel verbose",
+                "clientaliveinterval 300",
+                "banner /etc/issue.net",
+                "port 2222",
+            ]:
                 self.assertIn(expected, result.stdout.splitlines())
+
+        # Password stdin check allows any non-empty password (<8 chars ok) and rejects empty input
+        pw_check = SSH_SH[SSH_SH.index('local user_pw=""'):SSH_SH.index('if [ "$sudo_mode" = "password" ]')]
+        ok_short = bash('check_pw() {\n  local password_stdin=1\n  ' + pw_check + '\n  echo "OK:${user_pw}"\n}\nprintf "1234\\n" | check_pw\n')
+        self.assertEqual(ok_short.returncode, 0, ok_short.stderr)
+        self.assertEqual(ok_short.stdout.strip(), "OK:1234")
+        bad_empty = bash('check_pw() {\n  local password_stdin=1\n  ' + pw_check + '\n}\nprintf "\\n" | check_pw\n')
+        self.assertNotEqual(bad_empty.returncode, 0)
 
     def test_docker_user_firewall_gates_web_mail_and_blocks_rfc1918_and_leading_zeros(self):
         helpers = HARDEN[HARDEN.index("has_profile() {"):HARDEN.index('echo "[1/5]')]
@@ -132,6 +149,23 @@ class BootstrapV5Tests(unittest.TestCase):
         self.assertIn('"open_mail_ports":false', HARDEN)
         for bloat in ("certbot", "apache2-utils", "BASE_PKGS+=(age)"):
             self.assertNotIn(bloat, HARDEN)
+        # Safe Lynis OS/kernel hardening present without breaking Docker forwarding or Tailscale loose rp_filter
+        for hardening_token in (
+            "libpam-tmpdir",
+            "NEEDRESTART_MODE=a",
+            '--force-confold',
+            "kernel.kptr_restrict = 2",
+            "kernel.dmesg_restrict = 1",
+            "fs.suid_dumpable = 0",
+            "net.ipv4.conf.all.rp_filter = 2",
+            "net.ipv4.conf.all.accept_redirects = 0",
+            "Storage=none",
+            "/etc/issue.net",
+            "install dccp /bin/true",
+        ):
+            self.assertIn(hardening_token, HARDEN)
+        self.assertNotIn("net.ipv4.conf.all.rp_filter = 1", HARDEN)
+        self.assertNotIn("net.ipv4.ip_forward = 0", HARDEN)
         self.assertIn("openship_default", HARDEN)
         self.assertIn("serverup:openship-ssh", HARDEN)
 

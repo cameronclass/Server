@@ -233,9 +233,17 @@ build_hardening_header() {
       return 1
       ;;
   esac
+  echo "PermitEmptyPasswords no"
+  echo "HostbasedAuthentication no"
+  echo "IgnoreRhosts yes"
   echo "X11Forwarding no"
   echo "LoginGraceTime 20"
   echo "MaxAuthTries 3"
+  echo "ClientAliveInterval 300"
+  echo "ClientAliveCountMax 2"
+  echo "TCPKeepAlive no"
+  echo "LogLevel VERBOSE"
+  echo "Banner /etc/issue.net"
   echo "Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com"
   echo "MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com"
   echo "KexAlgorithms ${kex_list}"
@@ -273,8 +281,8 @@ cmd_provision() {
   local user_pw=""
   if [ "$password_stdin" -eq 1 ]; then
     IFS= read -r user_pw || true
-    [[ "${#user_pw}" -ge 8 ]] || {
-      echo "Password from stdin must be at least 8 characters." >&2
+    [[ -n "$user_pw" ]] || {
+      echo "Password from stdin cannot be empty." >&2
       exit 1
     }
   fi
@@ -680,7 +688,7 @@ cmd_harden() {
   sshd -t -f "${WORKDIR}/sshd_config"
   local effective expected expected_list=()
   effective=$(sshd -T -f "${WORKDIR}/sshd_config")
-  expected_list=('permitrootlogin no' 'pubkeyauthentication yes' 'x11forwarding no' 'logingracetime 20' 'maxauthtries 3')
+  expected_list=('permitrootlogin no' 'permitemptypasswords no' 'pubkeyauthentication yes' 'x11forwarding no' 'logingracetime 20' 'maxauthtries 3' 'loglevel verbose')
   if [ "$auth_mode" = "key" ]; then
     expected_list+=('passwordauthentication no' 'kbdinteractiveauthentication no' 'authenticationmethods publickey')
   elif [ "$auth_mode" = "password" ]; then

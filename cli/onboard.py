@@ -107,7 +107,7 @@ def _list_regular_users() -> list[str]:
 
 def _prompt_unix_password(prompt_key: str) -> str:
     while True:
-        pw1 = ui.prompt_text(t(prompt_key), secret=True, validator=lambda v: None if len(v) >= 8 else t("ob_pw_short"))
+        pw1 = ui.prompt_text(t(prompt_key), secret=True, validator=lambda v: None if len(v) >= 1 else t("ob_pw_short"))
         if pw1 == ui.prompt_text(t("ob_pw_confirm"), secret=True):
             return pw1
         ui.warn(t("ob_pw_mismatch"))

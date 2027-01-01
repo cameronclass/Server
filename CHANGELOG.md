@@ -2,6 +2,15 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.2.3] - 2027-01-01
+
+### Improved
+- **Stronger out-of-the-box OS, kernel & SSH hardening (`system/harden.sh`, `system/ssh.sh`):** applies non-interactive OS package upgrades (`NEEDRESTART_MODE=a`, `--force-confold`) during setup so stock VPS images start patched (`PKGS-7392`), installs `libpam-tmpdir` for per-user private temp directories (`DEB-0280`), adds safe kernel/network `sysctl` hardening, disables core dumps, restricts system cron permissions, disables unused legacy protocols (`dccp`/`sctp`/`rds`/`tipc`), sets legal banners (`/etc/issue`, `/etc/issue.net`), and tightens SSH (`PermitEmptyPasswords no`, `HostbasedAuthentication no`, `IgnoreRhosts yes`, `LogLevel VERBOSE`, `ClientAliveInterval 300`, `ClientAliveCountMax 2`, `TCPKeepAlive no`, `Banner /etc/issue.net`) while keeping Docker forwarding, Tailscale loose `rp_filter`, and SSH TCP forwarding intact.
+- **Smarter Lynis audit summary (`cli/menus.py`, `cli/i18n.py`):** prioritizes real warnings (`!`) over suggestions, hides headless-VPS package noise (`LYNIS`, `DEB-0810`, `DEB-0811`), automatically suppresses the Fail2Ban false positive (`DEB-0880`) when CrowdSec is active, shows realistic VPS score context (`70-85 / 100`), and prints the full report path.
+
+### Changed
+- **Removed 8-character password minimum (`cli/onboard.py`, `cli/remote.py`, `system/ssh.sh`, `cli/i18n.py`):** allows any non-empty password chosen by the server owner instead of enforcing an artificial 8-character limit.
+
 ## [5.2.2] - 2027-01-01
 
 ### Improved

@@ -138,7 +138,7 @@ is_strict_ipv4() {
   return 0
 }
 
-echo "[1/5] Timezone (${SERVER_TZ}) & file descriptor limits..."
+echo "[1/5] Timezone (${SERVER_TZ}), limits, core dumps & legal banners..."
 timedatectl set-timezone "$SERVER_TZ" >/dev/null 2>&1 || true
 
 cat > /etc/security/limits.d/99-serverup.conf <<'EOF'
@@ -146,7 +146,32 @@ cat > /etc/security/limits.d/99-serverup.conf <<'EOF'
 * hard nofile 65536
 root soft nofile 65536
 root hard nofile 65536
+* soft core 0
+* hard core 0
 EOF
+
+mkdir -p /etc/systemd/coredump.conf.d
+cat > /etc/systemd/coredump.conf.d/99-serverup.conf <<'EOF'
+[Coredump]
+Storage=none
+ProcessSizeMax=0
+EOF
+
+cat > /etc/issue <<'EOF'
+Authorized access only. Unauthorized access is prohibited; all activity may be monitored and logged.
+EOF
+cp /etc/issue /etc/issue.net
+chmod 644 /etc/issue /etc/issue.net
+
+# Restrict system cron definitions to root only
+if [ -f /etc/crontab ]; then
+  chmod 600 /etc/crontab 2>/dev/null || true
+fi
+for cron_dir in /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly; do
+  if [ -d "$cron_dir" ]; then
+    chmod 700 "$cron_dir" 2>/dev/null || true
+  fi
+done
 
 echo "[2/5] Kernel hardening (sysctl + BBR) & Btrfs/LXC-safe swap..."
 BBR_LINES=""
@@ -155,11 +180,46 @@ if sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bb
   BBR_LINES=$'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr'
 fi
 
+cat > /etc/modprobe.d/99-serverup-hardening.conf <<'EOF'
+install dccp /bin/true
+install sctp /bin/true
+install rds /bin/true
+install tipc /bin/true
+EOF
+
 cat > /etc/sysctl.d/99-serverup-hardening.conf <<EOF
 net.ipv4.tcp_syncookies = 1
 net.ipv4.tcp_max_syn_backlog = 2048
+net.ipv4.tcp_rfc1337 = 1
 net.ipv4.conf.all.rp_filter = 2
 net.ipv4.conf.default.rp_filter = 2
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv6.conf.all.accept_redirects = 0
+net.ipv6.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.default.send_redirects = 0
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv4.conf.default.accept_source_route = 0
+net.ipv6.conf.all.accept_source_route = 0
+net.ipv6.conf.default.accept_source_route = 0
+net.ipv4.conf.all.log_martians = 1
+net.ipv4.conf.default.log_martians = 1
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+net.ipv4.icmp_ignore_bogus_error_responses = 1
+kernel.kptr_restrict = 2
+kernel.dmesg_restrict = 1
+kernel.yama.ptrace_scope = 1
+kernel.kexec_load_disabled = 1
+kernel.sysrq = 0
+kernel.core_uses_pid = 1
+kernel.unprivileged_bpf_disabled = 1
+fs.suid_dumpable = 0
+fs.protected_hardlinks = 1
+fs.protected_symlinks = 1
+fs.protected_fifos = 2
+fs.protected_regular = 2
+dev.tty.ldisc_autoload = 0
 vm.swappiness = 15
 vm.vfs_cache_pressure = 50
 ${BBR_LINES}
@@ -200,11 +260,18 @@ if [ -z "$CONTAINER_VIRT" ] && [ "${SWAP_SIZE_KB:-0}" -lt 1500000 ]; then
   fi
 fi
 
-echo "[3/5] Installing security packages, zram & unattended-upgrades..."
+echo "[3/5] Installing security packages, updates, zram & unattended-upgrades..."
 export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
 apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
-BASE_PKGS=(sudo ufw nano curl wget git ca-certificates gnupg lsb-release python3 unattended-upgrades)
+BASE_PKGS=(sudo ufw nano curl wget git ca-certificates gnupg lsb-release python3 unattended-upgrades libpam-tmpdir)
 apt-get -o DPkg::Lock::Timeout=120 install -y "${BASE_PKGS[@]}" >/dev/null
+if [ "${SERVERUP_SKIP_UPGRADE:-0}" != "1" ]; then
+  apt-get -o DPkg::Lock::Timeout=120 \
+    -o Dpkg::Options::="--force-confdef" \
+    -o Dpkg::Options::="--force-confold" \
+    upgrade -y >/dev/null 2>&1 || true
+fi
 
 if [ -z "$CONTAINER_VIRT" ] && [ ! -f /etc/default/zramswap ]; then
   if apt-get -o DPkg::Lock::Timeout=120 install -y zram-tools >/dev/null 2>&1; then

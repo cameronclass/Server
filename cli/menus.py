@@ -71,8 +71,26 @@ def install_tailscale(*, ssh: bool = False) -> bool:
     return res.returncode == 0
 
 
-def parse_lynis_summary(stdout: str, report_path: Path = Path("/var/log/lynis-report.dat")) -> tuple[str, list[str]]:
-    """Extract Lynis Hardening Index and top suggestions from stdout with lynis-report.dat fallback."""
+_LYNIS_NOISE_CODES = ("[LYNIS]", "[DEB-0810]", "[DEB-0811]")
+
+
+def _is_crowdsec_active() -> bool:
+    try:
+        return all(
+            subprocess.run(["systemctl", "is-active", "--quiet", unit], capture_output=True, timeout=4).returncode == 0
+            for unit in ("crowdsec", "crowdsec-firewall-bouncer")
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def parse_lynis_summary(
+    stdout: str,
+    report_path: Path = Path("/var/log/lynis-report.dat"),
+    *,
+    crowdsec_active: bool = False,
+) -> tuple[str, list[str]]:
+    """Extract Lynis Hardening Index and prioritized actionable findings (filtering known VPS noise)."""
     score = ""
     m = re.search(r"Hardening index\s*:\s*(\d+)", stdout)
     if m:
@@ -81,12 +99,22 @@ def parse_lynis_summary(stdout: str, report_path: Path = Path("/var/log/lynis-re
         m2 = re.search(r"^hardening_index=(\d+)", report_path.read_text(encoding="utf-8", errors="ignore"), re.MULTILINE)
         if m2:
             score = m2.group(1)
+    warnings: list[str] = []
     suggestions: list[str] = []
     for raw in stdout.splitlines():
         line = raw.strip()
-        if (line.startswith("* ") or line.startswith("! ")) and len(line) > 4:
-            suggestions.append(line[2:].strip())
-    return score, suggestions[:6]
+        if len(line) <= 4 or not (line.startswith("* ") or line.startswith("! ")):
+            continue
+        item = line[2:].strip()
+        if any(code in item for code in _LYNIS_NOISE_CODES):
+            continue
+        if crowdsec_active and "[DEB-0880]" in item:
+            continue
+        if line.startswith("! "):
+            warnings.append(item)
+        else:
+            suggestions.append(item)
+    return score, [*warnings, *suggestions][:8]
 
 
 def action_security_audit() -> None:
@@ -99,12 +127,16 @@ def action_security_audit() -> None:
             run_cmd(["apt-get", "-o", "DPkg::Lock::Timeout=120", "install", "-y", "lynis"], capture=True, env=env)
     with ui.Spinner(t("lynis_running")):
         res = run_cmd(["lynis", "audit", "system", "--quick", "--no-colors"], check=False, capture=True)
-    score, suggestions = parse_lynis_summary(res.stdout)
-    lines = [t("lynis_score", score=score or "?")]
+    crowdsec_on = _is_crowdsec_active()
+    score, suggestions = parse_lynis_summary(res.stdout, crowdsec_active=crowdsec_on)
+    lines = [t("lynis_score", score=score or "?"), t("lynis_vps_norm")]
+    if crowdsec_on:
+        lines.append(t("lynis_crowdsec_note"))
     if suggestions:
         lines.extend(["", t("lynis_suggestions"), *(f"  · {item}" for item in suggestions)])
     else:
         lines.append(t("lynis_clean"))
+    lines.extend(["", t("lynis_report_path")])
     ui.note_box(t("lynis_title"), lines)
 
 

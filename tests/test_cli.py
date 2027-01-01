@@ -23,7 +23,7 @@ _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2704\u2708-
 
 class CliUnitV5Tests(unittest.TestCase):
     def test_version_and_i18n_en_ru_parity_placeholders_and_zero_emojis(self):
-        self.assertEqual(VERSION, "5.2.2")
+        self.assertEqual(VERSION, "5.2.3")
         en_keys = set(i18n.STRINGS["en"])
         ru_keys = set(i18n.STRINGS["ru"])
         self.assertEqual(en_keys, ru_keys, f"Key mismatch: en-ru={en_keys - ru_keys}, ru-en={ru_keys - en_keys}")
@@ -357,6 +357,41 @@ class CliUnitV5Tests(unittest.TestCase):
                 self.assertEqual(menus.action_self_update(repo), 0)
             self.assertEqual((repo / ".env").read_text(), "KEEP=1\n")
             self.assertIn("# v5", (repo / "cli/main.py").read_text())
+
+        # Lynis parser prioritizes warnings, filters headless VPS noise, and suppresses DEB-0880 only when CrowdSec is active
+        sample_lynis = "\n".join([
+            "  Hardening index : 76 [###############     ]",
+            "  * This release is more than 4 months old. [LYNIS]",
+            "  * Install apt-listbugs to display critical bugs. [DEB-0810]",
+            "  * Install apt-listchanges to display changes. [DEB-0811]",
+            "  * Install fail2ban to automatically ban hosts. [DEB-0880]",
+            "  * Configure password hashing rounds. [AUTH-9230]",
+            "  ! Found one or more vulnerable packages. [PKGS-7392]",
+        ])
+        score_cs, items_cs = menus.parse_lynis_summary(sample_lynis, crowdsec_active=True)
+        self.assertEqual(score_cs, "76")
+        self.assertEqual(items_cs, [
+            "Found one or more vulnerable packages. [PKGS-7392]",
+            "Configure password hashing rounds. [AUTH-9230]",
+        ])
+        _, items_f2b = menus.parse_lynis_summary(sample_lynis, crowdsec_active=False)
+        self.assertEqual(items_f2b[0], "Found one or more vulnerable packages. [PKGS-7392]")
+        self.assertTrue(any("[DEB-0880]" in x for x in items_f2b))
+
+        # Password prompts allow any non-empty password (<8 chars ok) while rejecting empty strings
+        for prompt_fn in (lambda: onboard._prompt_unix_password("ob_pw_prompt"), remote._prompt_unix_password):
+            seen_validators = []
+
+            def fake_prompt(_title, secret=False, validator=None, **_kw):
+                if validator is not None:
+                    seen_validators.append(validator)
+                    self.assertIsNotNone(validator(""))
+                    self.assertIsNone(validator("1234"))
+                return "1234"
+
+            with patch.object(ui, "prompt_text", side_effect=fake_prompt):
+                self.assertEqual(prompt_fn(), "1234")
+            self.assertTrue(seen_validators)
 
 
 if __name__ == "__main__":

@@ -137,7 +137,7 @@ def _upload_repo(repo_root: Path, login_user: str, host: str, port: int, control
 
 def _prompt_unix_password() -> str:
     while True:
-        pw1 = ui.prompt_text(t("ob_pw_prompt"), secret=True, validator=lambda v: None if len(v) >= 8 else t("ob_pw_short"))
+        pw1 = ui.prompt_text(t("ob_pw_prompt"), secret=True, validator=lambda v: None if len(v) >= 1 else t("ob_pw_short"))
         pw2 = ui.prompt_text(t("ob_pw_confirm"), secret=True)
         if pw1 == pw2:
             return pw1
