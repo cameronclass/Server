@@ -12,6 +12,7 @@ import tempfile
 
 from cli import VERSION, ui
 from cli.actions import (
+    _data_env,
     fetch_github_keys,
     generate_redacted_report,
     require_root,
@@ -40,6 +41,7 @@ from cli.state import (
     get_security_settings,
     get_server_user,
     get_user_home,
+    is_server_configured,
     load_server_state,
     load_user_config,
     read_env,
@@ -186,8 +188,64 @@ def _read_repo_version(repo_root: Path) -> str:
     return VERSION
 
 
-def action_self_update(repo_root: Path = REPO_ROOT, target_ref: str = "") -> int:
-    """Update code in /opt/serverup or ~/.serverup without touching DATA_DIR, ~/Github, or ~/Workspace."""
+def _apply_post_update_hardening(
+    repo_root: Path,
+    data_dir: Path,
+    *,
+    sshd_config_path: Path = Path("/etc/ssh/sshd_config"),
+) -> bool:
+    """Apply updated OS hardening and safely refresh serverup-managed SSH directives on a configured VPS."""
+    harden_sh = repo_root / "system/harden.sh"
+    if not harden_sh.is_file():
+        return False
+    user = get_server_user(data_dir)
+    run_env = _data_env(data_dir)
+    if user:
+        run_env["SERVERUP_USER"] = user
+
+    with ui.Spinner(t("set_update_apply_os")):
+        run_cmd(["bash", str(harden_sh)], cwd=repo_root, capture=True, env=run_env)
+
+    ssh_sh = repo_root / "system/ssh.sh"
+    if user and ssh_sh.is_file() and sshd_config_path.is_file():
+        cfg_text = sshd_config_path.read_text(encoding="utf-8", errors="ignore")
+        block_match = re.search(
+            r"# BEGIN server(?:up|-template) hardening\n(.*?)# END server(?:up|-template) hardening",
+            cfg_text,
+            re.DOTALL,
+        )
+        if block_match:
+            sec = get_security_settings(data_dir)
+            auth_mode = str(sec.get("ssh_auth_mode") or "key")
+            ssh_port = int(sec.get("ssh_port") or 0)
+            ts_only = bool(sec.get("ssh_tailscale_only"))
+            block = block_match.group(1)
+            if re.search(r"^\s*PasswordAuthentication\s+yes\b", block, re.MULTILINE | re.IGNORECASE):
+                auth_mode = "password"
+            if ssh_port == 0:
+                pm = re.search(r"^\s*Port\s+(\d+)\b", block, re.MULTILINE | re.IGNORECASE)
+                if pm:
+                    ssh_port = int(pm.group(1))
+            harden_cmd = ["bash", str(ssh_sh), "harden", user, "--auth-mode", auth_mode, "--verified"]
+            if ssh_port > 0:
+                harden_cmd.extend(["--port", str(ssh_port)])
+            if ts_only:
+                harden_cmd.append("--tailscale-only")
+            try:
+                with ui.Spinner(t("set_update_apply_ssh")):
+                    run_cmd(harden_cmd, cwd=repo_root, capture=True)
+            except Exception as exc:
+                ui.warn(t("set_update_ssh_skipped", err=str(exc)))
+    return True
+
+
+def action_self_update(
+    repo_root: Path = REPO_ROOT,
+    target_ref: str = "",
+    *,
+    apply_system: bool = True,
+) -> int:
+    """Update code in /opt/serverup or ~/.serverup and re-apply host security hardening on configured VPS."""
     needs_root = str(repo_root).startswith("/opt/") or not os.access(repo_root, os.W_OK)
     if needs_root and not require_root():
         return 1
@@ -254,6 +312,11 @@ def action_self_update(repo_root: Path = REPO_ROOT, target_ref: str = "") -> int
 
     new_ver = _read_repo_version(repo_root)
     ui.ok(t("set_updated_ver", old=old_ver, new=new_ver) if new_ver != old_ver else t("set_updated"))
+
+    if apply_system and os.geteuid() == 0:
+        data_dir = resolve_data_dir(repo_root)
+        if is_server_configured(data_dir) and _apply_post_update_hardening(repo_root, data_dir):
+            ui.ok(t("set_update_full_done"))
     return 0
 
 

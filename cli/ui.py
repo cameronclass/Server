@@ -24,6 +24,10 @@ from cli.i18n import t
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
+class UserExit(BaseException):
+    """Raised when the user presses q during an interactive selection prompt to exit serverup."""
+
+
 def _use_color() -> bool:
     if os.environ.get("NO_COLOR") is not None:
         return False
@@ -175,7 +179,7 @@ def _read_key() -> str:
             return "ENTER"
         if ch == " ":
             return "SPACE"
-        if ch in ("q", "Q"):
+        if ch in ("q", "Q", "й", "Й"):
             return "QUIT"
         if ch == "\x1b":
             seq = sys.stdin.read(2)
@@ -238,7 +242,9 @@ def select(
             raw = input(f"{bar()}  [{idx + 1}]: ").strip()
             if not raw:
                 return items[idx][0]
-            if allow_cancel and raw.lower() in ("q", "0"):
+            if raw.lower() in ("q", "й"):
+                raise UserExit()
+            if allow_cancel and raw == "0":
                 return None
             if raw.isdigit() and 1 <= int(raw) <= len(items):
                 return items[int(raw) - 1][0]
@@ -288,7 +294,11 @@ def select(
                 sys.stdout.write(f"{bar()}\n")
                 sys.stdout.flush()
                 return items[idx][0]
-            elif key in ("QUIT", "ESC") and allow_cancel:
+            elif key == "QUIT":
+                _clear_block(rendered)
+                sys.stdout.flush()
+                raise UserExit()
+            elif key == "ESC" and allow_cancel:
                 _clear_block(rendered)
                 sys.stdout.flush()
                 return None
@@ -317,6 +327,8 @@ def multiselect(
         raw = input(f"{bar()}  Numbers comma-separated [{default_nums}]: ").strip()
         if not raw:
             return [v for v, _, _ in items if v in chosen]
+        if raw.lower() in ("q", "й"):
+            raise UserExit()
         if raw.lower() == "none":
             return []
         picked = {items[int(p.strip()) - 1][0] for p in raw.split(",") if p.strip().isdigit() and 1 <= int(p.strip()) <= len(items)}
@@ -360,6 +372,10 @@ def multiselect(
                 val = items[idx][0]
                 chosen.remove(val) if val in chosen else chosen.add(val)
                 render()
+            elif key == "QUIT":
+                _clear_block(rendered)
+                sys.stdout.flush()
+                raise UserExit()
             elif key == "ENTER":
                 ordered = [v for v, _, _ in items if v in chosen]
                 summary = ", ".join(ordered) if ordered else "—"
@@ -380,6 +396,8 @@ def confirm(title: str, default: bool = True) -> bool:
     if not _interactive_tty():
         hint = "Y/n" if default else "y/N"
         raw = input(f"{paint('◇', C.CYAN)}  {title} [{hint}]: ").strip().lower()
+        if raw in ("q", "й"):
+            raise UserExit()
         return default if not raw else raw in ("y", "yes", "д", "да", "1")
 
     rendered = 0
@@ -409,6 +427,10 @@ def confirm(title: str, default: bool = True) -> bool:
             elif key in ("n", "N", "н", "Н"):
                 val = False
                 render()
+            elif key == "QUIT":
+                _clear_block(rendered)
+                sys.stdout.flush()
+                raise UserExit()
             elif key == "ENTER":
                 _clear_block(rendered)
                 chosen_text = t("yes") if val else t("no")

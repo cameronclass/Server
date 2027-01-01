@@ -223,6 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--domain", help="Public domain for Openship during --onboard")
     p.add_argument("--user", help="Target non-root Linux username for --onboard")
     p.add_argument("--to", dest="target_ref", default="", help="Target git tag or branch for `serverup update`")
+    p.add_argument("--code-only", action="store_true", help="Update serverup code only (skip re-applying host security updates)")
     p.add_argument("--non-interactive", action="store_true", help="Apply setup without prompts")
     p.add_argument("--internal", choices=("hygiene",), help=argparse.SUPPRESS)
     p.add_argument("command", nargs="?", choices=("urls", "doctor", "report", "hygiene", "status", "update"), help="Direct command")
@@ -230,6 +231,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main_inner(argv)
+    except ui.UserExit:
+        return 0
+
+
+def _main_inner(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -239,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     _ensure_language(args.lang)
 
     if args.command == "update":
-        return action_self_update(REPO_ROOT, target_ref=args.target_ref)
+        return action_self_update(REPO_ROOT, target_ref=args.target_ref, apply_system=not args.code_only)
 
     try:
         data_dir = resolve_data_dir(REPO_ROOT)
@@ -285,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except ui.UserExit:
+        sys.exit(0)
     except KeyboardInterrupt:
         print()
         sys.exit(130)

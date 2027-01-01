@@ -2,6 +2,12 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.2.4] - 2027-01-01
+
+### Improved
+- **One-command server update (`sudo serverup update`):** on configured VPS hosts, `sudo serverup update` (and **Settings -> Update serverup**) now updates `serverup` code AND automatically applies the latest OS updates, kernel/firewall hardening (`system/harden.sh`), and safely refreshes `serverup`-managed SSH hardening (preserving existing auth mode, port, and Tailscale settings; skipping externally managed SSH). Added `--code-only` flag to update CLI files without touching host settings.
+- **Instant `q` exit from any choice prompt (`cli/ui.py`, `cli/main.py`, `cli/i18n.py`):** pressing `q` (or `й` on Russian layout) during any menu, list, multiselect, or Yes/No choice now exits `serverup` cleanly with code `0` (while typing `q` inside text/password input fields continues to work normally, and `Esc` still navigates back).
+
 ## [5.2.3] - 2027-01-01
 
 ### Improved

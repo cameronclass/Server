@@ -102,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 
 - **С компьютера (`serverup`):** настройка нового VPS по локальному ключу `~/.ssh/id_ed25519` (GitHub не нужен), ключам GitHub или паролю; добавление уже настроенного сервера; удалённые `status`, `doctor`, `update`, SSH-туннель к локальной панели (`ssh -N -L`), сборка и отправка Docker-образа.
 - **Безопасность после установки (`sudo serverup` -> Настройки -> Безопасность и SSH):** переключение `Fail2Ban` ↔ `CrowdSec`, безопасная смена порта SSH с перепривязкой Openship/Coolify, включение почтовых портов, переключение приветствия MOTD.
-- **Обновление:** `sudo serverup update` обновляет код на VPS и ПК, не трогая `~/Server`, ваши проекты и `~/Workspace`.
+- **Обновление одной командой:** `sudo serverup update` обновляет сам `serverup` и сразу применяет свежие обновления и защиту системы (не трогая `~/Server`, ваши проекты и `~/Workspace`). Для обновления только кода добавьте `--code-only`.
 
 ---
 

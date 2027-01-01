@@ -440,7 +440,7 @@ def pc_settings_menu(repo_root: Path = REPO_ROOT) -> None:
         if choice in (None, "back"):
             return
         if choice == "update":
-            action_self_update(repo_root)
+            action_self_update(repo_root, apply_system=False)
             ui.pause()
         elif choice == "lang":
             new_lang = ui.select(t("lang_prompt"), [("en", "English"), ("ru", "Русский")])

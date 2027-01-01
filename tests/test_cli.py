@@ -23,7 +23,7 @@ _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2704\u2708-
 
 class CliUnitV5Tests(unittest.TestCase):
     def test_version_and_i18n_en_ru_parity_placeholders_and_zero_emojis(self):
-        self.assertEqual(VERSION, "5.2.3")
+        self.assertEqual(VERSION, "5.2.4")
         en_keys = set(i18n.STRINGS["en"])
         ru_keys = set(i18n.STRINGS["ru"])
         self.assertEqual(en_keys, ru_keys, f"Key mismatch: en-ru={en_keys - ru_keys}, ru-en={ru_keys - en_keys}")
@@ -205,8 +205,8 @@ class CliUnitV5Tests(unittest.TestCase):
 
         a1 = parser.parse_args(["--onboard", "--engine", "openship", "--domain", "server.demo.example", "--non-interactive"])
         self.assertEqual((a1.engine, a1.domain, a1.non_interactive), ("openship", "server.demo.example", True))
-        a2 = parser.parse_args(["update", "--to", "v5.0.0"])
-        self.assertEqual((a2.command, a2.target_ref), ("update", "v5.0.0"))
+        a2 = parser.parse_args(["update", "--to", "v5.0.0", "--code-only"])
+        self.assertEqual((a2.command, a2.target_ref, a2.code_only), ("update", "v5.0.0", True))
 
     def test_engine_aware_role_inference_main_menu_and_per_engine_web_menu(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -334,6 +334,23 @@ class CliUnitV5Tests(unittest.TestCase):
         self.assertEqual(ui._unpack_option(("a", "Title")), ("a", "Title", ""))
         self.assertEqual(ui._visible_len("\033[36mhello\033[0m"), 5)
 
+        # Pressing q in any selection prompt exits serverup cleanly; ESC still cancels back; typing q in prompt_text stays literal
+        with patch.object(ui, "_interactive_tty", return_value=True), \
+             patch.object(ui, "_read_key", return_value="QUIT"):
+            with self.assertRaises(ui.UserExit):
+                ui.select("Pick", [("a", "A")], allow_cancel=False)
+            with self.assertRaises(ui.UserExit):
+                ui.multiselect("Pick", [("a", "A")])
+            with self.assertRaises(ui.UserExit):
+                ui.confirm("Sure?")
+        with patch.object(ui, "_interactive_tty", return_value=True), \
+             patch.object(ui, "_read_key", return_value="ESC"):
+            self.assertIsNone(ui.select("Pick", [("a", "A")], allow_cancel=True))
+        with patch("builtins.input", return_value="quit"):
+            self.assertEqual(ui.prompt_text("Text"), "quit")
+        with patch.object(main, "_main_inner", side_effect=ui.UserExit()):
+            self.assertEqual(main.main([]), 0)
+
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()
@@ -357,6 +374,38 @@ class CliUnitV5Tests(unittest.TestCase):
                 self.assertEqual(menus.action_self_update(repo), 0)
             self.assertEqual((repo / ".env").read_text(), "KEEP=1\n")
             self.assertIn("# v5", (repo / "cli/main.py").read_text())
+
+            # Post-update hardening runs harden.sh + preserves password/port from managed sshd_config, and skips unmanaged SSH
+            (repo / "system/harden.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            (repo / "system/ssh.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            state.save_server_state(repo, {"role": "security", "user": "alice", "ssh_auth_mode": "key", "ssh_port": 0})
+            managed_sshd = Path(tmp) / "sshd_managed"
+            managed_sshd.write_text(
+                "# BEGIN serverup hardening\nPort 2222\nPasswordAuthentication yes\n# END serverup hardening\n",
+                encoding="utf-8",
+            )
+            ran_cmds = []
+            with patch.object(menus, "run_cmd", side_effect=lambda cmd, **kw: ran_cmds.append(cmd)):
+                self.assertTrue(menus._apply_post_update_hardening(repo, repo, sshd_config_path=managed_sshd))
+            self.assertEqual(ran_cmds[0], ["bash", str(repo / "system/harden.sh")])
+            self.assertEqual(
+                ran_cmds[1],
+                ["bash", str(repo / "system/ssh.sh"), "harden", "alice", "--auth-mode", "password", "--verified", "--port", "2222"],
+            )
+
+            unmanaged_sshd = Path(tmp) / "sshd_unmanaged"
+            unmanaged_sshd.write_text("PermitRootLogin no\n", encoding="utf-8")
+            ran_cmds.clear()
+            with patch.object(menus, "run_cmd", side_effect=lambda cmd, **kw: ran_cmds.append(cmd)):
+                self.assertTrue(menus._apply_post_update_hardening(repo, repo, sshd_config_path=unmanaged_sshd))
+            self.assertEqual(ran_cmds, [["bash", str(repo / "system/harden.sh")]])
+
+            # action_self_update with apply_system=False skips host hardening even as root
+            with patch.object(menus, "run_cmd", side_effect=fake_clone), \
+                 patch.object(menus.os, "geteuid", return_value=0), \
+                 patch.object(menus, "_apply_post_update_hardening") as m_apply:
+                self.assertEqual(menus.action_self_update(repo, apply_system=False), 0)
+                m_apply.assert_not_called()
 
         # Lynis parser prioritizes warnings, filters headless VPS noise, and suppresses DEB-0880 only when CrowdSec is active
         sample_lynis = "\n".join([
