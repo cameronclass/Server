@@ -598,6 +598,26 @@ class Spinner:
             err(f"{self.label}{dur}")
 
 
+def _save_error_log(label: str, cmd: list[str], lines_buf: list[str], env: dict[str, str] | None = None) -> Path | None:
+    base_dir = (env or {}).get("SERVERUP_DATA_DIR") or os.environ.get("SERVERUP_DATA_DIR") or ""
+    candidates = [Path(base_dir) / "logs"] if base_dir else []
+    candidates.append(Path("/tmp"))
+    for log_dir in candidates:
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / "serverup-last-error.log"
+            if log_path.is_symlink():
+                continue
+            body = f"# {label}\n# cmd: {' '.join(cmd)}\n\n" + "".join(lines_buf)
+            fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            return log_path
+        except OSError:
+            continue
+    return None
+
+
 def run_progress(
     label: str,
     cmd: list[str],
@@ -605,16 +625,23 @@ def run_progress(
     cwd: Path | str | None = None,
     env: dict[str, str] | None = None,
     check: bool = True,
+    idle_timeout: int = 300,
+    total_timeout: int = 900,
 ) -> subprocess.CompletedProcess:
-    """Run a command while streaming live compact progress (0-100% + active line) under a spinner."""
+    """Run a command with stdin closed, live 0-100% progress, hang watchdog, and error log persistence."""
     lines_buf: list[str] = []
     pct: int | None = 0
+    started = time.monotonic()
+    last_out = started
+    timed_out_msg = ""
+
     with Spinner(label) as sp:
         sp.update(pct=0)
         proc = subprocess.Popen(
             cmd,
             cwd=str(cwd) if cwd else None,
             env=env,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -622,16 +649,65 @@ def run_progress(
             bufsize=1,
         )
         assert proc.stdout is not None
-        for raw in proc.stdout:
-            lines_buf.append(raw)
-            stripped = raw.strip()
-            if stripped:
-                pct = _parse_progress_pct(stripped, pct)
-                sp.update(detail=stripped, pct=pct)
-        rc = proc.wait()
+        fd = proc.stdout.fileno()
+        try:
+            while True:
+                ready = _select.select([fd], [], [], 1.0)[0]
+                now = time.monotonic()
+                if ready:
+                    raw = proc.stdout.readline()
+                    if not raw:
+                        break
+                    lines_buf.append(raw)
+                    last_out = now
+                    stripped = raw.strip()
+                    if stripped:
+                        pct = _parse_progress_pct(stripped, pct)
+                        sp.update(detail=stripped, pct=pct)
+                else:
+                    if proc.poll() is not None:
+                        rest = proc.stdout.read()
+                        if rest:
+                            lines_buf.append(rest)
+                        break
+                    idle_s = now - last_out
+                    total_s = now - started
+                    if idle_s >= 45:
+                        sp.update(detail=t("prog_still_working"), pct=pct)
+                    if idle_timeout > 0 and idle_s >= idle_timeout:
+                        timed_out_msg = t("prog_idle_timeout", mins=max(1, idle_timeout // 60))
+                        break
+                    if total_timeout > 0 and total_s >= total_timeout:
+                        timed_out_msg = t("prog_total_timeout", mins=max(1, total_timeout // 60))
+                        break
+        except KeyboardInterrupt:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise
+
+        if timed_out_msg:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            rc = 124
+        else:
+            rc = proc.wait()
+
         if rc == 0:
             sp.update(pct=100)
         elif check:
-            tail = "\n".join(l.rstrip() for l in lines_buf[-15:] if l.strip()) or f"Exit code {rc}: {' '.join(cmd[:3])}"
-            raise RuntimeError(tail)
+            log_path = _save_error_log(label, cmd, lines_buf, env)
+            tail_lines = [l.rstrip() for l in lines_buf[-12:] if l.strip()]
+            if timed_out_msg:
+                tail_lines.insert(0, timed_out_msg)
+            if not tail_lines:
+                tail_lines = [f"Exit code {rc}: {' '.join(cmd[:3])}"]
+            if log_path:
+                tail_lines.append(t("prog_error_log", path=log_path))
+            raise RuntimeError("\n".join(tail_lines))
     return subprocess.CompletedProcess(cmd, rc, "".join(lines_buf), "")

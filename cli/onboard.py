@@ -42,7 +42,7 @@ from cli.catalog import (
     is_valid_ssh_pubkey,
     normalize_domain,
 )
-from cli.engines import start_openship_with_fallback
+from cli.engines import LOCAL_DOMAIN_SENTINEL, start_openship_with_fallback
 from cli.github import is_github_authenticated, setup_github_full
 from cli.i18n import get_lang, t
 from cli.menus import install_tailscale
@@ -463,7 +463,10 @@ def run_onboard(
             if chosen_engine == "openship":
                 if not chosen_domain:
                     chosen_domain = prompt_domain_choice()
-                if is_temp_domain(chosen_domain):
+                if chosen_domain == LOCAL_DOMAIN_SENTINEL:
+                    chosen_domain = ""
+                    acme_email = "admin@openship.local"
+                elif is_temp_domain(chosen_domain):
                     acme_email = f"admin@{chosen_domain}"
                 else:
                     acme_email = ui.prompt_text(

@@ -58,7 +58,7 @@ def _run(
 ) -> subprocess.CompletedProcess:
     if progress:
         return ui.run_progress(progress, cmd, cwd=cwd, env=env, check=check)
-    res = subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, check=False, env=env)
+    res = subprocess.run(cmd, cwd=str(cwd) if cwd else None, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, env=env)
     if check and res.returncode != 0:
         detail = (res.stderr or "").strip() or (res.stdout or "").strip() or f"Exit code {res.returncode}"
         raise RuntimeError(detail)
@@ -136,15 +136,23 @@ def _validate_selfhosted_domain(raw: str) -> str | None:
     return None
 
 
-def prompt_domain_choice(current_domain: str = "") -> str:
+LOCAL_DOMAIN_SENTINEL = "__local__"
+
+
+def prompt_domain_choice(current_domain: str = "", *, allow_local: bool = True) -> str:
     pub_ip = detect_public_ipv4()
     temp_dom = ip_to_sslip(pub_ip) if pub_ip else ""
     opts: list[tuple[str, str, str]] = []
     if temp_dom:
         opts.append(("temp", t("dom_temp_title", temp=temp_dom), t("dom_temp_hint")))
     opts.append(("custom", t("dom_custom_title"), t("dom_custom_hint", ip=pub_ip or "VPS_IP")))
-    if ui.select(t("ob_step_domain"), opts, default=0) == "temp" and temp_dom:
+    if allow_local:
+        opts.append(("local", t("dom_local_title"), t("dom_local_hint")))
+    pick = ui.select(t("ob_step_domain"), opts, default=0)
+    if pick == "temp" and temp_dom:
         return temp_dom
+    if pick == "local":
+        return LOCAL_DOMAIN_SENTINEL
     if pub_ip:
         ui.dim(t("dom_dns_hint", ip=pub_ip))
     default_dom = current_domain if (is_valid_domain(current_domain) and not is_opsh_cloud_domain(current_domain)) else ""
@@ -419,29 +427,44 @@ def switch_engine(
     env_path = data_dir / ".env"
     old_env_raw = env_path.read_text(encoding="utf-8") if env_path.is_file() else None
     cur_env = read_env(env_path)
-    target_domain = normalize_domain(domain) if domain else normalize_domain(cur_env.get("SERVER_DOMAIN", ""))
+    local_only = (domain == LOCAL_DOMAIN_SENTINEL)
+    target_domain = "" if local_only else (normalize_domain(domain) if domain else normalize_domain(cur_env.get("SERVER_DOMAIN", "")))
     target_email = email.strip() or cur_env.get("ACME_EMAIL", "").strip()
 
     # Validate or obtain domain BEFORE stopping old_engine or mutating .env
     if new_engine == "openship":
-        if target_domain and is_opsh_cloud_domain(target_domain):
-            raise ValueError(t("dom_opsh_cloud_err"))
-        if not is_valid_domain(target_domain):
-            if interactive:
-                target_domain = prompt_domain_choice()
-                target_email = ui.prompt_text(
-                    t("ob_email_prompt"),
-                    default=f"admin@{target_domain}",
-                    validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
-                )
-            else:
-                pub_ip = detect_public_ipv4()
-                if not pub_ip:
-                    raise RuntimeError(t("dom_err"))
-                target_domain = ip_to_sslip(pub_ip)
-                target_email = target_email or f"admin@{target_domain}"
-        elif not is_valid_email(target_email):
-            target_email = f"admin@{target_domain}"
+        if local_only:
+            target_domain = ""
+            if not is_valid_email(target_email):
+                target_email = "admin@openship.local"
+        else:
+            if target_domain and is_opsh_cloud_domain(target_domain):
+                raise ValueError(t("dom_opsh_cloud_err"))
+            if not is_valid_domain(target_domain):
+                if interactive:
+                    chosen = prompt_domain_choice()
+                    if chosen == LOCAL_DOMAIN_SENTINEL:
+                        target_domain = ""
+                        target_email = ui.prompt_text(
+                            t("ob_email_prompt"),
+                            default="admin@openship.local",
+                            validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
+                        )
+                    else:
+                        target_domain = chosen
+                        target_email = ui.prompt_text(
+                            t("ob_email_prompt"),
+                            default=f"admin@{target_domain}",
+                            validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
+                        )
+                else:
+                    pub_ip = detect_public_ipv4()
+                    if not pub_ip:
+                        raise RuntimeError(t("dom_err"))
+                    target_domain = ip_to_sslip(pub_ip)
+                    target_email = target_email or f"admin@{target_domain}"
+            elif not is_valid_email(target_email):
+                target_email = f"admin@{target_domain}"
 
     state_path = data_dir / "state.json"
     old_state_raw = state_path.read_text(encoding="utf-8") if state_path.is_file() else None
@@ -738,9 +761,10 @@ def action_switch_engine_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None
             email = cur_env.get("ACME_EMAIL", "").strip() or f"admin@{domain}"
         else:
             domain = prompt_domain_choice()
+            default_mail = "admin@openship.local" if domain == LOCAL_DOMAIN_SENTINEL else f"admin@{domain}"
             email = ui.prompt_text(
                 t("ob_email_prompt"),
-                default=f"admin@{domain}",
+                default=default_mail,
                 validator=lambda v: None if is_valid_email(v) else t("ob_email_err"),
             )
 

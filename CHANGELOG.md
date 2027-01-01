@@ -2,6 +2,12 @@
 
 All notable changes to `serverup` are documented in this file.
 
+## [5.8.0] - 2027-01-01
+
+### Improved
+- **Anti-hang protection & persistent error logs (`cli/ui.py`, `cli/engines.py`):** closed `stdin` (`DEVNULL`) on all background/progress commands so upstream installers can never silently freeze waiting for input, added a live stall hint (`Ctrl+C to cancel`) + 5-min idle / 15-min total timeout watchdog, and automatically save full failure output to `~/Server/logs/serverup-last-error.log`.
+- **No-domain local/Tailscale Openship option (`cli/engines.py`, `cli/onboard.py`, `cli/i18n.py`):** added an explicit **No domain · local / Tailscale only** option alongside `sslip.io` and custom domains for faster setup with zero Let's Encrypt dependency.
+
 ## [5.7.3] - 2027-01-01
 
 ### Improved
