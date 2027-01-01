@@ -59,7 +59,7 @@ def _user_env_prefix(user: str, user_home: Path) -> list[str]:
         "runuser", "-u", user, "--", "env", "-i",
         f"HOME={user_home}", f"USER={user}", f"LOGNAME={user}",
         f"TERM={os.environ.get('TERM', 'xterm-256color')}",
-        f"PATH={user_home}/.local/bin:{user_home}/.npm-global/bin:{user_home}/.cargo/bin:{user_home}/.hermes/bin:/usr/local/bin:/usr/bin:/bin",
+        f"PATH={user_home}/.local/bin:{user_home}/.npm-global/bin:{user_home}/.cargo/bin:/usr/local/bin:/usr/bin:/bin",
     ]
 
 
@@ -94,7 +94,18 @@ def get_tool_version(user: str, tool: ToolSpec) -> str:
 
 
 def get_service_state(tool_id: str) -> str:
-    """Return 'active', 'inactive', or 'off' for serverup-agent-<tool_id>.service."""
+    """Return 'active', 'inactive', or 'off' for a 24/7 AI service (systemd unit or Speaches container)."""
+    if tool_id == "speaches":
+        try:
+            res = subprocess.run(
+                ["docker", "inspect", "-f", "{{.State.Running}}", "serverup-speaches"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            if res.returncode != 0:
+                return "off"
+            return "active" if res.stdout.strip() == "true" else "inactive"
+        except Exception:
+            return "off"
     unit = f"serverup-agent-{tool_id}.service"
     if not Path(f"/etc/systemd/system/{unit}").is_file():
         return "off"
@@ -229,6 +240,7 @@ def configure_installed_shells(
     user: str,
     shell_ids: list[str],
     *,
+    voice_backend: str = "",
     has_tinyasr: bool = False,
     ask_first: bool = True,
     tailscale_cb=None,
@@ -237,6 +249,7 @@ def configure_installed_shells(
     shells = [sid for sid in ("t3code", "paseo", "orca") if sid in shell_ids]
     if not shells:
         return
+    voice = voice_backend or ("tinyasr" if has_tinyasr else "")
     names = ", ".join({"t3code": "T3 Code", "paseo": "Paseo", "orca": "Orca"}[s] for s in shells)
     if ask_first and not ui.confirm(t("ai_pair_offer", names=names), default=True):
         return
@@ -276,7 +289,9 @@ def configure_installed_shells(
                     if pick == "relay":
                         ui.info(t("ai_pair_paseo_qr"))
                         rc = _run_as_user_interactive(user, ["paseo", "daemon", "pair", "--relay"])
-                    if has_tinyasr:
+                    if voice == "speaches":
+                        ui.ok(t("ai_pair_speaches_auto", name="Paseo"))
+                    elif voice == "tinyasr":
                         ui.ok(t("ai_pair_tinyasr_auto", name="Paseo"))
                     if rc == 0:
                         ui.ok(t("ai_pair_done", name="Paseo"))
@@ -301,7 +316,14 @@ def configure_installed_shells(
                     _wait_for_port(6768, host=bind_ip, timeout_sec=6.0)
                     ui.info(t("ai_pair_orca_link", addr=bind_ip))
                     rc = _run_as_user_interactive(user, ["orca-ide", "pair", "--address", bind_ip])
-                    if has_tinyasr:
+                    if voice == "speaches":
+                        ui.note_box("Orca + Speaches", [
+                            t("ai_pair_orca_speaches_1"),
+                            "  URL:   http://127.0.0.1:8766/v1",
+                            "  Model: Systran/faster-whisper-small",
+                            "  Token: local",
+                        ])
+                    elif voice == "tinyasr":
                         ui.note_box("Orca + TinyASR", [
                             t("ai_pair_orca_tinyasr_1"),
                             "  URL:   http://127.0.0.1:8765/v1",
@@ -388,12 +410,13 @@ def apply_ai_setup(
         if ready_shells:
             if ready_cli:
                 configure_agent_logins(user, ready_cli)
+            voice_backend = "speaches" if "speaches" in prev_tools else ("tinyasr" if "tinyasr" in prev_tools else "")
             configure_installed_shells(
                 repo_root,
                 data_dir,
                 user,
                 ready_shells,
-                has_tinyasr=("tinyasr" in prev_tools),
+                voice_backend=voice_backend,
                 ask_first=True,
                 tailscale_cb=tailscale_cb,
             )
@@ -406,8 +429,8 @@ def prompt_ai_selection(
     *,
     quick: bool = False,
 ) -> tuple[list[str], str, bool]:
-    """2 crisp plain-language prompts covering agents, remote apps, local TinyASR voice & 24/7 assistants.
-    In onboarding (`quick=True`), auto-enables skillshare and leaves RTK/Workspace to Customize details.
+    """2 crisp plain-language prompts covering agents, remote apps, local voice & SkillShare.
+    In onboarding (`quick=True`), auto-enables SkillShare and leaves Workspace to Customize details.
     Returns (selected_tool_ids, workspace_repo, needs_tailscale).
     """
     lang = get_lang()
@@ -419,9 +442,9 @@ def prompt_ai_selection(
     ]
     picked_cli = ui.multiselect(t("ai_pick_cli"), cli_opts, selected=[x for x in pre if x in {o[0] for o in cli_opts}])
 
-    app_tools = tools_by_layer("ui") + [t_spec for t_spec in tools_by_layer("skills") if t_spec.id == "tinyasr"] + tools_by_layer("assistant")
+    app_tools = tools_by_layer("ui") + [t_spec for t_spec in tools_by_layer("skills") if t_spec.id in ("speaches", "tinyasr")]
     if not quick:
-        app_tools += [t_spec for t_spec in tools_by_layer("skills") if t_spec.id in ("skillshare", "rtk")]
+        app_tools += [t_spec for t_spec in tools_by_layer("skills") if t_spec.id == "skillshare"]
     app_opts = [
         (tool.id, tool.title_ru if lang == "ru" else tool.title_en, tool.hint_ru if lang == "ru" else tool.hint_en)
         for tool in app_tools
@@ -627,9 +650,10 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             else:
                 if cli_ids:
                     configure_agent_logins(user, cli_ids)
+                voice_backend = "speaches" if "speaches" in found else ("tinyasr" if "tinyasr" in found else "")
                 configure_installed_shells(
                     repo_root, data_dir, user, ui_ids,
-                    has_tinyasr=("tinyasr" in found),
+                    voice_backend=voice_backend,
                     ask_first=False,
                     tailscale_cb=install_tailscale,
                 )

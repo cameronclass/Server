@@ -88,9 +88,8 @@ curl -fsSL https://raw.githubusercontent.com/cameronclass/Server/main/install.sh
 |---|---|---|
 | **Агенты в терминале** | Claude Code, OpenAI Codex, Antigravity CLI (`agy`), OpenCode, [OMP](https://github.com/can1357/oh-my-pi), [Command Code](https://commandcode.ai) | Пишут и правят код прямо на сервере |
 | **Оболочки для ПК и телефона** | [T3 Code](https://github.com/pingdotgg/t3code), [Paseo](https://github.com/getpaseo/paseo), [Orca](https://github.com/stablyai/orca) | 100% бесплатные открытые приложения для Mac, Windows, Linux, iOS, Android и веба с живой привязкой (QR-коды и ссылки) прямо в мастере |
-| **Свой голос на сервере** | [Telegram TinyASR](https://github.com/dkaraush/tinyasr) (`127.0.0.1:8765`) | Бесплатная локальная транскрибация (RU/EN/UK, ~100 МБ памяти) — автоподключение в Paseo, готово для Orca |
-| **Ассистенты 24/7** | [Hermes Agent](https://github.com/NousResearch/hermes-agent), [OpenClaw](https://openclaw.ai) | Круглосуточный помощник в Telegram, WhatsApp, Discord и Slack |
-| **Навыки и экономия** | [skillshare](https://github.com/runkids/skillshare), [RTK](https://github.com/rtk-ai/rtk), `~/Workspace` | Общие скиллы для 45+ агентов и сжатие логов на 60–90% |
+| **Свой голос на сервере** | [Speaches](https://github.com/speaches-ai/speaches) (`127.0.0.1:8766`, Docker) или [TinyASR](https://github.com/dkaraush/tinyasr) (`127.0.0.1:8765`, ~100 МБ) | Speaches — распознавание, озвучка и веб-панель (работает и без Openship); TinyASR — лёгкий голос для слабых VPS 1–2 ГБ. Автоподключение в Paseo, готово для Orca |
+| **Общие навыки и правила** | [SkillShare](https://github.com/runkids/skillshare), `~/Workspace` | Единая папка синхронизирует навыки, правила, агентов и MCP сразу для 40+ ИИ-инструментов (с проверкой безопасности и веб-панелью) |
 
 - Ставит Node.js 22 LTS, `uv`, GitHub CLI (`gh`), `jq` и `ripgrep`.
 - Автоматически ограничивает память через `systemd` и `earlyoom`, оставляя ~500 МБ системе и SSH.

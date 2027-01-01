@@ -108,31 +108,38 @@ class CliUnitV5Tests(unittest.TestCase):
         self.assertEqual(ui_ids, {"t3code", "paseo", "orca"})
         self.assertEqual(
             {t.id for t in catalog.background_tools()},
-            {"t3code", "paseo", "orca", "opencode", "hermes", "openclaw", "tinyasr"},
+            {"t3code", "paseo", "orca", "opencode", "speaches", "tinyasr"},
         )
-        for tid in ("t3code", "paseo", "orca", "tinyasr"):
+        for tid in ("t3code", "paseo", "orca", "speaches", "tinyasr", "skillshare"):
             spec = catalog.get_tool(tid)
             self.assertIsNotNone(spec)
             self.assertTrue(spec.connect_en and spec.connect_ru, f"Missing connect guide for {tid}")
+        for removed in ("rtk", "hermes", "openclaw"):
+            self.assertIsNone(catalog.get_tool(removed))
+        self.assertEqual(catalog.get_tool("skillshare").title_en, "SkillShare")
+        self.assertEqual(catalog.get_tool("skillshare").title_ru, "SkillShare")
 
-        # Quick onboarding selection uses 2 multiselects, auto-enables skillshare, and warns if shell chosen without CLI agent
-        with patch.object(agents.ui, "multiselect", side_effect=[[], ["paseo", "tinyasr"]]), \
+        # Quick onboarding selection uses 2 multiselects, auto-enables SkillShare, and warns if shell chosen without CLI agent
+        with patch.object(agents.ui, "multiselect", side_effect=[[], ["paseo", "speaches"]]), \
              patch.object(agents.ui, "warn") as m_warn:
             picked, ws, needs_ts = agents.prompt_ai_selection(quick=True)
-        self.assertEqual(picked, ["paseo", "tinyasr", "skillshare"])
+        self.assertEqual(picked, ["paseo", "speaches", "skillshare"])
         self.assertEqual(ws, "")
         self.assertFalse(needs_ts)
         m_warn.assert_called_once()
 
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            state.save_server_state(d, {"role": "agents", "ai_tools": ["t3code", "paseo", "orca", "tinyasr"]})
+            state.save_server_state(d, {"role": "agents", "ai_tools": ["t3code", "paseo", "orca", "speaches", "tinyasr", "skillshare"]})
             with patch.object(agents, "detect_installed_tools", return_value=[]):
                 i18n.set_lang("ru")
                 guide_ru = "\n".join(agents.agent_connect_lines(d))
                 i18n.set_lang("en")
                 guide_en = "\n".join(agents.agent_connect_lines(d))
-            for needle in ("paseo daemon pair --relay", "orca-ide pair", "t3 up", "127.0.0.1:8765/v1"):
+            for needle in (
+                "paseo daemon pair --relay", "orca-ide pair", "t3 up",
+                "127.0.0.1:8766/v1", "127.0.0.1:8765/v1", "https://github.com/runkids/skillshare",
+            ):
                 self.assertIn(needle, guide_ru)
                 self.assertIn(needle, guide_en)
 
@@ -173,8 +180,8 @@ class CliUnitV5Tests(unittest.TestCase):
                 acme_email="a@b.org", ai_tools=["skillshare"], workspace_repo="", want_tailscale=False,
                 ssh_tailscale_only=False, want_shell=True, want_motd=True,
             )
-            self.assertEqual([k for k, _ in full_opts], ["ips", "proj", "email", "skillshare", "rtk", "ws", "ts", "motd", "back"])
-            self.assertEqual(full_tags, ["CrowdSec", "папка", "email", "Workspace", "RTK", "Tailscale", "MOTD"])
+            self.assertEqual([k for k, _ in full_opts], ["ips", "proj", "email", "skillshare", "ws", "ts", "motd", "back"])
+            self.assertEqual(full_tags, ["CrowdSec", "папка", "email", "SkillShare", "Workspace", "Tailscale", "MOTD"])
 
     def test_ram_guardrails_math_and_data_dir_fail_closed(self):
         g2 = state.compute_ram_guardrails(1968, 2048, cpu_count=2)

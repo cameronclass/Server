@@ -44,7 +44,7 @@ USER_GROUP=$(id -gn "$TARGET_USER")
   exit 1
 }
 
-USER_PATH="${USER_HOME}/.local/bin:${USER_HOME}/.npm-global/bin:${USER_HOME}/.cargo/bin:${USER_HOME}/.hermes/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+USER_PATH="${USER_HOME}/.local/bin:${USER_HOME}/.npm-global/bin:${USER_HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Standardized non-root execution: clean HOME=$USER_HOME and fail-fast bash -eo pipefail.
 run_as_user() {
@@ -69,7 +69,7 @@ path = pathlib.Path(sys.argv[1])
 if path.is_symlink() or path.parent.is_symlink():
     raise SystemExit(0)
 begin, end = "# BEGIN serverup path", "# END serverup path"
-block = 'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.hermes/bin:$PATH"'
+block = 'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"'
 text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 out, skipping = [], False
 for line in text.splitlines():
@@ -227,14 +227,17 @@ EOF
   echo "OK RAM guardrails configured (user-${USER_UID}.slice: ${mem_high}M/${mem_max}M, CPU ${cpu_quota}%)"
 }
 
-configure_paseo_tinyasr() {
-  # Auto-wire Paseo dictation to local TinyASR (127.0.0.1:8765) without overwriting custom user settings
+configure_paseo_voice() {
+  # Auto-wire Paseo dictation to local Speaches (127.0.0.1:8766) or TinyASR (127.0.0.1:8765)
+  # without overwriting custom user settings.
+  local backend="${1:-tinyasr}"
   local cfg_file="${USER_HOME}/.paseo/config.json"
   [[ ! -L "${USER_HOME}/.paseo" && ! -L "$cfg_file" ]] || return 0
   runuser -u "$TARGET_USER" -- env -i HOME="$USER_HOME" USER="$TARGET_USER" PATH="/usr/local/bin:/usr/bin:/bin" \
-    python3 - "$cfg_file" <<'PY'
+    python3 - "$cfg_file" "$backend" <<'PY'
 import json, os, pathlib, sys, tempfile
 cfg_path = pathlib.Path(sys.argv[1])
+backend = sys.argv[2]
 if cfg_path.is_symlink() or cfg_path.parent.is_symlink():
     raise SystemExit(0)
 cfg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -256,12 +259,26 @@ if not isinstance(dictation, dict):
     dictation = {}
     features["dictation"] = dictation
 cur_stt = dictation.get("stt")
-if not isinstance(cur_stt, dict) or cur_stt.get("provider") in (None, "", "local"):
-    dictation["stt"] = {
-        "provider": "openai",
-        "baseUrl": "http://127.0.0.1:8765/v1",
-        "model": "tinyasr-en-ru-uk",
-    }
+cur_url = cur_stt.get("baseUrl", "") if isinstance(cur_stt, dict) else ""
+can_set = (
+    not isinstance(cur_stt, dict)
+    or cur_stt.get("provider") in (None, "", "local")
+    or (backend == "speaches" and cur_url == "http://127.0.0.1:8765/v1")
+)
+if can_set:
+    if backend == "speaches":
+        dictation["stt"] = {
+            "provider": "openai",
+            "baseUrl": "http://127.0.0.1:8766/v1",
+            "model": "Systran/faster-whisper-small",
+            "apiKey": "local",
+        }
+    else:
+        dictation["stt"] = {
+            "provider": "openai",
+            "baseUrl": "http://127.0.0.1:8765/v1",
+            "model": "tinyasr-en-ru-uk",
+        }
 fd, tmp = tempfile.mkstemp(prefix=".config.", dir=str(cfg_path.parent))
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -301,18 +318,58 @@ cmd_install() {
       ;;
     paseo)
       run_as_user 'npm install -g @getpaseo/cli'
-      if [ -x "${USER_HOME}/.local/bin/tinyasr-server" ]; then
-        configure_paseo_tinyasr
+      if [ -x "${USER_HOME}/.local/bin/speaches-server" ]; then
+        configure_paseo_voice speaches
+      elif [ -x "${USER_HOME}/.local/bin/tinyasr-server" ]; then
+        configure_paseo_voice tinyasr
       fi
       ;;
     t3code)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://t3.codes/install.sh | sh'
       ;;
-    hermes)
-      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 240 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --skip-setup --skip-browser'
-      ;;
-    openclaw)
-      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 240 https://openclaw.ai/install.sh | OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash -s -- --no-onboard'
+    speaches)
+      if ! command -v docker >/dev/null 2>&1; then
+        echo "Installing Docker for Speaches..."
+        bash "${ROOT_DIR}/system/docker.sh"
+      elif [ -d /run/systemd/system ] && ! systemctl is-active --quiet docker 2>/dev/null; then
+        systemctl enable --now docker >/dev/null
+      fi
+      local sp_bin="${USER_HOME}/.local/bin/speaches-server"
+      [[ ! -L "${USER_HOME}/.local" && ! -L "${USER_HOME}/.local/bin" && ! -L "$sp_bin" ]] || {
+        echo "Refusing symlinked Speaches path: ${sp_bin}" >&2
+        exit 1
+      }
+      echo "Pulling Speaches CPU image..."
+      docker pull ghcr.io/speaches-ai/speaches:latest-cpu
+      run_as_user '
+        mkdir -p "$HOME/.local/bin"
+        cat > "$HOME/.local/bin/speaches-server" <<'\''EOF'\''
+#!/usr/bin/env bash
+echo "Speaches voice server (Docker: serverup-speaches)"
+echo "API:    http://127.0.0.1:8766/v1"
+echo "Web UI: http://127.0.0.1:8766"
+echo "Model:  Systran/faster-whisper-small"
+EOF
+        chmod 755 "$HOME/.local/bin/speaches-server"
+      '
+      cmd_service speaches enable
+      echo "Waiting for Speaches API on 127.0.0.1:8766..."
+      local sp_ready=0
+      for _ in $(seq 1 45); do
+        if curl -fsS --max-time 2 http://127.0.0.1:8766/health >/dev/null 2>&1; then
+          sp_ready=1
+          break
+        fi
+        sleep 1
+      done
+      if [ "$sp_ready" -eq 1 ]; then
+        echo "Downloading default Russian/English voice model (Systran/faster-whisper-small)..."
+        curl -fsSL --connect-timeout 10 --max-time 600 \
+          -X POST "http://127.0.0.1:8766/v1/models/Systran/faster-whisper-small" >/dev/null || true
+      fi
+      if run_as_user 'command -v paseo >/dev/null 2>&1' || [ -d "${USER_HOME}/.paseo" ]; then
+        configure_paseo_voice speaches
+      fi
       ;;
     tinyasr)
       if ! command -v ffmpeg >/dev/null 2>&1; then
@@ -341,15 +398,12 @@ cmd_install() {
         chmod 755 "$HOME/.local/bin/tinyasr-server"
       '
       cmd_service tinyasr enable
-      if run_as_user 'command -v paseo >/dev/null 2>&1' || [ -d "${USER_HOME}/.paseo" ]; then
-        configure_paseo_tinyasr
+      if [ ! -x "${USER_HOME}/.local/bin/speaches-server" ] && { run_as_user 'command -v paseo >/dev/null 2>&1' || [ -d "${USER_HOME}/.paseo" ]; }; then
+        configure_paseo_voice tinyasr
       fi
       ;;
     skillshare)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 120 https://raw.githubusercontent.com/runkids/skillshare/main/install.sh | sh'
-      ;;
-    rtk)
-      run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 120 https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh'
       ;;
     *)
       echo "Unknown tool_id: ${tool_id}" >&2
@@ -372,8 +426,6 @@ build_agent_service_unit() {
     paseo)    exec_args="daemon run"; extra_env="Environment=\"PASEO_HOME=${USER_HOME}/.paseo\""$'\n''Environment="PASEO_LISTEN=127.0.0.1:6767"'$'\n''Environment="PASEO_WEB_UI_ENABLED=true"' ;;
     t3code)   exec_args="serve --host 127.0.0.1 --port 3773" ;;
     opencode) exec_args="serve --hostname 127.0.0.1 --port 4096" ;;
-    openclaw) exec_args="gateway --bind loopback --port 18789" ;;
-    hermes)   exec_args="gateway run" ;;
     tinyasr)  exec_args=""; extra_env='Environment="PORT=8765"' ;;
     *) echo "Tool does not support 24/7 background service: ${tool_id}" >&2; return 1 ;;
   esac
@@ -411,14 +463,64 @@ EOF
 
 cmd_service() {
   local tool_id="${1:-}" action="${2:-}"
+
+  if [ "$tool_id" = "speaches" ]; then
+    case "$action" in
+      status)
+        if ! command -v docker >/dev/null 2>&1; then
+          echo "not-configured"
+          return 0
+        fi
+        local running=""
+        running=$(docker inspect -f '{{.State.Running}}' serverup-speaches 2>/dev/null || true)
+        if [ "$running" = "true" ]; then
+          echo "active"
+        elif [ "$running" = "false" ]; then
+          echo "inactive"
+        else
+          echo "not-configured"
+        fi
+        return 0
+        ;;
+      disable)
+        if command -v docker >/dev/null 2>&1; then
+          docker update --restart=no serverup-speaches >/dev/null 2>&1 || true
+          docker stop serverup-speaches >/dev/null 2>&1 || true
+        fi
+        echo "OK disabled 24/7 service serverup-speaches"
+        return 0
+        ;;
+      enable)
+        command -v docker >/dev/null 2>&1 || { echo "Docker is required to run Speaches." >&2; exit 1; }
+        docker rm -f serverup-speaches >/dev/null 2>&1 || true
+        docker run -d \
+          --name serverup-speaches \
+          --restart unless-stopped \
+          --label com.serverup.managed=true \
+          --label com.serverup.tool=speaches \
+          -p 127.0.0.1:8766:8000 \
+          -v serverup-speaches-cache:/home/ubuntu/.cache/huggingface/hub \
+          -e STT_MODEL_TTL=300 \
+          -e TTS_MODEL_TTL=300 \
+          -e WHISPER__INFERENCE_DEVICE=cpu \
+          -e WHISPER__COMPUTE_TYPE=int8 \
+          ghcr.io/speaches-ai/speaches:latest-cpu >/dev/null
+        echo "OK enabled 24/7 loopback service serverup-speaches (127.0.0.1:8766)"
+        return 0
+        ;;
+      *)
+        echo "Usage: $0 service <user> speaches <enable|disable|status>" >&2
+        exit 1
+        ;;
+    esac
+  fi
+
   local bin_name=""
   case "$tool_id" in
     orca)     bin_name="orca-ide" ;;
     paseo)    bin_name="paseo" ;;
     t3code)   bin_name="t3" ;;
     opencode) bin_name="opencode" ;;
-    openclaw) bin_name="openclaw" ;;
-    hermes)   bin_name="hermes" ;;
     tinyasr)  bin_name="tinyasr-server" ;;
     *)
       echo "Tool does not support 24/7 service: ${tool_id}" >&2
@@ -477,7 +579,7 @@ cmd_service() {
 cmd_uninstall() {
   local tool_id="${1:-}"
   case "$tool_id" in
-    claude|codex|agy|opencode|omp|command-code|orca|paseo|t3code|hermes|openclaw|tinyasr|skillshare|rtk) ;;
+    claude|codex|agy|opencode|omp|command-code|orca|paseo|t3code|speaches|tinyasr|skillshare) ;;
     *)
       echo "Unknown tool_id: ${tool_id}" >&2
       exit 1
@@ -497,16 +599,19 @@ cmd_uninstall() {
     opencode)     run_as_user 'npm uninstall -g opencode-ai >/dev/null 2>&1 || true' ;;
     command-code) run_as_user 'npm uninstall -g command-code >/dev/null 2>&1 || true' ;;
     paseo)        run_as_user 'npm uninstall -g @getpaseo/cli >/dev/null 2>&1 || true' ;;
-    openclaw)     run_as_user 'npm uninstall -g openclaw >/dev/null 2>&1 || true; rm -f "$HOME/.local/bin/openclaw"' ;;
     claude)       run_as_user 'rm -f "$HOME/.local/bin/claude"' ;;
     agy)          run_as_user 'rm -f "$HOME/.local/bin/agy"' ;;
     omp)          run_as_user 'rm -f "$HOME/.local/bin/omp"' ;;
     orca)         run_as_user 'rm -rf "$HOME/.local/share/orca-server" "$HOME/.local/bin/orca-ide"' ;;
     t3code)       run_as_user 'rm -f "$HOME/.local/bin/t3" "$HOME/.local/bin/t3code"' ;;
-    hermes)       run_as_user 'rm -f "$HOME/.local/bin/hermes" "$HOME/.hermes/bin/hermes"' ;;
+    speaches)
+      if command -v docker >/dev/null 2>&1; then
+        docker rm -f serverup-speaches >/dev/null 2>&1 || true
+      fi
+      run_as_user 'rm -f "$HOME/.local/bin/speaches-server"'
+      ;;
     tinyasr)      run_as_user 'rm -rf "$HOME/.local/share/tinyasr-openai" "$HOME/.local/bin/tinyasr-server"' ;;
     skillshare)   run_as_user 'rm -f "$HOME/.local/bin/skillshare"' ;;
-    rtk)          run_as_user 'rm -f "$HOME/.local/bin/rtk" "$HOME/.cargo/bin/rtk"' ;;
   esac
 
   echo "OK uninstalled ${tool_id} for ${TARGET_USER} (user data folders untouched)"

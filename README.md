@@ -88,9 +88,8 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 |---|---|---|
 | **Terminal Coding Agents** | Claude Code, OpenAI Codex, Antigravity CLI (`agy`), OpenCode, [OMP](https://github.com/can1357/oh-my-pi), [Command Code](https://commandcode.ai) | Code, refactor & debug directly in your projects |
 | **Desktop, Phone & Web Shells** | [T3 Code](https://github.com/pingdotgg/t3code), [Paseo](https://github.com/getpaseo/paseo), [Orca](https://github.com/stablyai/orca) | 100% free open-source apps on Mac, Windows, Linux, iOS, Android & web with immediate guided pairing (QR codes & links) |
-| **Local Voice STT (Optional)** | [Telegram TinyASR](https://github.com/dkaraush/tinyasr) (`127.0.0.1:8765`) | Private CPU speech-to-text (EN/RU/UK, ~100 MB RAM) — auto-wired in Paseo, ready for Orca |
-| **24/7 Messenger Assistants** | [Hermes Agent](https://github.com/NousResearch/hermes-agent), [OpenClaw](https://openclaw.ai) | Always-on assistants in Telegram, WhatsApp, Discord & Slack |
-| **Skills, Rules & Savings** | [skillshare](https://github.com/runkids/skillshare), [RTK](https://github.com/rtk-ai/rtk), optional `~/Workspace` | Sync skills/rules/MCP across 45+ agents + 60–90% log compression |
+| **Local Voice (Optional)** | [Speaches](https://github.com/speaches-ai/speaches) (`127.0.0.1:8766`, Docker) or [TinyASR](https://github.com/dkaraush/tinyasr) (`127.0.0.1:8765`, ~100 MB) | Private STT/TTS + Web UI (Speaches, works with or without Openship) or lightweight CPU STT for 1–2 GB VPS (TinyASR); auto-wired in Paseo, ready for Orca |
+| **Shared Skills & Rules** | [SkillShare](https://github.com/runkids/skillshare), optional `~/Workspace` | One source folder syncs skills, rules, agents & MCP across 40+ AI tools (with built-in security check and local web UI) |
 
 - Installs Node.js 22 LTS, `uv`, GitHub CLI (`gh`), `jq`, and `ripgrep`.
 - Scales `systemd` user-slice limits + `earlyoom` to your exact VPS RAM (keeping ~500 MB free for OS & SSH).

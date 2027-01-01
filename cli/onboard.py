@@ -360,11 +360,9 @@ def _build_tune_options(
         tags.append("email")
     if has_agents:
         has_ss = "skillshare" in ai_tools
-        has_rtk = "rtk" in ai_tools
         opts.append(("skillshare", t("plan_tune_skillshare", state=t("sec_on") if has_ss else t("sec_off"))))
-        opts.append(("rtk", t("plan_tune_rtk", state=t("sec_on") if has_rtk else t("sec_off"))))
         opts.append(("ws", t("plan_tune_ws", repo=workspace_repo or "—")))
-        tags.extend(["Workspace", "RTK"])
+        tags.extend(["SkillShare", "Workspace"])
         if not ssh_tailscale_only:
             opts.append(("ts", t("plan_tune_ts", state=t("sec_on") if want_tailscale else t("sec_off"))))
             tags.append("Tailscale")
@@ -558,11 +556,6 @@ def run_onboard(
                     ai_tools = [x for x in ai_tools if x != "skillshare"]
                 else:
                     ai_tools = [*ai_tools, "skillshare"]
-            elif t_pick == "rtk":
-                if "rtk" in ai_tools:
-                    ai_tools = [x for x in ai_tools if x != "rtk"]
-                else:
-                    ai_tools = [*ai_tools, "rtk"]
             elif t_pick == "ws":
                 workspace_repo = ui.prompt_text(
                     t("ai_repo_prompt"),

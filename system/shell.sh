@@ -318,7 +318,7 @@ except Exception:
 PY
 }
 
-PATH_BLOCK='export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.hermes/bin:$PATH"'
+PATH_BLOCK='export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"'
 upsert_block "${USER_HOME}/.zshenv" "# BEGIN serverup path" "# END serverup path" "$PATH_BLOCK"
 
 ZSHRC_BLOCK=$(cat <<'EOF'
