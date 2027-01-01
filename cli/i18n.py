@@ -700,6 +700,7 @@ STRINGS: dict[str, dict[str, str]] = {
         # SkillShare hub & HTTPS Web UI
         "ss_menu_title": "Skills & rules (SkillShare)",
         "ss_act_web_on": "Enable Web UI (HTTPS with password)",
+        "ss_act_web_restart": "Restart Web UI service",
         "ss_act_web_domain": "Change Web UI subdomain",
         "ss_act_web_creds": "Show Web UI link & password",
         "ss_act_web_reset_pw": "Generate new Web UI password",
@@ -726,6 +727,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "ss_ui_starting_ssl": "Issuing HTTPS certificate for {domain}",
         "ss_ui_starting_svc": "Starting SkillShare Web UI background service",
         "ss_ui_ready": "SkillShare Web UI is live and password-protected.",
+        "ss_ui_restarted": "SkillShare Web UI restarted.",
         "ss_ui_saved_hint": "Saved in My links & passwords.",
         "ss_ui_stopping": "Stopping SkillShare Web UI and removing proxy route",
         "ss_ui_disabled": "SkillShare Web UI disabled.",
@@ -1423,6 +1425,7 @@ STRINGS: dict[str, dict[str, str]] = {
         # SkillShare hub & HTTPS Web UI
         "ss_menu_title": "Навыки и правила (SkillShare)",
         "ss_act_web_on": "Включить веб-панель (HTTPS с паролем)",
+        "ss_act_web_restart": "Перезапустить веб-панель",
         "ss_act_web_domain": "Сменить поддомен веб-панели",
         "ss_act_web_creds": "Показать ссылку и пароль веб-панели",
         "ss_act_web_reset_pw": "Сменить пароль веб-панели",
@@ -1449,6 +1452,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "ss_ui_starting_ssl": "Выпускаем HTTPS-сертификат для {domain}",
         "ss_ui_starting_svc": "Запускаем службу веб-панели SkillShare",
         "ss_ui_ready": "Веб-панель SkillShare запущена и закрыта паролем.",
+        "ss_ui_restarted": "Веб-панель SkillShare перезапущена.",
         "ss_ui_saved_hint": "Ссылка, логин и пароль сохранены в «Мои ссылки и пароли».",
         "ss_ui_stopping": "Останавливаем веб-панель SkillShare и закрываем поддомен",
         "ss_ui_disabled": "Веб-панель SkillShare отключена.",

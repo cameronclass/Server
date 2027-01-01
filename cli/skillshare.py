@@ -1076,13 +1076,14 @@ def action_skillshare_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = 
             ui.note_box(t("ss_menu_title"), card_lines)
 
         badge = ui_dom or (t("ss_ui_local_mode") if proxy_mode == "local" else "")
-        opts: list[tuple[str, str]] = [
-            (
-                "web_enable",
-                f"{'●' if ui_on else '○'} {ui.ico('web', t('ss_act_web_on') if not ui_configured else t('ss_act_web_domain'))}"
-                + (f" · {badge}" if badge else ""),
-            ),
-        ]
+        opts: list[tuple[str, str]] = []
+        if ui_configured and not ui_on:
+            opts.append(("web_restart", ui.ico("sync", t("ss_act_web_restart"))))
+        opts.append((
+            "web_enable",
+            f"{'●' if ui_on else '○'} {ui.ico('web', t('ss_act_web_on') if not ui_configured else t('ss_act_web_domain'))}"
+            + (f" · {badge}" if badge else ""),
+        ))
         if ui_configured:
             opts.append(("web_creds", ui.ico("key", t("ss_act_web_creds"))))
             if ui_dom:
@@ -1101,7 +1102,26 @@ def action_skillshare_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = 
         if choice in (None, "back"):
             return
         try:
-            if choice == "web_enable":
+            if choice == "web_restart":
+                user = get_server_user(d_dir)
+                if user:
+                    bind_host = "127.0.0.1"
+                    if proxy_mode == "caddy":
+                        bind_host, _ = _detect_docker_bridge("edge-proxy")
+                    elif proxy_mode == "dokploy":
+                        bind_host, _ = _detect_docker_bridge("dokploy-network")
+                    elif proxy_mode in ("coolify_traefik", "coolify_caddy"):
+                        bind_host, _ = _detect_docker_bridge("coolify")
+                    svc_env = dict(
+                        os.environ,
+                        SKILLSHARE_UI_HOST=bind_host,
+                        SKILLSHARE_UI_ORIGIN=f"https://{ui_dom}" if ui_dom else "",
+                    )
+                    with ui.Spinner(t("ss_ui_starting_svc")):
+                        _run_agents_sh(repo_root, ["service", user, "skillshare-ui", "enable"], env=svc_env)
+                        _wait_for_port(SKILLSHARE_UI_PORT, host=bind_host, timeout_sec=12.0)
+                    ui.ok(t("ss_ui_restarted"))
+            elif choice == "web_enable":
                 enable_skillshare_web_ui(repo_root, d_dir, rotate_password_only=False)
                 ui.pause()
             elif choice == "web_creds":

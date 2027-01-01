@@ -491,7 +491,7 @@ EOF
 
 build_agent_service_unit() {
   local tool_id="$1" bin_path="$2"
-  local exec_args="" extra_env=""
+  local exec_args="" extra_env="" restart_policy="on-failure" restart_sec="5"
   case "$tool_id" in
     orca)
       local bind_ip="${ORCA_BIND_IP:-127.0.0.1}"
@@ -511,7 +511,10 @@ build_agent_service_unit() {
       exec_args="ui --host ${ss_host} --port 19420 --no-open"
       if [ -n "${SKILLSHARE_UI_ORIGIN:-}" ] && [[ "${SKILLSHARE_UI_ORIGIN}" =~ ^https://[A-Za-z0-9._-]+$ ]]; then
         exec_args="${exec_args} --trusted-origin ${SKILLSHARE_UI_ORIGIN}"
-      fi ;;
+      fi
+      # SkillShare Web UI exits cleanly (code 0) after in-browser self-upgrade expecting restart
+      restart_policy="always"
+      restart_sec="2" ;;
     *) echo "Tool does not support 24/7 background service: ${tool_id}" >&2; return 1 ;;
   esac
 
@@ -537,8 +540,8 @@ Environment="USER=${TARGET_USER}"
 Environment="PATH=${USER_PATH}"
 ${extra_env}
 ExecStart=${exec_line}
-Restart=on-failure
-RestartSec=5
+Restart=${restart_policy}
+RestartSec=${restart_sec}
 NoNewPrivileges=true
 
 [Install]
