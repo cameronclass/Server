@@ -699,16 +699,9 @@ def prompt_ai_selection(
         ui.warn(t("ai_shell_needs_agent_warn"))
 
     picked_skills: list[str] = ["skillshare"] if quick else []
-    workspace_repo = ""
-    if not quick and ui.confirm(t("ai_pick_workspace"), default=False):
-        workspace_repo = ui.prompt_text(
-            t("ai_repo_prompt"),
-            validator=lambda v: None if is_valid_repo_spec(v) else t("ai_repo_err"),
-        )
-
     all_picked = list(dict.fromkeys(picked_cli + picked_apps + picked_skills))
     needs_private_net = any((get_tool(tid) and get_tool(tid).needs_private_net) for tid in all_picked)
-    return all_picked, workspace_repo, needs_private_net
+    return all_picked, "", needs_private_net
 
 
 def agent_connect_lines(data_dir: Path, user: str = "") -> list[str]:
@@ -858,7 +851,6 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
         ui_found = [tid for tid in ("t3code", "paseo", "orca") if tid in found]
         bg_found = [tool for tool in background_tools() if tool.id in found]
         bg_active = sum(1 for tool in bg_found if get_service_state(tool.id) == "active")
-        ws_repo_cur = str(st.get("workspace_repo") or "")
 
         opts: list[tuple[str, str]] = [
             ("install", f"{'●' if found else '○'} {t('ai_menu_install')} · {t('st_count', count=len(found)) if found else t('st_off')}"),
@@ -870,7 +862,6 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             opts.append(("services", f"{'●' if bg_active else '○'} {t('ai_menu_services')} · {bg_active}/{len(bg_found)}"))
         if "skillshare" in found:
             opts.append(("sync", f"● {t('ai_menu_sync')}"))
-        opts.append(("workspace", f"{'●' if ws_repo_cur else '○'} {t('ai_menu_ws')} · {ws_repo_cur or t('st_not_connected')}"))
         if found:
             opts.append(("status", t("ai_menu_status")))
             opts.append(("remove", t("ai_menu_remove")))
@@ -881,10 +872,10 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             return
         if choice == "install":
             st = load_server_state(data_dir)
-            picked, ws_repo, _ = prompt_ai_selection(preselected=st.get("ai_tools", []), quick=False)
-            if picked or ws_repo:
+            picked, _, _ = prompt_ai_selection(preselected=st.get("ai_tools", []), quick=False)
+            if picked:
                 apply_ai_setup(
-                    repo_root, data_dir, user, picked, ws_repo,
+                    repo_root, data_dir, user, picked,
                     interactive=True, tailscale_cb=install_tailscale,
                 )
                 ui.ok(t("ai_updated"))
@@ -915,21 +906,6 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             with ui.Spinner(t("ai_skillshare_syncing")):
                 _run_agents_sh(repo_root, ["skillshare-sync", user], capture=True)
             ui.ok(t("ai_skillshare_synced"))
-        elif choice == "workspace":
-            st = load_server_state(data_dir)
-            repo_spec = ui.prompt_text(
-                t("ai_repo_prompt"),
-                default=str(st.get("workspace_repo", "")),
-                validator=lambda v: None if is_valid_repo_spec(v) else t("ai_repo_err"),
-            )
-            ok = link_workspace_two_phase(
-                repo_root, user, repo_spec,
-                has_skillshare=("skillshare" in set(st.get("ai_tools", []))),
-                interactive=True,
-            )
-            if ok:
-                st["workspace_repo"] = repo_spec
-                save_server_state(data_dir, st, user=user)
         elif choice == "remove":
             action_uninstall_tool(repo_root, data_dir, user)
         elif choice == "status":

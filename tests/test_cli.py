@@ -180,8 +180,8 @@ class CliUnitV5Tests(unittest.TestCase):
                 acme_email="a@b.org", ai_tools=["skillshare"], workspace_repo="", want_tailscale=False,
                 ssh_tailscale_only=False, want_shell=True, want_motd=True,
             )
-            self.assertEqual([k for k, _ in full_opts], ["ips", "proj", "email", "skillshare", "ws", "ts", "motd", "back"])
-            self.assertEqual(full_tags, ["CrowdSec", "папка", "email", "SkillShare", "Workspace", "Tailscale", "MOTD"])
+            self.assertEqual([k for k, _ in full_opts], ["ips", "proj", "email", "skillshare", "ts", "motd", "back"])
+            self.assertEqual(full_tags, ["CrowdSec", "папка", "email", "SkillShare", "Tailscale", "MOTD"])
 
             # Speaches Openship bundle generates password-protected Caddy proxy + free voice.<IP>.sslip.io suggestion
             (d / ".env").write_text("DEPLOY_ENGINE=openship\nSERVER_DOMAIN=185-34-101-65.sslip.io\n", encoding="utf-8")

@@ -488,11 +488,15 @@ def prompt_text(
     secret: bool = False,
     validator: Callable[[str], str | None] | None = None,
 ) -> str:
+    cancel_hint = f" · {t('prompt_cancel_hint')}" if _interactive_tty() else ""
     while True:
         suffix = f" ({default})" if default and not secret else ""
-        print(f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}{paint(suffix, C.DIM)}")
+        print(f"{paint('◇', C.CYAN)}  {paint(title, C.BOLD)}{paint(suffix, C.DIM)}{paint(cancel_hint, C.GRAY)}")
         print(bar())
-        val = (getpass.getpass(f"{bar()}  › ") if secret else input(f"{bar()}  › ")).strip()
+        try:
+            val = (getpass.getpass(f"{bar()}  › ") if secret else input(f"{bar()}  › ")).strip()
+        except EOFError:
+            raise KeyboardInterrupt
         if not val and default:
             val = default
         if validator is not None:

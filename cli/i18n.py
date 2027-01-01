@@ -32,6 +32,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invalid_choice": "Pick a valid option.",
         "need_root": "Run this action with sudo: sudo serverup",
         "nav_hint": "↑/↓ move · 1-9 jump · Enter select · q/Esc exit",
+        "prompt_cancel_hint": "Ctrl+C to cancel",
         "multi_hint": "↑/↓ move · Space toggle · Enter confirm · q/Esc exit",
         "err_title": "Error",
         "perm_hint": "Some files are protected. Run `sudo serverup` for full access.",
@@ -109,7 +110,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "role_web_title": "Websites & projects",
         "role_web_hint": "Security, clean terminal, ~/Server & ~/Github, one hosting platform (Openship / Dokploy / Coolify / Caddy).",
         "role_agents_title": "AI agents server",
-        "role_agents_hint": "Security, clean terminal, ~/Github & ~/Workspace, AI tools, phone apps & RAM guard.",
+        "role_agents_hint": "Security, clean terminal, ~/Github, AI agents, phone apps, voice & RAM guard.",
         "role_full_title": "Everything together",
         "role_full_hint": "Security, terminal, hosting platform and AI agents.",
 
@@ -330,7 +331,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "ai_svc_disabling": "Stopping 24/7 service for {name}",
         "ai_svc_disabled": "24/7 service stopped and removed for {name}.",
         "ai_remove_prompt": "Which AI tool should be removed?",
-        "ai_remove_confirm": "Remove {name} and its background service? (~/Server, ~/{projects_dir} and ~/Workspace stay untouched)",
+        "ai_remove_confirm": "Remove {name} and its background service? (~/Server and ~/{projects_dir} stay untouched)",
         "ai_removing_tool": "Removing {name}",
         "ai_removed_ok": "Removed {name} cleanly.",
 
@@ -663,6 +664,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invalid_choice": "Выберите пункт из списка.",
         "need_root": "Запустите с правами администратора: sudo serverup",
         "nav_hint": "↑/↓ выбор · 1-9 быстро · Enter подтвердить · q/Esc выход",
+        "prompt_cancel_hint": "Ctrl+C — отмена",
         "multi_hint": "↑/↓ выбор · Пробел отметить · Enter дальше · q/Esc выход",
         "err_title": "Ошибка",
         "perm_hint": "Часть файлов защищена. Для полного доступа запустите `sudo serverup`.",
@@ -740,7 +742,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "role_web_title": "Сайты и проекты",
         "role_web_hint": "Защита, красивый терминал, ~/Server и ~/Github, одна панель управления (Openship / Dokploy / Coolify / Caddy).",
         "role_agents_title": "Сервер для ИИ-агентов",
-        "role_agents_hint": "Защита, терминал, ~/Github и ~/Workspace, агенты, пульты с телефона и защита памяти.",
+        "role_agents_hint": "Защита, терминал, ~/Github, ИИ-агенты, приложения, голос и защита памяти.",
         "role_full_title": "Всё вместе",
         "role_full_hint": "Защита, терминал, панель хостинга и ИИ-агенты.",
 
@@ -961,7 +963,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "ai_svc_disabling": "Останавливаем службу {name}",
         "ai_svc_disabled": "Служба 24/7 для {name} остановлена и удалена.",
         "ai_remove_prompt": "Какой ИИ-инструмент удалить?",
-        "ai_remove_confirm": "Удалить {name} и его фоновую службу? (~/Server, ~/{projects_dir} и ~/Workspace останутся на месте)",
+        "ai_remove_confirm": "Удалить {name} и его фоновую службу? (~/Server и ~/{projects_dir} останутся на месте)",
         "ai_removing_tool": "Удаляем {name}",
         "ai_removed_ok": "Инструмент {name} удалён.",
 

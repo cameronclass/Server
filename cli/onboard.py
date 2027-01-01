@@ -361,8 +361,7 @@ def _build_tune_options(
     if has_agents:
         has_ss = "skillshare" in ai_tools
         opts.append(("skillshare", t("plan_tune_skillshare", state=t("sec_on") if has_ss else t("sec_off"))))
-        opts.append(("ws", t("plan_tune_ws", repo=workspace_repo or "—")))
-        tags.extend(["SkillShare", "Workspace"])
+        tags.append("SkillShare")
         if not ssh_tailscale_only:
             opts.append(("ts", t("plan_tune_ts", state=t("sec_on") if want_tailscale else t("sec_off"))))
             tags.append("Tailscale")
@@ -556,12 +555,6 @@ def run_onboard(
                     ai_tools = [x for x in ai_tools if x != "skillshare"]
                 else:
                     ai_tools = [*ai_tools, "skillshare"]
-            elif t_pick == "ws":
-                workspace_repo = ui.prompt_text(
-                    t("ai_repo_prompt"),
-                    default=workspace_repo,
-                    validator=lambda v: None if (not v or is_valid_repo_spec(v)) else t("ai_repo_err"),
-                )
             elif t_pick == "ts":
                 want_tailscale = not want_tailscale
             elif t_pick == "motd":

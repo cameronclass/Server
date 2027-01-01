@@ -292,6 +292,10 @@ def main(argv: list[str] | None = None) -> int:
         return _main_inner(argv)
     except ui.UserExit:
         return 0
+    except KeyboardInterrupt:
+        print()
+        ui.warn(t("cancel"))
+        return 0
 
 
 def _main_inner(argv: list[str] | None = None) -> int:

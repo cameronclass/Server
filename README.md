@@ -52,7 +52,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 │    2. Websites & projects
 │         Security, clean terminal, ~/Server & projects folder, one hosting platform.
 │    3. AI agents server
-│         Security, clean terminal, projects & ~/Workspace, AI tools, phone apps & RAM guard.
+│         Security, clean terminal, projects, AI tools, phone apps, voice & RAM guard.
 │    4. Everything together (hosting + AI agents)
 │         Security, clean terminal, all folders, one hosting platform and AI agents.
 ```
@@ -61,7 +61,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 2. **Role** — stop at basic security, or add a hosting platform, AI agents, or both.
 3. **Flexible SSH & Firewall** — GitHub keys, 30s local key guide, Zero-Trust Tailscale SSH, or reinforced password login; optional custom SSH port with dual-port staging; `UFW + DOCKER-USER` IPv4/IPv6 hardening; native `Fail2Ban` (default) or opt-in `CrowdSec`.
 4. **One Hosting Platform, Zero Manual Bloat** — pick ONE official platform (**Openship** default, **Dokploy**, **Coolify**, **Caddy**, or **Clean Docker**). Databases, backups, monitoring, S3, mail, and app templates live inside your chosen platform's dashboard — no hand-rolled duplicate containers to maintain.
-5. **Clean home layout** — immutable code lives in `/opt/serverup`; your config & credentials live in `~/Server`, code repositories in `~/Github` (or `~/Gitlab` / `~/Projects` / custom), and optional skills in `~/Workspace`.
+5. **Clean home layout** — immutable code lives in `/opt/serverup`; your config & credentials live in `~/Server`, code repositories in `~/Github` (or `~/Gitlab` / `~/Projects` / custom), and shared agent skills are managed via SkillShare.
 
 ---
 
@@ -89,7 +89,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 | **Terminal Coding Agents** | Claude Code, OpenAI Codex, Antigravity CLI (`agy`), OpenCode, [OMP](https://github.com/can1357/oh-my-pi), [Command Code](https://commandcode.ai) | Code, refactor & debug directly in your projects |
 | **Desktop, Phone & Web Shells** | [T3 Code](https://github.com/pingdotgg/t3code), [Paseo](https://github.com/getpaseo/paseo), [Orca](https://github.com/stablyai/orca) | 100% free open-source apps on Mac, Windows, Linux, iOS, Android & web with immediate guided pairing (QR codes & links) |
 | **Local Voice (Optional)** | [Speaches](https://github.com/speaches-ai/speaches) (`127.0.0.1:8766`, Docker) or [TinyASR](https://github.com/dkaraush/tinyasr) (`127.0.0.1:8765`, ~100 MB) | Private STT/TTS + Web UI (local 1-click OR password-protected Openship template on `voice.<IP>.sslip.io` / custom subdomain) or lightweight CPU STT for 1–2 GB VPS |
-| **Shared Skills & Rules** | [SkillShare](https://github.com/runkids/skillshare), optional `~/Workspace` | One source folder syncs skills, rules, agents & MCP across 40+ AI tools (with built-in security check and local web UI) |
+| **Shared Skills & Rules** | [SkillShare](https://github.com/runkids/skillshare) | One source folder syncs skills, rules, agents & MCP across 40+ AI tools (with built-in security check and local web UI) |
 
 - Installs Node.js 22 LTS, `uv`, GitHub CLI (`gh`), `jq`, and `ripgrep`.
 - Scales `systemd` user-slice limits + `earlyoom` to your exact VPS RAM (keeping ~500 MB free for OS & SSH).
@@ -101,7 +101,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 
 - **From your Mac / Linux PC (`serverup`):** onboard fresh VPS hosts with your local `~/.ssh/id_ed25519` key (no GitHub account required), GitHub keys, or password mode; add existing VPS hosts without re-onboarding; run remote `status`, `doctor`, `update`, `panel`, `ssh`, local port tunnels (`ssh -N -L`), or build-and-push Docker images.
 - **Day-2 Security (`sudo serverup` -> Settings -> Security & SSH):** switch `Fail2Ban` <-> `CrowdSec`, safely change SSH port with dual-port verification (re-syncs Openship/Coolify SSH bridges automatically), toggle mail ports (`25/465/587/993/4190`), or toggle the SSH MOTD banner.
-- **One-command update (`sudo serverup update`):** updates `serverup` to the latest version and automatically applies the latest OS & SSH security hardening on configured VPS hosts (keeps `~/Server`, projects, and `~/Workspace` untouched; add `--code-only` to update CLI code only).
+- **One-command update (`sudo serverup update`):** updates `serverup` to the latest version and automatically applies OS & SSH security updates when changed (keeps `~/Server` and projects untouched; add `--code-only` for CLI code only).
 - **Full GitHub & Git access (`sudo serverup github`):** signs in via 20-second GitHub device code (`gh`), creates and uploads a dedicated per-server SSH key automatically, enables both SSH & HTTPS Git clone/push, and sets your Git commit name & noreply email (manual write SSH key and read-only Deploy Key are also included).
 - **Direct CLI commands:** `sudo serverup --onboard --engine openship --domain server.example.org --non-interactive`, `sudo serverup status`, `sudo serverup doctor`, `sudo serverup urls`, `sudo serverup report`, `sudo serverup github`, `sudo serverup update`.
 - **Safe on dirty hosts:** preserves pre-existing user Docker container ports (`DOCKER_USER_EXTRA_PORTS`), respects external firewalls (`firewalld`/`nftables`), refuses silent takeover of legacy v4 Openship containers/volumes, and scopes Docker hygiene strictly to `serverup` containers.
