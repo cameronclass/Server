@@ -108,7 +108,7 @@ class CliUnitV5Tests(unittest.TestCase):
         self.assertEqual(ui_ids, {"t3code", "paseo", "orca"})
         self.assertEqual(
             {t.id for t in catalog.background_tools()},
-            {"t3code", "paseo", "orca", "opencode", "speaches", "tinyasr"},
+            {"t3code", "paseo", "orca", "opencode", "voice-asr", "speaches", "tinyasr"},
         )
         for tid in ("t3code", "paseo", "orca", "speaches", "tinyasr", "skillshare"):
             spec = catalog.get_tool(tid)
@@ -121,11 +121,11 @@ class CliUnitV5Tests(unittest.TestCase):
 
         # 4-step AI selection separates agents, shells, voice & SkillShare and warns if shell chosen without CLI agent
         with patch.object(agents.ui, "multiselect", side_effect=[[], ["paseo"]]), \
-             patch.object(agents.ui, "select", return_value="speaches"), \
+             patch.object(agents.ui, "select", return_value="voice-asr"), \
              patch.object(agents.ui, "confirm", return_value=True), \
              patch.object(agents.ui, "warn") as m_warn:
             picked, ws, needs_ts = agents.prompt_ai_selection(quick=True)
-        self.assertEqual(picked, ["paseo", "speaches", "skillshare"])
+        self.assertEqual(picked, ["paseo", "voice-asr", "skillshare"])
         self.assertEqual(ws, "")
         self.assertFalse(needs_ts)
         m_warn.assert_called_once()

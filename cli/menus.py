@@ -321,7 +321,7 @@ def _reconcile_active_agent_services(repo_root: Path, data_dir: Path, systemd_di
     refreshed = 0
     for unit_path in sorted(systemd_dir.glob("serverup-agent-*.service")):
         tool_id = unit_path.name[len("serverup-agent-"):-len(".service")]
-        if tool_id not in ("orca", "paseo", "t3code", "opencode", "tinyasr", "skillshare-ui"):
+        if tool_id not in ("orca", "paseo", "t3code", "opencode", "tinyasr", "voice-asr", "skillshare-ui"):
             continue
         env = dict(os.environ)
         raw = unit_path.read_text(encoding="utf-8", errors="ignore")
@@ -337,6 +337,10 @@ def _reconcile_active_agent_services(repo_root: Path, data_dir: Path, systemd_di
             m_t3 = re.search(r"--host\s+([0-9.]+)", raw)
             if m_t3:
                 env["T3_BIND_HOST"] = m_t3.group(1)
+        elif tool_id == "voice-asr":
+            m_va = re.search(r'VOICE_HOST=([0-9.]+)', raw)
+            if m_va:
+                env["VOICE_ASR_BIND_HOST"] = m_va.group(1)
         elif tool_id == "skillshare-ui":
             m_host = re.search(r"--host\s+([0-9.]+)", raw)
             m_orig = re.search(r"--trusted-origin\s+(https://\S+)", raw)
@@ -436,6 +440,7 @@ def action_self_update(
     old_ssh = _file_sha256(repo_root / "system/ssh.sh")
     old_shell = _file_sha256(repo_root / "system/shell.sh")
     old_agents = _file_sha256(repo_root / "system/agents.sh")
+    old_voice_srv = _file_sha256(repo_root / "system/voice_server.py")
     old_webproxy = _file_sha256(repo_root / "cli/webproxy.py")
     code_items = (
         "cli", "system", "stack", "compose.yml", ".env.example", "install.sh",
@@ -510,7 +515,7 @@ def action_self_update(
         run_harden = force_system or (old_harden != _file_sha256(repo_root / "system/harden.sh"))
         run_ssh = force_system or (old_ssh != _file_sha256(repo_root / "system/ssh.sh"))
         run_motd = force_system or (old_shell != _file_sha256(repo_root / "system/shell.sh"))
-        run_agents = force_system or (old_agents != _file_sha256(repo_root / "system/agents.sh"))
+        run_agents = force_system or (old_agents != _file_sha256(repo_root / "system/agents.sh")) or (old_voice_srv != _file_sha256(repo_root / "system/voice_server.py"))
         run_webproxy = force_system or (old_webproxy != _file_sha256(repo_root / "cli/webproxy.py"))
         main_py = repo_root / "cli/main.py"
         has_fresh_hook = main_py.is_file() and '"post-update"' in main_py.read_text(encoding="utf-8", errors="ignore")
@@ -640,7 +645,7 @@ def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         eng_detail = engine.title() if engine != "none" else ("Docker" if st.get("web_enabled") else t("st_off"))
 
         ai_tools = list(st.get("ai_tools") or [])
-        agent_only = [x for x in ai_tools if x not in ("speaches", "tinyasr", "skillshare")]
+        agent_only = [x for x in ai_tools if x not in ("voice-asr", "speaches", "tinyasr", "skillshare")]
         ai_active = bool(st.get("agents_enabled")) or bool(agent_only)
         ai_detail = t("st_count", count=len(agent_only)) if agent_only else (t("st_on") if ai_active else t("st_off"))
 
@@ -648,9 +653,9 @@ def action_features_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = No
         from cli.voice import action_voice_menu
         from cli.webproxy import load_service_credentials
 
-        sp_dom = load_service_credentials(d_dir, "speaches").get("domain", "")
-        voice_active = bool(st.get("voice_enabled")) or ("speaches" in ai_tools) or ("tinyasr" in ai_tools) or bool(sp_dom)
-        voice_detail = sp_dom or ("Speaches" if "speaches" in ai_tools else ("TinyASR" if "tinyasr" in ai_tools else t("st_off")))
+        v_dom = load_service_credentials(d_dir, "voice").get("domain", "") or load_service_credentials(d_dir, "speaches").get("domain", "")
+        voice_active = bool(st.get("voice_enabled")) or bool(set(ai_tools) & {"voice-asr", "speaches", "tinyasr"}) or bool(v_dom)
+        voice_detail = v_dom or ("GigaAM / ONNX" if "voice-asr" in ai_tools else ("Speaches" if "speaches" in ai_tools else ("TinyASR" if "tinyasr" in ai_tools else t("st_off"))))
 
         ss_dom = load_skillshare_ui_credentials(d_dir).get("SKILLSHARE_UI_DOMAIN", "").strip()
         ss_repo = str(st.get("skills_repo") or "").strip()

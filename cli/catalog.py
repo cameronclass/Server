@@ -404,7 +404,30 @@ AI_TOOLS: tuple[ToolSpec, ...] = (
         service_cmd=("serve", "--bind", "127.0.0.1", "--port", "6768", "--pairing-address", "127.0.0.1"),
         service_port=6768,
     ),
-    # Layer 3 — Local voice (Speaches / TinyASR) & shared skills (SkillShare)
+    # Layer 3 — Lightweight Voice ASR (GigaAM v4 / TinyASR / Parakeet) & shared skills (SkillShare)
+    ToolSpec(
+        id="voice-asr",
+        layer="skills",
+        binary="voice-asr-server",
+        title_en="Voice ASR (GigaAM v4 / TinyASR)",
+        title_ru="Голос (GigaAM v4 / TinyASR)",
+        hint_en="Ultra-light ONNX STT (~150 MB, no Docker): GigaAM v4, Telegram TinyASR, Parakeet & Web Admin UI.",
+        hint_ru="Лёгкий ONNX (~150 МБ, без Docker): GigaAM v4, Telegram TinyASR, Parakeet и своя веб-админка.",
+        usage_en="Voice ASR -> http://127.0.0.1:8765/v1  (GigaAM v4 default + Web Admin UI)",
+        usage_ru="Голос (ONNX) -> http://127.0.0.1:8765/v1  (GigaAM v4 по умолчанию + веб-админка)",
+        connect_en=(
+            "API: http://127.0.0.1:8765/v1 (Paseo switches models live without restart).",
+            "Web Admin UI: serverup -> Voice & models -> Web admin & HTTPS API (voice.<IP>.sslip.io).",
+        ),
+        connect_ru=(
+            "API: http://127.0.0.1:8765/v1 (Paseo переключает модели на лету без перезапуска).",
+            "Веб-админка: serverup -> Голос и модели -> Веб-админка и HTTPS API (voice.<IP>.sslip.io).",
+        ),
+        service_cmd=("voice-asr-server",),
+        service_port=8765,
+        tailscale_expose=True,
+        version_cmd=(),
+    ),
     ToolSpec(
         id="speaches",
         layer="skills",

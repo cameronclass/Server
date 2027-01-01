@@ -116,7 +116,12 @@ def _has_web_surface(data_dir: Path) -> bool:
 def _has_voice_surface(data_dir: Path) -> bool:
     st = load_server_state(data_dir)
     tools = set(st.get("ai_tools") or [])
-    return bool(st.get("voice_enabled")) or bool(st.get("speaches_domain")) or ("speaches" in tools) or ("tinyasr" in tools)
+    return (
+        bool(st.get("voice_enabled"))
+        or bool(st.get("voice_domain"))
+        or bool(st.get("speaches_domain"))
+        or bool(tools & {"voice-asr", "speaches", "tinyasr"})
+    )
 
 
 def _has_skills_surface(data_dir: Path) -> bool:
@@ -177,7 +182,7 @@ def build_main_menu_options(data_dir: Path) -> list[tuple[str, str, str]]:
     st = load_server_state(data_dir)
     role = infer_server_role(data_dir)
     has_web = _has_web_surface(data_dir)
-    ai_only_tools = set(st.get("ai_tools") or []) - {"speaches", "tinyasr", "skillshare"}
+    ai_only_tools = set(st.get("ai_tools") or []) - {"voice-asr", "speaches", "tinyasr", "skillshare"}
     has_agents = role in ("agents", "full") or bool(st.get("agents_enabled")) or bool(ai_only_tools)
     has_voice = _has_voice_surface(data_dir)
     has_skills = _has_skills_surface(data_dir)

@@ -354,7 +354,7 @@ class BootstrapV5Tests(unittest.TestCase):
         self.assertIn('runuser -u "$TARGET_USER" -- env -i', agents_sh)
         self.assertIn("https://astral.sh/uv/install.sh", agents_sh)
         self.assertIn("--guardrails-json", agents_sh)
-        for token in ("omp.sh/install", "command-code@latest", "install-orca-server.sh", "@getpaseo/cli", "tinyasr-openai", "speaches:latest-cpu", "${sp_host}:8766:8000", "LOOPBACK_HOST_URL=http://127.0.0.1:8000", "configure_paseo_voice"):
+        for token in ("omp.sh/install", "command-code@latest", "install-orca-server.sh", "@getpaseo/cli", "tinyasr-openai", "onnx-asr[cpu,hub]", "voice_server.py", "speaches:latest-cpu", "${sp_host}:8766:8000", "LOOPBACK_HOST_URL=http://127.0.0.1:8000", "configure_paseo_voice"):
             self.assertIn(token, agents_sh)
         for removed in ("agy-swap)", "hapi)", "cloudcli)", "happy)", "rtk)", "hermes)", "openclaw)"):
             self.assertNotIn(removed, agents_sh)
@@ -369,6 +369,7 @@ class BootstrapV5Tests(unittest.TestCase):
             ("paseo", "/home/alice/.npm-global/bin/paseo", "PASEO_BIND_HOST=0.0.0.0", 'PASEO_LISTEN=127.0.0.1:6767'),
             ("t3code", "/home/alice/.local/bin/t3", "T3_BIND_HOST=0.0.0.0", "serve --host 127.0.0.1 --port 3773"),
             ("skillshare-ui", "/home/alice/.local/bin/skillshare", "SKILLSHARE_UI_HOST=0.0.0.0", "ui --host 127.0.0.1 --port 19420 --no-open"),
+            ("voice-asr", "/home/alice/.local/share/serverup-voice/venv/bin/python", "VOICE_ASR_BIND_HOST=0.0.0.0", 'VOICE_HOST=127.0.0.1'),
             ("tinyasr", "/home/alice/.local/bin/tinyasr-server", "", 'PORT=8765'),
         ):
             ures = bash(f'TARGET_USER=alice USER_GROUP=alice USER_HOME=/home/alice USER_PATH=/usr/bin {extra_env}\n{unit_fn}\nbuild_agent_service_unit {tid} {bpath}\n')

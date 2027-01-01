@@ -30,7 +30,7 @@ jobs:
       - name: Check shell and Python syntax
         run: |
           shellcheck --severity=warning install.sh system/*.sh
-          python3 -m py_compile cli/*.py tests/*.py
+          python3 -m py_compile cli/*.py system/voice_server.py tests/*.py
           python3 -c 'import cli.main, cli.actions, cli.agents, cli.webproxy, cli.voice, cli.skillshare, cli.engines, cli.github, cli.fleet, cli.menus, cli.onboard, cli.remote; print("OK imports", cli.VERSION)'
           python3 cli/main.py --version
           python3 cli/main.py --help >/dev/null

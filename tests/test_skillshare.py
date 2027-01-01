@@ -249,7 +249,17 @@ class TestSkillshareHub(unittest.TestCase):
         )
         cfg = voice.get_paseo_stt_config(fake_home)
         self.assertEqual(cfg["model"], "deepdml/faster-whisper-large-v3-turbo-ct2")
-        self.assertEqual(cfg["baseUrl"], "http://127.0.0.1:8766/v1")
+        self.assertEqual(cfg["baseUrl"], "http://127.0.0.1:8765/v1")
+
+        # Voice ASR server syntax & webproxy "voice" spec invariants
+        vs_src = (ROOT / "system/voice_server.py").read_text(encoding="utf-8")
+        compile(vs_src, "system/voice_server.py", "exec")
+        self.assertIn("gigaam-v4-e2e-rnnt", vs_src)
+        self.assertIn("istupakov/tinyasr-onnx", vs_src)
+        self.assertIn("silero-vad", vs_src)
+        self.assertIn("/v1/audio/transcriptions", vs_src)
+        v_spec = webproxy.get_web_service("voice")
+        self.assertEqual((v_spec.port, v_spec.subdomain_prefix, v_spec.api_bearer), (8765, "voice", True))
 
 
 if __name__ == "__main__":

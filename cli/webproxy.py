@@ -94,6 +94,20 @@ WEB_SERVICES: dict[str, WebServiceSpec] = {
         host_env_var="SKILLSHARE_UI_HOST",
         origin_env_var="SKILLSHARE_UI_ORIGIN",
     ),
+    "voice": WebServiceSpec(
+        id="voice",
+        subdomain_prefix="voice",
+        port=8765,
+        title_en="Voice ASR Admin (GigaAM / TinyASR)",
+        title_ru="Веб-админка голоса (GigaAM / TinyASR)",
+        auth_realm="Voice ASR",
+        creds_filename="voice-ui.env",
+        service_tool_id="voice-asr",
+        install_tool_id="voice-asr",
+        unit_name="serverup-agent-voice-asr.service",
+        api_bearer=True,
+        host_env_var="VOICE_ASR_BIND_HOST",
+    ),
     "speaches": WebServiceSpec(
         id="speaches",
         subdomain_prefix="voice",
@@ -281,7 +295,7 @@ def service_access_lines(data_dir: Path, service_id: str) -> list[str]:
 def all_web_service_access_lines(data_dir: Path) -> list[str]:
     """Return combined 'My links & passwords' lines for ALL configured web subdomains."""
     out: list[str] = []
-    for sid in ("skillshare", "speaches", "paseo", "t3code"):
+    for sid in ("skillshare", "voice", "speaches", "paseo", "t3code"):
         block = service_access_lines(data_dir, sid)
         if block:
             if out:
@@ -1230,6 +1244,11 @@ def enable_web_service(
             with ui.Spinner(t("ai_installing_tool", name=_service_title(spec))):
                 _run_agents_sh(repo_root, ["install", user, spec.install_tool_id])
 
+    if service_id == "voice":
+        # Clean any legacy Speaches proxy on voice.<domain> first so OpenResty/Caddy/Traefik has zero conflict
+        teardown_service_proxy(data_dir, "speaches")
+        clear_service_credentials(data_dir, "speaches")
+
     cur_creds = load_service_credentials(data_dir, service_id)
     edge_mode = detect_edge_mode(data_dir)
     target_mode = edge_mode
@@ -1309,6 +1328,10 @@ def enable_web_service(
     if service_id == "skillshare":
         st["skillshare_ui_domain"] = certified_domain
         st["skillshare_ui_enabled"] = True
+    elif service_id == "voice":
+        st["voice_domain"] = certified_domain
+        st["voice_enabled"] = True
+        st.pop("speaches_domain", None)
     elif service_id == "speaches":
         st["speaches_domain"] = certified_domain
         st["voice_enabled"] = True
@@ -1367,6 +1390,8 @@ def disable_web_service(repo_root: Path, data_dir: Path, service_id: str, *, sto
         if service_id == "skillshare":
             st["skillshare_ui_enabled"] = False
             st.pop("skillshare_ui_domain", None)
+        elif service_id == "voice":
+            st.pop("voice_domain", None)
         elif service_id == "speaches":
             st.pop("speaches_domain", None)
         save_server_state(data_dir, st, user=user)

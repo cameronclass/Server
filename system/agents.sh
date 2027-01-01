@@ -292,9 +292,8 @@ PY
 }
 
 configure_paseo_voice() {
-  # Auto-wire Paseo dictation to local Speaches (127.0.0.1:8766) or TinyASR (127.0.0.1:8765)
-  # without overwriting custom user settings.
-  local backend="${1:-tinyasr}"
+  # Auto-wire Paseo dictation to local Voice ASR (127.0.0.1:8765, model="default") or legacy backends
+  local backend="${1:-voice-asr}"
   local cfg_file="${USER_HOME}/.paseo/config.json"
   [[ ! -L "${USER_HOME}/.paseo" && ! -L "$cfg_file" ]] || return 0
   runuser -u "$TARGET_USER" -- env -i HOME="$USER_HOME" USER="$TARGET_USER" PATH="/usr/local/bin:/usr/bin:/bin" \
@@ -327,10 +326,17 @@ cur_url = cur_stt.get("baseUrl", "") if isinstance(cur_stt, dict) else ""
 can_set = (
     not isinstance(cur_stt, dict)
     or cur_stt.get("provider") in (None, "", "local")
-    or (backend == "speaches" and cur_url == "http://127.0.0.1:8765/v1")
+    or cur_url in ("http://127.0.0.1:8765/v1", "http://127.0.0.1:8766/v1")
 )
 if can_set:
-    if backend == "speaches":
+    if backend == "voice-asr":
+        dictation["stt"] = {
+            "provider": "openai",
+            "baseUrl": "http://127.0.0.1:8765/v1",
+            "model": "default",
+            "apiKey": "local",
+        }
+    elif backend == "speaches":
         dictation["stt"] = {
             "provider": "openai",
             "baseUrl": "http://127.0.0.1:8766/v1",
@@ -388,7 +394,9 @@ cmd_install() {
       fi
       echo "[2/3] Configuring Paseo daemon & voice..."
       configure_paseo_base keep
-      if [ -x "${USER_HOME}/.local/bin/speaches-server" ]; then
+      if [ -x "${USER_HOME}/.local/bin/voice-asr-server" ]; then
+        configure_paseo_voice voice-asr
+      elif [ -x "${USER_HOME}/.local/bin/speaches-server" ]; then
         configure_paseo_voice speaches
       elif [ -x "${USER_HOME}/.local/bin/tinyasr-server" ]; then
         configure_paseo_voice tinyasr
@@ -398,6 +406,71 @@ cmd_install() {
       ;;
     t3code)
       run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 180 https://t3.codes/install.sh | sh'
+      ;;
+    voice-asr)
+      echo "[1/5] Checking ffmpeg and uv..."
+      if ! command -v ffmpeg >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null
+        apt-get -o DPkg::Lock::Timeout=120 install -y ffmpeg >/dev/null
+      fi
+      if ! run_as_user 'command -v uv >/dev/null 2>&1'; then
+        run_as_user 'curl -fsSL --proto "=https" --tlsv1.2 --connect-timeout 10 --max-time 90 https://astral.sh/uv/install.sh | sh'
+      fi
+      # Clean up legacy TinyASR or heavy Speaches so port 8765 & ~2.5 GB disk stay clean
+      if [ -f /etc/systemd/system/serverup-agent-tinyasr.service ]; then
+        systemctl disable --now serverup-agent-tinyasr.service >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/serverup-agent-tinyasr.service
+        systemctl daemon-reload >/dev/null 2>&1 || true
+      fi
+      if command -v docker >/dev/null 2>&1; then
+        docker rm -f serverup-speaches >/dev/null 2>&1 || true
+        docker volume rm -f serverup-speaches-cache >/dev/null 2>&1 || true
+        docker rmi -f ghcr.io/speaches-ai/speaches:latest-cpu >/dev/null 2>&1 || true
+      fi
+      run_as_user 'rm -f "$HOME/.local/bin/speaches-server"'
+      local voice_dir="${USER_HOME}/.local/share/serverup-voice"
+      local voice_bin="${USER_HOME}/.local/bin/voice-asr-server"
+      [[ ! -L "${USER_HOME}/.local" && ! -L "${USER_HOME}/.local/share" && ! -L "$voice_dir" && ! -L "$voice_bin" ]] || {
+        echo "Refusing symlinked Voice ASR path: ${voice_dir}" >&2
+        exit 1
+      }
+      echo "[2/5] Installing lightweight onnx-asr environment (no Docker, no PyTorch)..."
+      mkdir -p "$voice_dir" "${USER_HOME}/.local/bin"
+      cp -f "${ROOT_DIR}/system/voice_server.py" "${voice_dir}/server.py"
+      chmod 755 "${voice_dir}/server.py"
+      chown -R "${TARGET_USER}:${USER_GROUP}" "$voice_dir" "${USER_HOME}/.local/bin"
+      run_as_user '
+        dir="$HOME/.local/share/serverup-voice"
+        [ -d "$dir/.venv" ] || uv venv "$dir/.venv" --python 3.12 >/dev/null 2>&1 || uv venv "$dir/.venv" >/dev/null
+        uv pip install --python "$dir/.venv/bin/python" --quiet "onnx-asr[cpu,hub]" fastapi uvicorn python-multipart
+        cat > "$HOME/.local/bin/voice-asr-server" <<'\''EOF'\''
+#!/usr/bin/env bash
+set -euo pipefail
+exec "$HOME/.local/share/serverup-voice/.venv/bin/python" "$HOME/.local/share/serverup-voice/server.py" "$@"
+EOF
+        chmod 755 "$HOME/.local/bin/voice-asr-server"
+      '
+      echo "[3/5] Downloading default GigaAM v4 E2E (int8, ~250 MB) + Silero VAD..."
+      run_as_user '
+        "$HOME/.local/share/serverup-voice/.venv/bin/python" - <<'\''PY'\''
+import importlib.util
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("voice_server", Path.home() / ".local/share/serverup-voice/server.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.engine.download_model_sync(mod.DEFAULT_PRESETS[0])
+PY
+      '
+      echo "[4/5] Starting Voice ASR service on 127.0.0.1:8765..."
+      cmd_service voice-asr enable
+      echo "[5/5] Connecting Paseo dictation to Voice ASR (model: default)..."
+      if run_as_user 'command -v paseo >/dev/null 2>&1' || [ -d "${USER_HOME}/.paseo" ]; then
+        configure_paseo_voice voice-asr
+        if [ -d /run/systemd/system ] && systemctl is-active --quiet serverup-agent-paseo.service 2>/dev/null; then
+          systemctl restart serverup-agent-paseo.service >/dev/null 2>&1 || true
+        fi
+      fi
       ;;
     speaches)
       echo "[1/5] Checking Docker..."
@@ -514,6 +587,13 @@ build_agent_service_unit() {
       exec_args="serve --host ${t3_host} --port 3773" ;;
     opencode) exec_args="serve --hostname 127.0.0.1 --port 4096" ;;
     tinyasr)  exec_args=""; extra_env='Environment="PORT=8765"' ;;
+    voice-asr)
+      local va_host="${VOICE_ASR_BIND_HOST:-127.0.0.1}"
+      if [[ ! "$va_host" =~ ^(127\.0\.0\.1|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
+        va_host="127.0.0.1"
+      fi
+      exec_args=""
+      extra_env="Environment=\"VOICE_HOST=${va_host}\""$'\n''Environment="VOICE_PORT=8765"'$'\n''Environment="VOICE_IDLE_UNLOAD_SEC=300"' ;;
     skillshare-ui)
       local ss_host="${SKILLSHARE_UI_HOST:-127.0.0.1}"
       if [[ ! "$ss_host" =~ ^(127\.0\.0\.1|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
@@ -633,6 +713,7 @@ cmd_service() {
     t3code)   bin_name="t3" ;;
     opencode)      bin_name="opencode" ;;
     tinyasr)       bin_name="tinyasr-server" ;;
+    voice-asr)     bin_name="voice-asr-server" ;;
     skillshare-ui) bin_name="skillshare" ;;
     *)
       echo "Tool does not support 24/7 service: ${tool_id}" >&2
@@ -674,6 +755,10 @@ cmd_service() {
       fi
       if [ "$tool_id" = "paseo" ]; then
         configure_paseo_base "${PASEO_ENABLE_RELAY:-keep}"
+      elif [ "$tool_id" = "voice-asr" ] && [ -f "${ROOT_DIR}/system/voice_server.py" ] && [ -d "${USER_HOME}/.local/share/serverup-voice" ]; then
+        cp -f "${ROOT_DIR}/system/voice_server.py" "${USER_HOME}/.local/share/serverup-voice/server.py"
+        chmod 755 "${USER_HOME}/.local/share/serverup-voice/server.py"
+        chown "${TARGET_USER}:${USER_GROUP}" "${USER_HOME}/.local/share/serverup-voice/server.py"
       fi
       build_agent_service_unit "$tool_id" "$bin_path" > "$unit_path"
       chmod 644 "$unit_path"
@@ -699,7 +784,7 @@ cmd_service() {
 cmd_uninstall() {
   local tool_id="${1:-}"
   case "$tool_id" in
-    claude|codex|agy|opencode|omp|command-code|orca|paseo|t3code|speaches|tinyasr|skillshare) ;;
+    claude|codex|agy|opencode|omp|command-code|orca|paseo|t3code|speaches|tinyasr|voice-asr|skillshare) ;;
     *)
       echo "Unknown tool_id: ${tool_id}" >&2
       exit 1
@@ -732,8 +817,13 @@ cmd_uninstall() {
     speaches)
       if command -v docker >/dev/null 2>&1; then
         docker rm -f serverup-speaches >/dev/null 2>&1 || true
+        docker volume rm -f serverup-speaches-cache >/dev/null 2>&1 || true
+        docker rmi -f ghcr.io/speaches-ai/speaches:latest-cpu >/dev/null 2>&1 || true
       fi
       run_as_user 'rm -f "$HOME/.local/bin/speaches-server"'
+      ;;
+    voice-asr)
+      run_as_user 'rm -rf "$HOME/.local/share/serverup-voice" "$HOME/.local/bin/voice-asr-server"'
       ;;
     tinyasr)      run_as_user 'rm -rf "$HOME/.local/share/tinyasr-openai" "$HOME/.local/bin/tinyasr-server"' ;;
     skillshare)   run_as_user 'rm -f "$HOME/.local/bin/skillshare"' ;;

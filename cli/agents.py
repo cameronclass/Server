@@ -308,7 +308,9 @@ def configure_installed_shells(
                         ui.info(t("ai_pair_paseo_qr"))
                         rc = _run_as_user_interactive(user, ["paseo", "daemon", "pair", "--relay"])
                         ui.dim(t("ai_pair_paseo_timeout_tip"))
-                    if voice == "speaches":
+                    if voice == "voice-asr":
+                        ui.ok(t("ai_pair_speaches_auto", name="Paseo"))
+                    elif voice == "speaches":
                         ui.ok(t("ai_pair_speaches_auto", name="Paseo"))
                     elif voice == "tinyasr":
                         ui.ok(t("ai_pair_tinyasr_auto", name="Paseo"))
@@ -335,7 +337,14 @@ def configure_installed_shells(
                     _wait_for_port(6768, host=bind_ip, timeout_sec=6.0)
                     ui.info(t("ai_pair_orca_link", addr=bind_ip))
                     rc = _run_as_user_interactive(user, ["orca-ide", "pair", "--address", bind_ip])
-                    if voice == "speaches":
+                    if voice == "voice-asr":
+                        ui.note_box("Orca + Voice ASR", [
+                            t("ai_pair_orca_speaches_1"),
+                            "  URL:   http://127.0.0.1:8765/v1",
+                            "  Model: default",
+                            "  Token: local",
+                        ])
+                    elif voice == "speaches":
                         ui.note_box("Orca + Speaches", [
                             t("ai_pair_orca_speaches_1"),
                             "  URL:   http://127.0.0.1:8766/v1",
@@ -632,9 +641,15 @@ def apply_ai_setup(
     st["web_enabled"] = has_web
     st["agents_enabled"] = True
     st["user"] = user
-    if "speaches" in installed or "tinyasr" in installed:
+    if "voice-asr" in installed or "speaches" in installed or "tinyasr" in installed:
         st["voice_enabled"] = True
-    if "speaches" in installed:
+    if "voice-asr" in installed:
+        prev_tools.discard("speaches")
+        prev_tools.discard("tinyasr")
+        st["ai_tools"] = sorted(prev_tools)
+        st.pop("speaches_mode", None)
+        st.pop("speaches_domain", None)
+    elif "speaches" in installed:
         st["speaches_mode"] = "local"
     if workspace_repo:
         st["workspace_repo"] = workspace_repo
@@ -649,7 +664,7 @@ def apply_ai_setup(
         if ready_shells:
             if ready_cli:
                 configure_agent_logins(user, ready_cli)
-            voice_backend = "speaches" if "speaches" in prev_tools else ("tinyasr" if "tinyasr" in prev_tools else "")
+            voice_backend = "voice-asr" if "voice-asr" in prev_tools else ("speaches" if "speaches" in prev_tools else ("tinyasr" if "tinyasr" in prev_tools else ""))
             configure_installed_shells(
                 repo_root,
                 data_dir,
@@ -687,19 +702,15 @@ def prompt_ai_selection(
         (tool.id, ui.ico("phone", tool.title_ru if lang == "ru" else tool.title_en), tool.hint_ru if lang == "ru" else tool.hint_en)
         for tool in tools_by_layer("ui")
     ]
-    sp_spec = get_tool("speaches")
-    ti_spec = get_tool("tinyasr")
+    va_spec = get_tool("voice-asr")
     voice_opts: list[tuple[str, str, str]] = [
+        ("voice-asr", ui.ico("voice", va_spec.title_ru if lang == "ru" else va_spec.title_en), va_spec.hint_ru if lang == "ru" else va_spec.hint_en) if va_spec else ("voice-asr", "Voice ASR (GigaAM v4 / TinyASR)", ""),
         ("none", ui.ico("cancel", t("ai_voice_none")), ""),
     ]
-    if sp_spec:
-        voice_opts.insert(0, ("speaches", ui.ico("voice", sp_spec.title_ru if lang == "ru" else sp_spec.title_en), sp_spec.hint_ru if lang == "ru" else sp_spec.hint_en))
-    if ti_spec:
-        voice_opts.insert(1 if sp_spec else 0, ("tinyasr", ui.ico("voice", ti_spec.title_ru if lang == "ru" else ti_spec.title_en), ti_spec.hint_ru if lang == "ru" else ti_spec.hint_en))
 
     picked_cli = [x for x in pre if x in {o[0] for o in cli_opts}]
     picked_shells = [x for x in pre if x in {o[0] for o in shell_opts}]
-    picked_voice = "speaches" if "speaches" in pre else ("tinyasr" if "tinyasr" in pre else "none")
+    picked_voice = "voice-asr" if ("voice-asr" in pre or "speaches" in pre or "tinyasr" in pre) else "none"
     want_skillshare = ("skillshare" in pre) or quick
 
     total_steps = 4 if include_voice_and_skills else 2
@@ -716,7 +727,7 @@ def prompt_ai_selection(
                 step = 0
         elif step == 2:
             try:
-                def_idx = next((i for i, o in enumerate(voice_opts) if o[0] == picked_voice), len(voice_opts) - 1)
+                def_idx = next((i for i, o in enumerate(voice_opts) if o[0] == picked_voice), 0)
                 picked_voice = ui.select(t("ai_pick_voice"), voice_opts, default=def_idx, allow_cancel=False) or "none"
                 step = 3
             except ui.GoBack:
@@ -733,7 +744,7 @@ def prompt_ai_selection(
 
     extras: list[str] = []
     if include_voice_and_skills:
-        if picked_voice in ("speaches", "tinyasr"):
+        if picked_voice in ("voice-asr", "speaches", "tinyasr"):
             extras.append(picked_voice)
         if want_skillshare:
             extras.append("skillshare")
@@ -822,7 +833,7 @@ def action_manage_services(repo_root: Path, data_dir: Path, user: str) -> None:
             title = tool.title_ru if lang == "ru" else tool.title_en
             port_info = f"127.0.0.1:{tool.service_port}" if tool.service_port else "loopback"
             dot = "●" if state_lbl == "active" else "○"
-            ic_name = "voice" if tool.id in ("speaches", "tinyasr") else "service"
+            ic_name = "voice" if tool.id in ("voice-asr", "speaches", "tinyasr") else "service"
             opts.append((tool.id, f"{dot} {ui.ico(ic_name, title)} · {state_lbl}", t("ai_svc_hint", addr=port_info)))
         opts.append(("back", ui.ico("back", t("back")), ""))
 
@@ -918,9 +929,9 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
             opts.append(("web_t3", f"{'●' if t3_dom else '○'} {ui.ico('web', t('ai_menu_web_t3'))} · {t3_dom or t('st_off')}"))
         if bg_found:
             opts.append(("services", f"{'●' if bg_active else '○'} {ui.ico('service', t('ai_menu_services'))} · {bg_active}/{len(bg_found)}"))
-        sp_dom = load_service_credentials(data_dir, "speaches").get("domain", "")
-        has_voice = "speaches" in found or "tinyasr" in found or bool(sp_dom)
-        voice_badge = sp_dom or ("Speaches" if "speaches" in found else ("TinyASR" if "tinyasr" in found else t("st_off")))
+        v_dom = load_service_credentials(data_dir, "voice").get("domain", "") or load_service_credentials(data_dir, "speaches").get("domain", "")
+        has_voice = "voice-asr" in found or "speaches" in found or "tinyasr" in found or bool(v_dom)
+        voice_badge = v_dom or ("GigaAM / ONNX" if "voice-asr" in found else ("Speaches" if "speaches" in found else ("TinyASR" if "tinyasr" in found else t("st_off"))))
         opts.append(("voice", f"{'●' if has_voice else '○'} {ui.ico('voice', t('vc_menu_title'))} · {voice_badge}"))
         ss_creds = load_skillshare_ui_credentials(data_dir)
         ss_dom = ss_creds.get("SKILLSHARE_UI_DOMAIN", "").strip()
@@ -966,7 +977,7 @@ def action_agents_menu(repo_root: Path = REPO_ROOT, data_dir: Path | None = None
                 else:
                     if cli_ids:
                         configure_agent_logins(user, cli_ids)
-                    voice_backend = "speaches" if "speaches" in found else ("tinyasr" if "tinyasr" in found else "")
+                    voice_backend = "voice-asr" if "voice-asr" in found else ("speaches" if "speaches" in found else ("tinyasr" if "tinyasr" in found else ""))
                     configure_installed_shells(
                         repo_root, data_dir, user, ui_ids,
                         voice_backend=voice_backend,

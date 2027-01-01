@@ -88,7 +88,7 @@ Reopen anytime with `sudo serverup` (VPS) or `serverup` (PC).
 |---|---|---|
 | **Terminal Coding Agents** | Claude Code, OpenAI Codex, Antigravity CLI (`agy`), OpenCode, [OMP](https://github.com/can1357/oh-my-pi), [Command Code](https://commandcode.ai) | Code, refactor & debug directly in your projects |
 | **Desktop, Phone & Web Shells** | [T3 Code](https://github.com/pingdotgg/t3code), [Paseo](https://github.com/getpaseo/paseo), [Orca](https://github.com/stablyai/orca) | 100% free open-source apps on Mac, Windows, Linux, iOS, Android & web with guided pairing plus 1-click password-protected HTTPS subdomains (`paseo.` / `t3.`) |
-| **Voice & Models Hub** | [Speaches](https://github.com/speaches-ai/speaches) (`127.0.0.1:8766`, Docker) or [TinyASR](https://github.com/dkaraush/tinyasr) (`127.0.0.1:8765`, ~100 MB) | Independent menu: 1-click HTTPS Web UI & Bearer `/v1` API (`voice.<IP>.sslip.io` or custom subdomain), download/delete Whisper/Kokoro/Piper models, switch active Paseo model in 1 click |
+| **Voice ASR & Admin UI** | [onnx-asr](https://github.com/istupakov/onnx-asr) (`127.0.0.1:8765`, ~150 MB, no Docker) | Default **GigaAM v4 E2E** + **Telegram TinyASR**, **Parakeet v3**, **T-one**, Whisper & any custom HuggingFace ONNX model; built-in Web Admin UI (`voice.<IP>.sslip.io`) with live mic test, side-by-side comparison & zero-restart Paseo switching |
 | **Shared Skills & Rules** | [SkillShare](https://github.com/runkids/skillshare) | Independent menu: GitHub skills/rules repo hub and 1-click password-protected HTTPS Web UI (`skills.<IP>.sslip.io` or custom subdomain), saved in **My links & passwords** |
 
 - Installs Node.js 22 LTS, `uv`, GitHub CLI (`gh`), `jq`, and `ripgrep`.
